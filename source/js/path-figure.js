@@ -1,6 +1,7 @@
 ;(() => {
   if (customElements.get('path-figure')) return
   const css = new URL('../css/path-figure.css', document.currentScript.src)
+  const shardModule = new URL('nccl-shards.js', document.currentScript.src)
   const svgNS = 'http://www.w3.org/2000/svg'
   function svg(tag, attrs, text) {
     const el = document.createElementNS(svgNS, tag)
@@ -10,8 +11,8 @@
   }
 
   // Clip a centre-to-centre segment at the edge of a device, including diagonals.
-  function port([x, y], [tx, ty]) {
-    const scale = 1 / Math.max(Math.abs(tx - x) / 53, Math.abs(ty - y) / 23)
+  function port([x, y], [tx, ty], [halfWidth, halfHeight]) {
+    const scale = 1 / Math.max(Math.abs(tx - x) / halfWidth, Math.abs(ty - y) / halfHeight)
     return [x + (tx - x) * scale, y + (ty - y) * scale]
   }
 
@@ -35,6 +36,7 @@
       const response = await fetch(this.getAttribute('src'), { signal })
       if (!response.ok) throw new Error('Figure could not be loaded')
       const model = await response.json()
+      const shardView = model.shards ? await import(shardModule.href) : null
       if (signal.aborted) return
       const root = this.shadowRoot || this.attachShadow({ mode: 'open' })
       root.innerHTML = `<link rel="stylesheet"><section><header><h4></h4><span class="count"></span></header>
@@ -49,6 +51,7 @@
       const map = get('.map')
       map.setAttribute('aria-label', model.title)
       get('desc').textContent = model.description
+      const halfSize = model.shards ? [73, 33] : [53, 23]
       const positions = new Map()
       const labels = new Map()
       for (const [id, x, y, name, value] of model.nodes) {
@@ -67,7 +70,7 @@
       for (const [id, from, to, bends = []] of model.edges) {
         const a = positions.get(from),
           b = positions.get(to)
-        const points = [port(a, bends[0] || b), ...bends, port(b, bends.at(-1) || a)]
+        const points = [port(a, bends[0] || b, halfSize), ...bends, port(b, bends.at(-1) || a, halfSize)]
         const group = svg('g', { class: 'edge' })
         const line = svg('polyline', { points: points.map((p) => p.join(',')).join(' ') })
         const packet = svg('path', { class: 'packet', d: 'M -5 -4 L 5 0 L -5 4 Z' })
@@ -76,6 +79,7 @@
         edges.set(id, { group, line, packet, to, length: line.getTotalLength() })
       }
 
+      const shards = shardView?.prepareShards(map, model, labels, edges, svg)
       const motion = matchMedia('(prefers-reduced-motion: reduce)')
       const range = get('input'),
         play = get('.play')
@@ -107,7 +111,8 @@
         step = index
         elapsed = 0
         const current = model.steps[index]
-        active = current.move.map((id) => edges.get(id))
+        const moving = current.move ?? current.transfers.map(([edge]) => edge)
+        active = moving.map((id) => edges.get(id))
         for (const edge of edges.values())
           edge.group.classList.toggle('active', active.includes(edge))
         const values = Object.assign({}, ...model.steps.slice(0, index + 1).map((s) => s.values))
@@ -115,9 +120,10 @@
           node.state.textContent = values[id] ?? node.value
           node.group.classList.toggle(
             'selected',
-            Object.hasOwn(current.values, id) || active.some((e) => e.to === id),
+            Object.hasOwn(current.values ?? {}, id) || active.some((e) => e.to === id),
           )
         }
+        shards?.show(index)
         get('.count').textContent = index + 1 + ' / ' + model.steps.length
         get('.caption strong').textContent = current.title
         get('.caption p').textContent = current.text
