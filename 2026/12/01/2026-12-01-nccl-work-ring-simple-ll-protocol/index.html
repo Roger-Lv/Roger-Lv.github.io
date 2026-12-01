@@ -1,0 +1,604 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>深入 NCCL 源码：从异步通信、Ring AllReduce 到 GPU 端 Simple / LL Protocol | Roger-Lv's space</title><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#ffffff"><meta name="description" content="沿 PyTorch WorkNCCL 的 CUDA 事件追到 NCCL GPU 内核，手算四卡 Ring AllReduce，再拆解 Simple 的 head&#x2F;tail 流控与 LL 的行内标记。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="深入 NCCL 源码：从异步通信、Ring AllReduce 到 GPU 端 Simple &#x2F; LL Protocol">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/01/2026-12-01-nccl-work-ring-simple-ll-protocol/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="沿 PyTorch WorkNCCL 的 CUDA 事件追到 NCCL GPU 内核，手算四卡 Ring AllReduce，再拆解 Simple 的 head&#x2F;tail 流控与 LL 的行内标记。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/avatar.jpg">
+<meta property="article:published_time" content="2026-12-01T09:22:00.000Z">
+<meta property="article:modified_time" content="2026-12-01T09:26:13.258Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="CUDA">
+<meta property="article:tag" content="NCCL">
+<meta property="article:tag" content="分布式训练">
+<meta property="article:tag" content="PyTorch">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/avatar.jpg"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "深入 NCCL 源码：从异步通信、Ring AllReduce 到 GPU 端 Simple / LL Protocol",
+  "url": "https://roger-lv.github.io/2026/12/01/2026-12-01-nccl-work-ring-simple-ll-protocol/",
+  "image": "https://roger-lv.github.io/img/avatar.jpg",
+  "datePublished": "2026-12-01T09:22:00.000Z",
+  "dateModified": "2026-12-01T09:26:13.258Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/avatar.jpg"><link rel="canonical" href="https://roger-lv.github.io/2026/12/01/2026-12-01-nccl-work-ring-simple-ll-protocol/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', 'undefined')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', 'undefined')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results for “${query}”","hits_stats":"Articles found · ${hits}"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '深入 NCCL 源码：从异步通信、Ring AllReduce 到 GPU 端 Simple / LL Protocol',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=20261127-reading-end"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"></head><body><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/avatar.jpg" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">349</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">530</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> About</span></a></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">深入 NCCL 源码：从异步通信、Ring AllReduce 到 GPU 端 Simple / LL Protocol</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> About</span></a></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">深入 NCCL 源码：从异步通信、Ring AllReduce 到 GPU 端 Simple / LL Protocol</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-01T09:22:00.000Z" title="Published 2026-12-01 17:22:00">2026-12-01</time><span class="post-meta-separator">|</span><i class="fas fa-history fa-fw post-meta-icon"></i><span class="post-meta-label">Updated</span><time class="post-meta-date-updated" datetime="2026-12-01T09:26:13.258Z" title="Updated 2026-12-01 17:26:13">2026-12-01</time></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>一次异步 AllReduce 提交后，CPU 什么时候能继续？GPU 上的下一个算子什么时候能读结果？在 Ring 上，正在转发一块数据的 GPU 又凭什么知道接收缓冲区可以复用？三个问题对应三种不同的进度：主机侧 Work 的完成状态、CUDA 流上的执行依赖，以及 GPU 通信连接的 slot 与数据就绪信号。</p>
+<p>上一篇从 Megatron 的 rank 分组追到了 <code>ncclAllReduce</code>。这一篇从调用返回的 Work 开始，下钻到四卡 Ring 的每一次传输，最后读到 Simple 和 LL 的设备端收发。没有读过上一篇也可以跟下来。 <a href="/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/">Megatron-LM 分布式训练源码</a></p>
+<span id="more"></span>
+<style>
+#article-container .katex:not(.katex-show) { display: inline; }
+#article-container .katex:not(.katex-show) > .katex-html { display: none; }
+#article-container .katex:not(.katex-show) > .katex-mathml { position: static; clip: auto; overflow: visible; }
+#article-container .katex-display math { font-size: 1em; }
+</style>
+<p>源码固定到 PyTorch 的 <code>dda1c907ad430a353606c7dfcd98e61c7b763f49</code>（<code>c10d/nccl2</code> 路径）和 NCCL 的 <code>351f33fd087e0c4d0cfb99f1c61dc13da7996c28</code>。两处是各自的阅读快照。运行时以实际启用的后端和加载的 NCCL 版本为准。下文标为「教学示意」的代码和数字用于推导。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/commit/dda1c907ad430a353606c7dfcd98e61c7b763f49">PyTorch 固定提交</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/commit/351f33fd087e0c4d0cfb99f1c61dc13da7996c28">NCCL 固定提交</a></p>
+<h2 id="WorkNCCL-如何知道通信结束">WorkNCCL 如何知道通信结束</h2>
+<h3 id="提交、开始和完成">提交、开始和完成</h3>
+<p>在这个版本的 <code>allreduceImpl()</code> 里，调用顺序是 <code>getOperationStream()</code> → 创建 Work → <code>recordStart()</code> → 调 NCCL AllReduce → <code>recordEnd()</code> → <code>enqueueWork()</code>。<code>recordStart()</code> 和 <code>recordEnd()</code> 将 CUDA event 排进本次操作所在的流。GPU 执行到这些标记之后，CPU 查询 event 才能看到对应进度。CPU profiler 的 <code>RecordFunction</code> 区间覆盖的是提交阶段。NCCL 调用如果返回 <code>ncclInProgress</code>，这个版本也可能在提交过程中等待库报告发起成功或失败。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.cpp#L1073-L1116">ProcessGroupNCCL.cpp</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/WorkNCCL.cpp#L154-L191">WorkNCCL.cpp</a></p>
+<table>
+<thead>
+<tr>
+<th>Work 状态</th>
+<th><code>checkStatus()</code> 如何判定</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>NOT_STARTED</code></td>
+<td>初始状态，尚未观测到 start event 完成</td>
+</tr>
+<tr>
+<td><code>INPROGRESS</code></td>
+<td>start event 已完成，后续查询可能在同一次调用里继续检查 end event</td>
+</tr>
+<tr>
+<td><code>COMPLETED</code></td>
+<td>end event 已完成</td>
+</tr>
+<tr>
+<td><code>TIMEDOUT</code></td>
+<td>通信器已报告超时，或从 Work 创建起计的时间到了、仍未观测到完成</td>
+</tr>
+<tr>
+<td><code>ERROR</code></td>
+<td>通信器进入错误状态，或 event 查询抛出 CUDA 异常等</td>
+</tr>
+</tbody>
+</table>
+<p><code>State::checkStatus()</code> 先读取已有终态，再查通信器错误，然后查询 event 和检查超时。start event 完成只表示流已通过该标记。正常转移是 <code>NOT_STARTED → INPROGRESS → COMPLETED</code>，两个非终态都可能转入错误或超时。终态只提交一次，<code>isCompleted()</code> 对三种终态都会返回 true，成功与异常需要结合状态或 <code>wait()</code> 的结果判断。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/WorkNCCL.hpp">WorkNCCL.hpp</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/WorkNCCL.cpp#L315-L395">WorkNCCL.cpp</a></p>
+<p>常规非 capture 路径下，<code>WorkNCCLQueue</code> 按 CUDA stream 分设 FIFO。它从每条流的队首检查，弹出已成功完成的项，遇到未完成项就暂时停查该流，遇到错误或超时则返回给调用方。Work 的状态和张量引用由队列持有，终态通知在队列锁外发布，以免回调阻塞后续入队。超时 Watchdog 定期调用队列检查，同时查询通信器的 NCCL 异步错误。失败后会按配置触发诊断和通信器处理。启用 blocking wait 的路径由等待线程检查失败和回收队列。CUDA Graph capture 另行保留 Work 状态与 event。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/WorkNCCLQueue.cpp">WorkNCCLQueue.cpp</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCLUtils.cpp">Watchdog、入队与流选择</a></p>
+<h3 id="async-op、wait-和-host-blocking"><code>async_op</code>、<code>wait()</code> 和 host blocking</h3>
+<p>在固定提交的 <code>nccl2</code> 实现中，<code>async_op=False</code> 选择调用时的当前 CUDA stream。对普通 CUDA AllReduce，同流后续算子自然排在通信之后。传 <code>async_op=True</code> 时，后端把依赖 event 记到调用流上，让内部 NCCL 流等它，然后在内流上提交通信。这条边保护输入。消费结果的流还需要反向的一条边，由在那条流上调用的 <code>work.wait()</code> 建立。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCLUtils.cpp#L600-L621">流选择</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/WorkNCCL.cpp#L397-L485">等待路径</a></p>
+<p>教学示意，<code>wait()</code> 由当前计算流调用，计算 B 与 <code>x</code> 没有数据依赖。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">当前流   生产 x ── 输入 event ── 独立计算 B ── 等待 end event ── 消费 x</span><br><span class="line">                         │                         ▲</span><br><span class="line">NCCL 流               等输入 event ── start ── AllReduce ── end event</span><br></pre></td></tr></table></figure>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 教学示意。已初始化 NCCL 进程组，每个 rank 以相同顺序执行 collective。</span></span><br><span class="line">work = dist.all_reduce(x, async_op=<span class="literal">True</span>)</span><br><span class="line">z = y.square()         <span class="comment"># y 和 x 不共享存储，也不依赖 x 的结果</span></span><br><span class="line">work.wait()            <span class="comment"># 在将要消费 x 的当前流上建立顺序</span></span><br><span class="line">out = x + z</span><br></pre></td></tr></table></figure>
+<p>默认的 CUDA Work 等待路径会让当前流等待 end event，然后查一次状态。若 GPU 还在执行，CPU 可以先返回，流上的后续消费仍然有序。启用了 blocking wait 或指定了有限的 Work 等待超时，主机线程会轮询到终态。同步 <code>barrier()</code> 在适用条件下有单独的 host blocking 路径，会同步当前流。若换一条流消费 <code>x</code>，应在那条流上建立依赖。立刻把 <code>wait()</code> 放在计算 B 之前，会让同一流上的 B 也排到通信之后。把等待推迟到首次消费前才为重叠留出窗口，实际是否重叠还受输入就绪、GPU 资源与链路竞争影响，可通过时间线验证。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/WorkNCCL.cpp#L397-L485">WorkNCCL::wait 与 synchronizeInternal</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.cpp#L1803-L1854">同步 barrier 的设置</a></p>
+<p>训练里要先确认张量的语义。DP 组里同一参数分片的副本可做梯度 AllReduce，分布式优化器也常用 ReduceScatter。TP 组成员通常持有不同权重分片，各自对应的权重梯度保留在所属分片。典型的 TP AllReduce 归约的是共同输出位置上的部分和，例如行切线性层前向的输出，或列切线性层反向的输入梯度。是否使用 AllReduce、ReduceScatter 或 AllGather 还取决于算子与张量布局。 <a href="/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/">上一篇的通信组算例</a></p>
+<h2 id="四卡-Ring-AllReduce，数据每轮去了哪里">四卡 Ring AllReduce，数据每轮去了哪里</h2>
+<p>取一条 channel，设它的环内索引等于示例 GPU 编号，<code>G0 → G1 → G2 → G3 → G0</code>。每个 rank 的输入均匀分为四片 <code>C0…C3</code>，用每片一个数演示 SUM。真实 ring 的 <code>ring-&gt;index</code> 由该 channel 的环顺序决定。固定提交的 <code>runRing()</code> 让环内索引为 <code>i</code> 的 rank 从 <code>(i + N - 1) % N</code> 号 chunk 开始发送，最后在本地完成 <code>Ci</code> 的归约。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/all_reduce.h#L14-L83">runRing</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/include/device.h">ncclRing 定义</a></p>
+<table>
+<thead>
+<tr>
+<th>本地输入</th>
+<th style="text-align:right">C0</th>
+<th style="text-align:right">C1</th>
+<th style="text-align:right">C2</th>
+<th style="text-align:right">C3</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>G0</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">10</td>
+<td style="text-align:right">100</td>
+<td style="text-align:right">1000</td>
+</tr>
+<tr>
+<td>G1</td>
+<td style="text-align:right">2</td>
+<td style="text-align:right">20</td>
+<td style="text-align:right">200</td>
+<td style="text-align:right">2000</td>
+</tr>
+<tr>
+<td>G2</td>
+<td style="text-align:right">3</td>
+<td style="text-align:right">30</td>
+<td style="text-align:right">300</td>
+<td style="text-align:right">3000</td>
+</tr>
+<tr>
+<td>G3</td>
+<td style="text-align:right">4</td>
+<td style="text-align:right">40</td>
+<td style="text-align:right">400</td>
+<td style="text-align:right">4000</td>
+</tr>
+<tr>
+<td>全局 SUM</td>
+<td style="text-align:right">10</td>
+<td style="text-align:right">100</td>
+<td style="text-align:right">1000</td>
+<td style="text-align:right">10000</td>
+</tr>
+</tbody>
+</table>
+<p>下表每列是一条有向边，单元格给出该轮发送的 <code>chunk=值</code>。同一行四条边都在传输。ReduceScatter 阶段每个接收方把本地同号 chunk 加到收到的部分和里，形成下一轮的发送值。AllGather 阶段只传播已经完成归约的值。</p>
+<table>
+<thead>
+<tr>
+<th>逻辑轮次</th>
+<th>G0 → G1</th>
+<th>G1 → G2</th>
+<th>G2 → G3</th>
+<th>G3 → G0</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1 · ReduceScatter</td>
+<td>C3=1000</td>
+<td>C0=2</td>
+<td>C1=30</td>
+<td>C2=400</td>
+</tr>
+<tr>
+<td>2 · ReduceScatter</td>
+<td>C2=500</td>
+<td>C3=3000</td>
+<td>C0=5</td>
+<td>C1=70</td>
+</tr>
+<tr>
+<td>3 · ReduceScatter</td>
+<td>C1=80</td>
+<td>C2=700</td>
+<td>C3=6000</td>
+<td>C0=9</td>
+</tr>
+<tr>
+<td>4 · AllGather</td>
+<td>C0=10</td>
+<td>C1=100</td>
+<td>C2=1000</td>
+<td>C3=10000</td>
+</tr>
+<tr>
+<td>5 · AllGather</td>
+<td>C3=10000</td>
+<td>C0=10</td>
+<td>C1=100</td>
+<td>C2=1000</td>
+</tr>
+<tr>
+<td>6 · AllGather</td>
+<td>C2=1000</td>
+<td>C3=10000</td>
+<td>C0=10</td>
+<td>C1=100</td>
+</tr>
+</tbody>
+</table>
+<p>沿 <code>C0</code> 读一遍，G1 先把 2 给 G2，G2 加到 5 后给 G3，G3 加到 9 后给 G0。G0 加自己的 1，得到 10，接着把 10 沿 G1、G2、G3 传播。第 3 轮接收并归约后，G0、G1、G2、G3 分别拥有最终的 <code>C0、C1、C2、C3</code>。第 4 轮结束时，四卡分别拥有 <code>&#123;C0,C3&#125;、&#123;C0,C1&#125;、&#123;C1,C2&#125;、&#123;C2,C3&#125;</code>，第 5 轮分别补上 C2、C3、C0、C1，第 6 轮分别补上 C1、C2、C3、C0，最终四卡都持有 <code>[10,100,1000,10000]</code>。</p>
+<p>源码把两个阶段融合在同一个 <code>runRing()</code> 循环里。四卡情形下，原语调用为 <code>directSend</code> → 两次 <code>directRecvReduceDirectSend</code> → <code>directRecvReduceCopyDirectSend</code> → 两次 <code>directRecvCopyDirectSend</code> → <code>directRecv</code>。中间那次 <code>RecvReduceCopyDirectSend</code> 接住第 3 轮、加完最后一个操作数、写本地输出，并发起第 4 轮。最后一次 <code>directRecv</code> 接完第 6 轮。表格按链路传输分轮，真实实现可以把不同 chunk、slice 和 channel 流水起来。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/all_reduce.h#L14-L83">runRing 内的原语顺序</a></p>
+<p>每 rank 在均匀逻辑环上发送 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>2</mn><mo stretchy="false">(</mo><mi>N</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">2(N-1)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">2</span><span class="mopen">(</span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">1</span><span class="mclose">)</span></span></span></span> 次、接收同样次数。设单 rank 输入有 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi></mrow><annotation encoding="application/x-tex">S</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span></span> 字节，每次发送 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>S</mi><mi mathvariant="normal">/</mi><mi>N</mi></mrow><annotation encoding="application/x-tex">S/N</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span><span class="mord">/</span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span></span> 字节，则单 rank 发送的有效数据量为</p>
+<p><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>V</mi><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">n</mi><mi mathvariant="normal">d</mi></mrow></msub><mo>=</mo><mn>2</mn><mo stretchy="false">(</mo><mi>N</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mtext> </mtext><mfrac><mi>S</mi><mi>N</mi></mfrac><mo>=</mo><mfrac><mrow><mn>2</mn><mo stretchy="false">(</mo><mi>N</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo></mrow><mi>N</mi></mfrac><mtext> </mtext><mi>S</mi><mi mathvariant="normal">.</mi></mrow><annotation encoding="application/x-tex">V_{\mathrm{send}} = 2(N-1)\,\frac{S}{N} = \frac{2(N-1)}{N}\,S.
+</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.22222em;">V</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.2222em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">send</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">2</span><span class="mopen">(</span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:2.0463em;vertical-align:-0.686em;"></span><span class="mord">1</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.3603em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.113em;vertical-align:-0.686em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.427em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord">2</span><span class="mopen">(</span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord">1</span><span class="mclose">)</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span><span class="mord">.</span></span></span></span></span></p>
+<p>四卡时每 rank 发送 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>1.5</mn><mi>S</mi></mrow><annotation encoding="application/x-tex">1.5S</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord">1.5</span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span></span>，也接收 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>1.5</mn><mi>S</mi></mrow><annotation encoding="application/x-tex">1.5S</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord">1.5</span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span></span>。例如输入 96 MiB，发送和接收各 144 MiB。这里的次数按每组 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>N</mi></mrow><annotation encoding="application/x-tex">N</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span></span> 个逻辑 chunk 计算，体积是聚合的 payload。真实 kernel 会继续切分工作，物理流量还会包含协议标记、链路开销或额外转发。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl-tests/blob/master/doc/PERFORMANCE.md">nccl-tests 的 AllReduce 带宽定义</a></p>
+<h2 id="Tree-的上行和下行如何调度">Tree 的上行和下行如何调度</h2>
+<p>把同样的归约放到一棵示意树上。令 G0 为根，G1、G2 是 G0 的孩子，G3 是 G1 的孩子。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">上行 Reduce                     下行 Broadcast</span><br><span class="line">G3 ──→ G1 ──→ G0 ←── G2         G3 ←── G1 ←── G0 ──→ G2</span><br><span class="line">       加本地值    汇总                      复制并转发</span><br></pre></td></tr></table></figure>
+<p>若只看 C0，G3 送 4 给 G1，G1 加 2 后送 6 给 G0。G2 送 3 给 G0。根加 1 得到 10，再把 10 广播给 G1、G2，由 G1 转发给 G3。</p>
+<table>
+<thead>
+<tr>
+<th>设备端路径</th>
+<th>如何组织工作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>runTreeUpDown()</code></td>
+<td>先跑上行 Reduce，再跑下行 Broadcast。叶子分别发送与接收，中间节点接收并归约转发、再接收并复制转发，根完成归约后从输出发送。</td>
+</tr>
+<tr>
+<td><code>runTreeSplit()</code></td>
+<td>非根节点在同一 block 内分配不同线程组处理两个方向，以便对不同 chunk 流水。根用 <code>directRecvReduceCopyDirectSend</code>，对每个 chunk 归约后就写出并下发。</td>
+</tr>
+</tbody>
+</table>
+<p>这个提交里，Tree + Simple 在特定 CUDA 版本和 GPU 架构的编译条件下走 UpDown，其余走 Split。Tree + LL、Tree + LL128 都走 Split。固定代码中的 LL 系线程分组将约七成线程分给上行归约，再按 warp 对齐。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/all_reduce.h#L86-L246">Tree 内核与协议特化</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/all_reduce.h#L761-L788">LL 和 LL128 的 Tree 特化</a></p>
+<p>延迟和带宽需要分别估算。若每轮固定开销为 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>α</mi></mrow><annotation encoding="application/x-tex">\alpha</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal" style="margin-right:0.0037em;">α</span></span></span></span>、环上每 rank 能持续以 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi></mrow><annotation encoding="application/x-tex">B</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.05017em;">B</span></span></span></span> 字节/秒发出消息，在链路均匀且收发可重叠的简化模型里，</p>
+<p><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>T</mi><mrow><mi mathvariant="normal">r</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">n</mi><mi mathvariant="normal">g</mi></mrow></msub><mo>≈</mo><mn>2</mn><mo stretchy="false">(</mo><mi>N</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mi>α</mi><mo>+</mo><mfrac><mrow><mn>2</mn><mo stretchy="false">(</mo><mi>N</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo></mrow><mi>N</mi></mfrac><mfrac><mi>S</mi><mi>B</mi></mfrac><mi mathvariant="normal">.</mi></mrow><annotation encoding="application/x-tex">T_{\mathrm{ring}} \approx 2(N-1)\alpha + \frac{2(N-1)}{N}\frac{S}{B}.
+</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">T</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3175em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight" style="margin-right:0.01389em;">ring</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">≈</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">2</span><span class="mopen">(</span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">1</span><span class="mclose">)</span><span class="mord mathnormal" style="margin-right:0.0037em;">α</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:2.113em;vertical-align:-0.686em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.427em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord">2</span><span class="mopen">(</span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord">1</span><span class="mclose">)</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.3603em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.05017em;">B</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mord">.</span></span></span></span></span></p>
+<p>平衡树深度为 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>h</mi><mo>=</mo><mi>O</mi><mo stretchy="false">(</mo><mi>log</mi><mo>⁡</mo><mi>N</mi><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">h=O(\log N)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">h</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">O</span><span class="mopen">(</span><span class="mop">lo<span style="margin-right:0.01389em;">g</span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span><span class="mclose">)</span></span></span></span>，上行加下行的关键路径大约有 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>2</mn><mi>h</mi></mrow><annotation encoding="application/x-tex">2h</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord">2</span><span class="mord mathnormal">h</span></span></span></span> 跳。小消息下，较少的串行依赖常让 Tree 占优。未流水的单树每条边要上传和下发完整消息，内部节点还可能同时处理多条边。如果每层串行搬动整条消息、同层边可并行，带宽项可粗算成 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>2</mn><mi>h</mi><mi>S</mi><mi mathvariant="normal">/</mi><msub><mi>B</mi><mrow><mi mathvariant="normal">e</mi><mi mathvariant="normal">d</mi><mi mathvariant="normal">g</mi><mi mathvariant="normal">e</mi></mrow></msub></mrow><annotation encoding="application/x-tex">2hS/B_{\mathrm{edge}}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1.0361em;vertical-align:-0.2861em;"></span><span class="mord">2</span><span class="mord mathnormal">h</span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span><span class="mord">/</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.05017em;">B</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.0502em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">edge</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span></span></span></span>。它只描述这个简化调度。分片流水、互补树或多 channel 会改变瓶颈。大消息下 Ring 常能摊平每卡流量，但 GPU 与 NIC 的映射、跨节点带宽、交换机拥塞、通道数、协议与并发通信都会改变胜负。NCCL 会按支持能力和代价选择候选，NVLS 需要相应硬件与运行条件，具备 NVSwitch 的机器也要核验实际选中的算法。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/graph/search.cc">拓扑搜索</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/tuning/tuning.cc">固定提交的 tuning 入口</a></p>
+<h2 id="Channel、Protocol-和实际数据路径">Channel、Protocol 和实际数据路径</h2>
+<table>
+<thead>
+<tr>
+<th>层次</th>
+<th>要回答的问题</th>
+<th>例子</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Algorithm</td>
+<td>数据经哪些 rank、按什么规则归约和传播？</td>
+<td>Ring、Tree、NVLS</td>
+</tr>
+<tr>
+<td>Channel</td>
+<td>这份工作沿哪些逻辑通道分摊？</td>
+<td>每个 channel 可有自己的 ring 邻接、tree 父子节点与数据区间</td>
+</tr>
+<tr>
+<td>Protocol</td>
+<td>GPU 以什么粒度传数据、何时确认可读？</td>
+<td>Simple、LL、LL128</td>
+</tr>
+<tr>
+<td>Transport</td>
+<td>NCCL 如何实现这对 peer 的连接？</td>
+<td>P2P、SHM、NET</td>
+</tr>
+<tr>
+<td>Hardware link</td>
+<td>字节实际经过什么链路？</td>
+<td>NVLink、PCIe、InfiniBand 或承载 RoCE 的以太网</td>
+</tr>
+</tbody>
+</table>
+<p>NCCL 的拓扑搜索考虑 GPU、PCIe 路径和网卡位置，并为不同图样评估节点内外路径、估计带宽和可用 channel。多个 channel 可能共享一段 PCIe 上行、一张 NIC 或一个交换机端口。在源码里，<code>runRing()</code> 读取当前 channel 的 ring，并通过 <code>ncclCollCbdPart()</code> 得到自己的数据范围。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/graph/search.cc">拓扑搜索</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/all_reduce.h#L14-L83">当前 channel 的 Ring 数据范围</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/include/device.h">通道结构</a></p>
+<p>同节点的 <strong>P2P</strong> 可用 CUDA 对等访问读写另一张卡映射的内存，实际路径随机器拓扑走 NVLink 或可用的 PCIe 对等路径。<strong>SHM</strong> 利用主机可共享的内存建立节点内通信，通常用在直接 P2P 不可用的情形。<strong>NET</strong> 通过 NCCL 的网络层推进传输，可用 IB 或 RoCE 的 RDMA 路径，也可能使用 Socket 等后端。GPUDirect RDMA 可让 NIC 直接 DMA 访问经过注册的 GPU 内存，减少 payload 在主机内存中的中转。<strong>host proxy</strong> 是 CPU 侧推进某些 transport 操作的角色，是否参与推进与 payload 是否经过主机内存是两回事。GPU 看到的 <code>buffs</code>、<code>head</code>、<code>tail</code> 和可选的 <code>connFifo</code> 由 transport 接好，选了某个 protocol 并不能单凭名称推断 buffer 落在哪。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/transport/p2p.cc">P2P transport</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/transport/net.cc">NET transport 与 GDR</a></p>
+<p>用 <code>nccl-tests</code> 可以把「选了什么」和「跑得多快」分开核对。下面是假设已构建工具、节点内有四张已分配 GPU 的单机命令。跨机器时要以实际训练的 rank 布局和网卡路径再测，单机结果只覆盖节点内条件。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">NCCL_DEBUG=INFO NCCL_DEBUG_SUBSYS=INIT,GRAPH,NET,TUNING \</span><br><span class="line">  NCCL_DEBUG_FILE=<span class="string">&#x27;nccl-%h-%p.log&#x27;</span> \</span><br><span class="line">  ./build/all_reduce_perf -b 8 -e 256M -f 2 -g 4</span><br></pre></td></tr></table></figure>
+<p>先保留默认算法和协议的结果，用日志核对 channel、邻接和 transport，结合当前版本的调优输出或 profiler 确认单次 collective 实际采用的路径。INIT 中列出某个候选图并不代表这次操作选中了它。再用 <code>NCCL_ALGO=Ring</code> 与 <code>NCCL_ALGO=Tree</code> 做受控对比，每次保持环境和消息区间一致。先检查 <code>#wrong</code>，再看小消息耗时和大消息 <code>algbw</code>。AllReduce 的 <code>busbw</code> 对 <code>algbw = S/t</code> 乘以 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>2</mn><mo stretchy="false">(</mo><mi>N</mi><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mi mathvariant="normal">/</mi><mi>N</mi></mrow><annotation encoding="application/x-tex">2(N-1)/N</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">2</span><span class="mopen">(</span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">1</span><span class="mclose">)</span><span class="mord">/</span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span></span></span></span>，它是归一化的估计。某个 NIC 端口利用率要看对应窗口的端口计数。 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html">NCCL 环境变量</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl-tests">nccl-tests</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl-tests/blob/master/doc/PERFORMANCE.md">性能列定义</a></p>
+<h2 id="Simple-Primitives-如何等待、计算和归还-slot">Simple Primitives 如何等待、计算和归还 slot</h2>
+<p><code>runRing()</code> 把 <code>ring-&gt;prev</code>、<code>ring-&gt;next</code> 作为 <code>recvPeers</code>、<code>sendPeers</code> 交给 <code>Primitives</code>。树把父、子列表按收发方向传入。Simple 构造函数按 <code>Fan</code> 的上限和 <code>-1</code> 终止值统计邻居，给线程分配角色，并从当前 channel 的 peer 表选择连接索引。此时网络或 P2P 连接已由 transport 建好。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/all_reduce.h#L14-L83">Ring 与 Tree 构造调用</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_simple.h#L620-L705">Simple 构造与连接装载</a></p>
+<table>
+<thead>
+<tr>
+<th>角色</th>
+<th>使用的连接字段</th>
+<th>职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>RoleWaitRecv</code></td>
+<td><code>recv[connIndex].tail</code></td>
+<td>等待对端发布当前 slice，准备读取地址</td>
+</tr>
+<tr>
+<td><code>RoleWaitSend</code></td>
+<td><code>send[connIndex].head</code></td>
+<td>等待可复用空间，准备写入地址</td>
+</tr>
+<tr>
+<td><code>RolePostSend</code></td>
+<td><code>send[connIndex].tail</code></td>
+<td>发布发送进度</td>
+</tr>
+<tr>
+<td><code>RolePostRecv</code></td>
+<td><code>recv[connIndex].head</code></td>
+<td>发布消费进度，归还 slot credit</td>
+</tr>
+</tbody>
+</table>
+<p><code>loadRecvConn()</code> 和 <code>loadSendConn()</code> 负责装载这些指针，带入连接上已有的 <code>step</code>，按 chunk 粒度对齐，并按角色缓存 buffer 与可选 FIFO 元数据。默认路径把等待角色放在较小的线程编号，发布角色放在尾部。workers 按 <code>tid &lt; nworkers</code> 划分，等待角色中的线程也可以参与数据处理。符合条件的发送分支预留尾部一个 warp，使 fence 与别的 slice 的数据处理有机会交叠。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_simple.h#L483-L576">连接装载与分工</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_simple.h#L620-L705">Simple 构造函数</a></p>
+<p>常规 buffered slice 的流程为 <code>waitPeer → subBarrier → reduceCopy → barrier → postPeer</code>。<code>waitPeer()</code> 检查进度、设置共享的源与目标指针。worker 子组同步后，<code>reduceCopy()</code> 按模板组合执行复制、归约、写用户输出或继续发送。全组 <code>barrier()</code> 将数据处理和发布线程协调起来。发送角色在写过数据或启用连接 FIFO 的路径上执行 <code>fence_acq_rel_sys()</code>，随后推进发布指针，使其他 GPU 或代理看到该进度时可以按协议消费。真实 <code>genericOp()</code> 还处理直写或直读用户缓冲区、网络注册缓冲区、设备侧解包和空 slice。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_simple.h#L99-L176">waitPeer 与 postPeer</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_simple.h#L178-L305">genericOp</a></p>
+<h3 id="两个计数器如何阻止提前覆盖">两个计数器如何阻止提前覆盖</h3>
+<p>在常规循环 FIFO 上，<code>step</code> 是按逻辑进度增长的计数，<code>step % NCCL_STEPS</code> 才是物理 slot。一次 slice 可消耗 <code>StepPerSlice</code> 个 step 单位。接收方等 <code>tail &gt;= step + StepPerSlice</code>，确认这一段已发布。发送方等 <code>head + NCCL_STEPS &gt;= step + StepPerSlice</code>，确认随后的发送仍落在能安全使用的窗口里。这里的 head 与 tail 表示逻辑消费者和生产者的进度。Transport 可以将 GPU 接到代理端点，连接字段具体映射到哪里由 transport 决定。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/include/device.h">设备连接结构</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_simple.h#L99-L176">Simple 的等待条件</a></p>
+<p>教学示意取 <code>NCCL_STEPS=4</code>、<code>StepPerSlice=1</code>。指定提交中实际常量是 8。</p>
+<table>
+<thead>
+<tr>
+<th>发送方当前进度</th>
+<th style="text-align:right">消费者 head</th>
+<th>可发送判断</th>
+<th>slot 0 的状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>step=4</code></td>
+<td style="text-align:right">0</td>
+<td><code>0 + 4 &lt; 4 + 1</code>，等待</td>
+<td>仍保留逻辑 step 0 的数据</td>
+</tr>
+<tr>
+<td><code>step=4</code></td>
+<td style="text-align:right">1</td>
+<td><code>1 + 4 &gt;= 4 + 1</code>，可发送</td>
+<td>逻辑 step 0 已消费，复用 <code>4 % 4 = 0</code></td>
+</tr>
+</tbody>
+</table>
+<p>这是 NCCL 连接上的 buffer credit。InfiniBand 链路 credit 管的是链路接收端的缓冲额度，NIC doorbell 是通知设备处理已提交队列工作的机制。三者分别发生在不同层次。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/include/device.h#L26"><code>NCCL_STEPS</code> 定义</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_simple.h#L99-L176">等待条件</a></p>
+<h2 id="LLGenericOp-如何把就绪信号放进数据行">LLGenericOp 如何把就绪信号放进数据行</h2>
+<h3 id="16-字节-line-与两种等待">16 字节 line 与两种等待</h3>
+<p><code>ncclLLFifoLine</code> 是 16 字节，顺序为 <code>data1 | flag1 | data2 | flag2</code>，各字段 4 字节。两段 data 合起来是一个 64-bit payload，两段 flag 使用同一预期值。LL GPU 接收方轮询行内 flag 来知道数据何时就绪，发送方仍要用连接级 head 保护循环 slot。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/include/nccl_device/impl/ll__types.h">LL line 定义</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_ll.h#L38-L154">LL 收发原语</a></p>
+<p>按源码注释，flag 跟在对应 data 后面，正确性依赖连续的网络写入，或对应 8 字节写的原子性，避免部分网络写入先暴露 flag。接收方用 <code>ld.volatile.global.v4.u32</code> 重读四个 32-bit 字段，发送方的 <code>storeLL()</code> 用 <code>st.volatile.global.v4.u32</code> 以这个布局写出四个字段。这里的向量宽度描述一次指令处理的数据布局，本身没有提供跨设备的 16 字节全局原子性保证。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/include/nccl_device/impl/ll__types.h">LL 布局注释</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_ll.h#L38-L154">读写 PTX 与 flag 检查</a></p>
+<p>有效数据每行 8 字节，所以 <code>EltPerLine = 8 / sizeof(T)</code>。FP64 每行 1 个，FP32 每行 2 个，FP16/BF16 每行 4 个，INT8 每行 8 个。线程 <code>tid</code> 从第 <code>tid</code> 行开始，每次将 line offset 加 <code>nthreads</code>，将元素位置推进 <code>nthreads * EltPerLine</code>。例如 FP32、128 个线程时，线程 5 的前两条 line 是 5 和 133，对应元素 10、11 和 266、267。最后一行可以只有一部分元素，<code>eltInLine</code> 限定本地读写范围。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_ll.h#L238-L311">LLGenericOp 的线程步长</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_ll.h#L186-L237">DataLoader 与 storeData</a></p>
+<h3 id="从本地加载读到转发">从本地加载读到转发</h3>
+<p>模板参数 <code>RECV</code>、<code>SEND</code> 控制是否收发，<code>SrcBuf</code>、<code>DstBuf</code> 指定是否读取或写回用户缓冲区。<code>LLGenericOp&lt;1,1,Input,-1&gt;</code> 读取本地输入、接收并归约，再转发结果。<code>LLGenericOp&lt;1,0,-1,Output&gt;</code> 读取 peer 的数据并写本地输出。以下按源码执行顺序展开。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_ll.h#L238-L311">LLGenericOp</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_ll.h#L387-L410">原语与模板实例</a></p>
+<ol>
+<li><strong>先预留发送 slot。</strong> 先将负的 <code>nelem</code> 视为 0。发送路径以 <code>divUp(nelem, EltPerLine) * sizeof(ncclLLFifoLine)</code> 作为 <code>waitSend()</code> 的参数。负责 head 的线程等待 credit，必要时给连接 FIFO 写本次字节数，然后用组内 barrier 让其他线程继续。即便 payload 为 0，也可能要预留 slot 以进行 cleanup。</li>
+<li><strong>发起本地读与其他 peer 的预读。</strong> 有本地源时，<code>DataLoader.loadBegin()</code> 开始加载当前行所需的元素。有接收时，<code>readLLBeginAll&lt;1&gt;()</code> 对 peer 1 及之后的活跃来源先取一份 data/flag 快照，然后 <code>readLL(offset, 0)</code> 读取第一个 peer。单入边 Ring 没有后续 peer 可供这一步预读。</li>
+<li><strong>等待对应代次的行。</strong> 接收地址来自 <code>(recvStep[i] % NCCL_STEPS) * stepLines + offset</code>，期望 flag 是 <code>NCCL_LL_FLAG(recvStep[i] + 1)</code>。正常路径下两个 flag 都匹配才接受 payload。后续 peer 的 <code>readLLFinish()</code> 先检查预读值，只在 flag 未达到预期时继续重读。轮询另有 abort 检查。</li>
+<li><strong>整理本地数据并计算。</strong> <code>loadFinish()</code> 返回打包后的 64-bit 数据，小元素路径会用 funnel shift 整理非对齐的加载结果。仅来自本地 <code>Input</code> 的数据应用 <code>applyPreOp</code>。随后用 <code>applyReduce</code> 累加各来源，有 <code>postOp</code> 时才应用 <code>applyPostOp</code>。例如 Ring 最后一次归约把 <code>postOp</code> 设为 true。提前发起读为遮蔽内存延迟留下空间，实际交叠取决于生成指令、内存和对端到达时间。</li>
+<li><strong>写下一跳与本地输出。</strong> 对发送 peer 调 <code>storeLL()</code>，使用该连接的 <code>sendFlag(i)</code>，也就是 <code>NCCL_LL_FLAG(sendStep[i] + 1)</code>。若有本地目标，再用 <code>storeData()</code> 写入有效元素。每个线程按前面的 stride 进入下一行。</li>
+</ol>
+<p>处理完这个范围后，接收端推进 <code>recvStep</code>，<code>postRecv()</code> 先做组内 barrier，再推进 head，把 credit 还给生产者。发送端通过 <code>incSend()</code> 推进 <code>sendStep</code>。命中 <code>NCCL_LL_CLEAN_MASK</code> 时，它还会用当前 flag 补写这次未覆盖的行，连接 FIFO 按相应路径给出整 slot 大小。flag 位宽有限，会循环复用；cleanup 防止冷区残留的旧 flag 在日后回绕时被误判为新数据。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_ll.h#L38-L154">LL 的 credit、读写和 cleanup</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_ll.h#L238-L311">LLGenericOp 主循环</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/include/nccl_device/impl/ll__types.h">flag 常量</a></p>
+<h3 id="Simple、LL-与-LL128-的取舍">Simple、LL 与 LL128 的取舍</h3>
+<table>
+<thead>
+<tr>
+<th>Protocol</th>
+<th>接收端的就绪依据</th>
+<th>数据布局与代价</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Simple</td>
+<td>常规路径检查连接的 tail，发送方检查 head</td>
+<td>payload 按 slice 处理，发送端按路径做发布前 fence，无逐行 flag 开销</td>
+</tr>
+<tr>
+<td>LL</td>
+<td>等待 16 字节行里两个 flag 达到预期，发送方仍检查 head</td>
+<td>8 B payload 加 8 B flag。通过行内信号缩小数据就绪粒度，标记占行宽的一半</td>
+</tr>
+<tr>
+<td>LL128</td>
+<td>按 LL128 的行内 flag 与 warp 协作方式检查</td>
+<td>固定提交的常规 line 为 128 <strong>字节</strong>，由 15 个 64-bit 数据字与 1 个 64-bit flag 组成，即 120 B + 8 B</td>
+</tr>
+</tbody>
+</table>
+<p>以上是 GPU 侧协议语义。实际指针映射、缓冲区所在的内存及网络路径是否要经过代理随 transport 变化，协议也要符合平台的可见性和选用条件。读内核时间线时，可以先从 Work 的 start/end event 判断通信流处在哪，再从 channel 与拓扑定位承载路径，最后区分正在等的是数据就绪还是可写空间。下一篇可以沿 NET 连接继续看，GPU 已经发布进度后，host proxy 怎样把这份工作交给网络设备。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_simple.h#L178-L305">Simple 原语</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/device/prims_ll128.h">LL128 原语</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/include/nccl_device/impl/ll128__types.h">LL128 line 常量</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/351f33fd087e0c4d0cfb99f1c61dc13da7996c28/src/transport/net.cc">NET transport</a></p>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/01/2026-12-01-nccl-work-ring-simple-ll-protocol/">https://roger-lv.github.io/2026/12/01/2026-12-01-nccl-work-ring-simple-ll-protocol/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://Roger-Lv.github.io" target="_blank">Roger-Lv's space</a>！</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/CUDA/">CUDA</a><a class="post-meta__tags" href="/tags/NCCL/">NCCL</a><a class="post-meta__tags" href="/tags/%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83/">分布式训练</a><a class="post-meta__tags" href="/tags/pytorch-mixed/">PyTorch</a></div><details class="post-share"><summary>分享文章</summary><div class="social-share" data-image="/img/avatar.jpg" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="前后篇文章"><a class="post-index-row" href="/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/" rel="next"><span class="post-index-label">下一篇</span><span class="post-index-title">Megatron-LM 分布式训练源码：从 Rank 13 的通信组追到 ncclAllReduce</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">相关推荐</h2><ul><li><a class="post-index-row" href="/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/"><time class="post-index-label" datetime="2026-12-01T08:09:00.000Z">2026-12-01</time><span class="post-index-title">Megatron-LM 分布式训练源码：从 Rank 13 的通信组追到 ncclAllReduce</span></a></li><li><a class="post-index-row" href="/2026/08/14/2026-08-14-%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83%E6%A0%B8%E5%BF%83%E6%8A%80%E6%9C%AF%E4%BB%8EFSDP%E5%88%B0AllReduce/"><time class="post-index-label" datetime="2026-08-13T16:00:00.000Z">2026-08-14</time><span class="post-index-title">分布式训练核心技术:从 FSDP 到 All-Reduce 算法全景解析</span></a></li><li><a class="post-index-row" href="/2026/11/30/2026-11-30-nccl-topology-channels-ring-tree/"><time class="post-index-label" datetime="2026-11-30T02:20:00.000Z">2026-11-30</time><span class="post-index-title">NCCL 怎么搬一桶梯度？从 GPU 拓扑读懂通信参数</span></a></li><li><a class="post-index-row" href="/2024/10/01/2024-10-01-CUDA%E5%AE%B9%E5%99%A8%E5%8C%96&amp;Container-runtime%E7%9B%B8%E5%85%B3%E6%8A%80%E6%9C%AF%E6%A2%B3%E7%90%86/"><time class="post-index-label" datetime="2024-09-30T16:00:00.000Z">2024-10-01</time><span class="post-index-title">CUDA容器化&amp;Container runtime相关技术梳理</span></a></li><li><a class="post-index-row" href="/2026/07/20/2026-07-20-GPU-Kernel-Stream-%E8%9E%8D%E5%90%88/"><time class="post-index-label" datetime="2026-07-19T16:00:00.000Z">2026-07-20</time><span class="post-index-title">GPU Kernel、异步 Launch、Stream 与融合 Kernel 全解</span></a></li><li><a class="post-index-row" href="/2026/11/04/2026-11-04-GPU%E5%BE%AE%E6%9E%B6%E6%9E%84%E4%BB%8E%E6%99%B6%E4%BD%93%E7%AE%A1%E5%88%B0%E4%B8%80%E6%AC%A1GEMM%E7%9A%84%E5%AE%8C%E6%95%B4%E6%95%B0%E6%8D%AE%E6%B5%81/"><time class="post-index-label" datetime="2026-11-03T16:00:00.000Z">2026-11-04</time><span class="post-index-title">GPU 微架构：从晶体管到一次 GEMM 的完整数据流</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#WorkNCCL-%E5%A6%82%E4%BD%95%E7%9F%A5%E9%81%93%E9%80%9A%E4%BF%A1%E7%BB%93%E6%9D%9F"><span class="toc-text">WorkNCCL 如何知道通信结束</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E6%8F%90%E4%BA%A4%E3%80%81%E5%BC%80%E5%A7%8B%E5%92%8C%E5%AE%8C%E6%88%90"><span class="toc-text">提交、开始和完成</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#async-op%E3%80%81wait-%E5%92%8C-host-blocking"><span class="toc-text">async_op、wait() 和 host blocking</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%9B%9B%E5%8D%A1-Ring-AllReduce%EF%BC%8C%E6%95%B0%E6%8D%AE%E6%AF%8F%E8%BD%AE%E5%8E%BB%E4%BA%86%E5%93%AA%E9%87%8C"><span class="toc-text">四卡 Ring AllReduce，数据每轮去了哪里</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#Tree-%E7%9A%84%E4%B8%8A%E8%A1%8C%E5%92%8C%E4%B8%8B%E8%A1%8C%E5%A6%82%E4%BD%95%E8%B0%83%E5%BA%A6"><span class="toc-text">Tree 的上行和下行如何调度</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#Channel%E3%80%81Protocol-%E5%92%8C%E5%AE%9E%E9%99%85%E6%95%B0%E6%8D%AE%E8%B7%AF%E5%BE%84"><span class="toc-text">Channel、Protocol 和实际数据路径</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#Simple-Primitives-%E5%A6%82%E4%BD%95%E7%AD%89%E5%BE%85%E3%80%81%E8%AE%A1%E7%AE%97%E5%92%8C%E5%BD%92%E8%BF%98-slot"><span class="toc-text">Simple Primitives 如何等待、计算和归还 slot</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%B8%A4%E4%B8%AA%E8%AE%A1%E6%95%B0%E5%99%A8%E5%A6%82%E4%BD%95%E9%98%BB%E6%AD%A2%E6%8F%90%E5%89%8D%E8%A6%86%E7%9B%96"><span class="toc-text">两个计数器如何阻止提前覆盖</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#LLGenericOp-%E5%A6%82%E4%BD%95%E6%8A%8A%E5%B0%B1%E7%BB%AA%E4%BF%A1%E5%8F%B7%E6%94%BE%E8%BF%9B%E6%95%B0%E6%8D%AE%E8%A1%8C"><span class="toc-text">LLGenericOp 如何把就绪信号放进数据行</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#16-%E5%AD%97%E8%8A%82-line-%E4%B8%8E%E4%B8%A4%E7%A7%8D%E7%AD%89%E5%BE%85"><span class="toc-text">16 字节 line 与两种等待</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%BB%8E%E6%9C%AC%E5%9C%B0%E5%8A%A0%E8%BD%BD%E8%AF%BB%E5%88%B0%E8%BD%AC%E5%8F%91"><span class="toc-text">从本地加载读到转发</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#Simple%E3%80%81LL-%E4%B8%8E-LL128-%E7%9A%84%E5%8F%96%E8%88%8D"><span class="toc-text">Simple、LL 与 LL128 的取舍</span></a></li></ol></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lv-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="切换明暗主题">切换主题</button><a href="#body-wrap">返回顶部 ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="阅读模式"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="目录"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=20261127-reading"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload@19.1.3/dist/lazyload.iife.min.js"></script><div class="js-pjax"><script>(() => {
+  const runMermaid = ele => {
+    window.loadMermaid = true
+    const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default'
+
+    ele.forEach((item, index) => {
+      const mermaidSrc = item.firstElementChild
+      const mermaidThemeConfig = `%%{init:{ 'theme':'${theme}'}}%%\n`
+      const mermaidID = `mermaid-${index}`
+      const mermaidDefinition = mermaidThemeConfig + mermaidSrc.textContent
+
+      const renderFn = mermaid.render(mermaidID, mermaidDefinition)
+      const renderMermaid = svg => {
+        mermaidSrc.insertAdjacentHTML('afterend', svg)
+      }
+
+      // mermaid v9 and v10 compatibility
+      typeof renderFn === 'string' ? renderMermaid(renderFn) : renderFn.then(({ svg }) => renderMermaid(svg))
+    })
+  }
+
+  const codeToMermaid = () => {
+    const codeMermaidEle = document.querySelectorAll('pre > code.mermaid')
+    if (codeMermaidEle.length === 0) return
+
+    codeMermaidEle.forEach(ele => {
+      const preEle = document.createElement('pre')
+      preEle.className = 'mermaid-src'
+      preEle.hidden = true
+      preEle.textContent = ele.textContent
+      const newEle = document.createElement('div')
+      newEle.className = 'mermaid-wrap'
+      newEle.appendChild(preEle)
+      ele.parentNode.replaceWith(newEle)
+    })
+  }
+
+  const loadMermaid = () => {
+    if (true) codeToMermaid()
+    const $mermaid = document.querySelectorAll('#article-container .mermaid-wrap')
+    if ($mermaid.length === 0) return
+
+    const runMermaidFn = () => runMermaid($mermaid)
+    btf.addGlobalFn('themeChange', runMermaidFn, 'mermaid')
+    window.loadMermaid ? runMermaidFn() : btf.getScript('https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js').then(runMermaidFn)
+  }
+
+  btf.addGlobalFn('encrypt', loadMermaid, 'mermaid')
+  window.pjax ? loadMermaid() : document.addEventListener('DOMContentLoaded', loadMermaid)
+})()</script><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading the search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div></body></html>
