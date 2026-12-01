@@ -1,0 +1,484 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>Megatron-LM 分布式训练源码：从 Rank 13 的通信组追到 ncclAllReduce | Roger-Lv's space</title><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#ffffff"><meta name="description" content="用 16 张 GPU 手算 TP、DP、PP 通信组，读懂 Dense 和 Expert 的 rank 网格，再沿 PyTorch c10d 追到 NCCL 建连、AllReduce、CUDA 流依赖和训练排障。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Megatron-LM 分布式训练源码：从 Rank 13 的通信组追到 ncclAllReduce">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="用 16 张 GPU 手算 TP、DP、PP 通信组，读懂 Dense 和 Expert 的 rank 网格，再沿 PyTorch c10d 追到 NCCL 建连、AllReduce、CUDA 流依赖和训练排障。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/avatar.jpg">
+<meta property="article:published_time" content="2026-12-01T08:09:00.000Z">
+<meta property="article:modified_time" content="2026-12-01T08:17:00.579Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Megatron">
+<meta property="article:tag" content="NCCL">
+<meta property="article:tag" content="分布式训练">
+<meta property="article:tag" content="PyTorch">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/avatar.jpg"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "Megatron-LM 分布式训练源码：从 Rank 13 的通信组追到 ncclAllReduce",
+  "url": "https://roger-lv.github.io/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/",
+  "image": "https://roger-lv.github.io/img/avatar.jpg",
+  "datePublished": "2026-12-01T08:09:00.000Z",
+  "dateModified": "2026-12-01T08:17:00.579Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/avatar.jpg"><link rel="canonical" href="https://roger-lv.github.io/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', 'undefined')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', 'undefined')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results for “${query}”","hits_stats":"Articles found · ${hits}"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'Megatron-LM 分布式训练源码：从 Rank 13 的通信组追到 ncclAllReduce',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=20261127-reading-end"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"></head><body><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/avatar.jpg" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">348</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">530</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> About</span></a></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">Megatron-LM 分布式训练源码：从 Rank 13 的通信组追到 ncclAllReduce</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> About</span></a></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">Megatron-LM 分布式训练源码：从 Rank 13 的通信组追到 ncclAllReduce</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-01T08:09:00.000Z" title="Published 2026-12-01 16:09:00">2026-12-01</time><span class="post-meta-separator">|</span><i class="fas fa-history fa-fw post-meta-icon"></i><span class="post-meta-label">Updated</span><time class="post-meta-date-updated" datetime="2026-12-01T08:17:00.579Z" title="Updated 2026-12-01 16:17:00">2026-12-01</time></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>16 张 GPU，TP=2、DP=4、PP=2。全局 rank 13 与 12 一起做张量并行，却要与 9、11、15 同步同一份 Dense 参数的梯度。等到 NCCL 为 <code>[12, 13]</code> 建通信器，rank 13 传给 <code>ncclCommInitRankConfig</code> 的编号又变成了 1。这三件事共用一套 GPU，为什么用的是不同的数字？</p>
+<p>把问题拆到源码里，Megatron 先决定哪些进程应当一起通信，PyTorch c10d 再建立通信组并分派操作，NCCL 把通信提交到 CUDA 流。沿着 rank 13 往下走，最后还能解释一次常见的训练超时：为什么最先报错的 rank 往往只是等得最久的那一个。</p>
+<span id="more"></span>
+<style>
+#article-container .katex:not(.katex-show) { display: inline; }
+#article-container .katex:not(.katex-show) > .katex-html { display: none; }
+#article-container .katex:not(.katex-show) > .katex-mathml { position: static; clip: auto; overflow: visible; }
+#article-container .katex-display math { font-size: 1em; }
+</style>
+<p>本文以 Megatron-LM <strong><code>ffd1cf91b3782f37b56a05ecba6862c56081a21b</code></strong> 和 PyTorch <strong><code>dda1c907ad430a353606c7dfcd98e61c7b763f49</code></strong> 为准。学习笔记中的 PyTorch <strong><code>b5406c716423a21a50582d93cc7fc9ad7c863682</code></strong> 也有这里讨论的 <code>nccl2</code> 核心文件。文中的 rank 和 GPU 布局都是用于读源码的例子。本文由 Natura-1 的架构讨论引出，源码分析采用公开的 Megatron-LM 实现。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/commit/ffd1cf91b3782f37b56a05ecba6862c56081a21b">Megatron 固定提交</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/commit/dda1c907ad430a353606c7dfcd98e61c7b763f49">PyTorch 主读提交</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/commit/b5406c716423a21a50582d93cc7fc9ad7c863682">前文引用的 PyTorch 提交</a></p>
+<h2 id="一张卡同时属于哪些通信组">一张卡同时属于哪些通信组</h2>
+<p>这里假设一进程一 GPU，并分别看每条并行轴对<strong>数据归属、模型归属和通信</strong>的影响。</p>
+<table>
+<thead>
+<tr>
+<th>并行维度</th>
+<th>每个组内的 rank 有什么分工</th>
+<th>典型通信</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>DP，Data Parallel</td>
+<td>处理不同样本或 microbatch，持有对应模型分片的副本</td>
+<td>梯度 AllReduce，或分布式优化器的梯度 ReduceScatter 与参数 AllGather</td>
+</tr>
+<tr>
+<td>TP，Tensor Parallel</td>
+<td>按隐藏维等维度分割层内权重和计算，例如列切或行切线性层</td>
+<td>AllReduce、AllGather、ReduceScatter，位置由算子和张量布局决定</td>
+</tr>
+<tr>
+<td>PP，Pipeline Parallel</td>
+<td>持有不同层的 stage，分时处理 microbatch</td>
+<td>相邻 stage 正向发送激活、反向发送输入梯度，通常是 P2P send/recv</td>
+</tr>
+<tr>
+<td>CP，Context Parallel</td>
+<td>对同一样本分割 token，跨 attention、MLP 等模块保留这份序列分工</td>
+<td>Attention 需要交换其他序列分片的 KV 或等价数据，具体可用 P2P、AllGather、All-to-All 等路径</td>
+</tr>
+<tr>
+<td>EP，Expert Parallel</td>
+<td>持有不同专家，路由结果决定 token 要交给哪个专家</td>
+<td>常见 MoE dispatcher 会 All-to-All 分发 token，再把专家输出送回</td>
+</tr>
+<tr>
+<td>ETP，Expert Tensor Parallel</td>
+<td>协同计算同一个专家的不同张量分片</td>
+<td>专家内的 TP 通信，具体取决于专家算子和布局</td>
+</tr>
+<tr>
+<td>EDP，Expert Data Parallel</td>
+<td>持有同一专家权重分片的副本，各自处理分到的 token</td>
+<td>专家梯度归约，使用专家对应的数据并行组</td>
+</tr>
+<tr>
+<td>SP，Sequence Parallel</td>
+<td>在已有 TP 组内沿序列切分激活，让 LayerNorm、Dropout 等逐 token 操作分摊激活开销</td>
+<td>TP 组内在需要完整或分片激活的边界做 AllGather、ReduceScatter</td>
+</tr>
+</tbody>
+</table>
+<p>CP 的序列分片贯穿 Attention 的上下文归属。SP 复用 TP 组，在层内按需要切换激活布局，因此没有独立的 world-size 因子。举例说，行并行线性层会在各 TP rank 上产生局部和。如果下一段需要完整输出，可以 AllReduce；如果下一段继续按序列分片，可以直接 ReduceScatter 得到各 rank 需要的那份结果。源码中可以从 <code>_reduce(input_, group)</code> 和 <code>reduce_scatter_to_sequence_parallel_region</code> 对照这两条路径。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/tensor_parallel/mappings.py">TP 通信映射</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/docs/user-guide/features/context_parallel.md">Megatron CP 文档</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/transformer/moe/token_dispatcher.py#L710-L742">MoE token dispatcher</a></p>
+<h2 id="RankGenerator-如何把坐标变成全局-rank">RankGenerator 如何把坐标变成全局 rank</h2>
+<p><code>RankGenerator</code> 把字符串 <code>order</code> 变成有序轴列表，由轴名查得 <code>ordered_size</code>。尺寸大于 1 的轴必须出现在顺序里，省略的单位轴可由构造器补上。随后 <code>get_mask(order, token)</code> 按轴名标记要变化的维度，例如 <code>get_ranks(&quot;tp-dp&quot;)</code> 会让 TP 和 DP 一起变化。接着，<code>generate_masked_orthogonal_rank_groups(world_size, ordered_size, mask)</code> 枚举各组。生成完成后，若 <code>rank_offset &gt; 0</code>，它还会给结果中的每个 rank 加同一个偏移；下文用偏移 0。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/parallel_state.py#L527-L611">RankGenerator</a></p>
+<h3 id="Shape、stride-与逆向分解">Shape、stride 与逆向分解</h3>
+<p>设轴大小依次为 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>s</mi><mn>0</mn></msub><mo separator="true">,</mo><msub><mi>s</mi><mn>1</mn></msub><mo separator="true">,</mo><mo>…</mo><mo separator="true">,</mo><msub><mi>s</mi><mrow><mi>n</mi><mo>−</mo><mn>1</mn></mrow></msub></mrow><annotation encoding="application/x-tex">s_0,s_1,\ldots,s_{n-1}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6389em;vertical-align:-0.2083em;"></span><span class="mord"><span class="mord mathnormal">s</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">0</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal">s</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">1</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="minner">…</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal">s</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">n</span><span class="mbin mtight">−</span><span class="mord mtight">1</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2083em;"><span></span></span></span></span></span></span></span></span></span>，坐标为 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>x</mi><mn>0</mn></msub><mo separator="true">,</mo><msub><mi>x</mi><mn>1</mn></msub><mo separator="true">,</mo><mo>…</mo><mo separator="true">,</mo><msub><mi>x</mi><mrow><mi>n</mi><mo>−</mo><mn>1</mn></mrow></msub></mrow><annotation encoding="application/x-tex">x_0,x_1,\ldots,x_{n-1}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6389em;vertical-align:-0.2083em;"></span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">0</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">1</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="minner">…</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">n</span><span class="mbin mtight">−</span><span class="mord mtight">1</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2083em;"><span></span></span></span></span></span></span></span></span></span>。Megatron 这里让 <code>order</code> 的第一轴变化最快。其混合进制编码为</p>
+<p><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>d</mi><mi>i</mi></msub><mo>=</mo><munder><mo>∏</mo><mrow><mi>j</mi><mo>&lt;</mo><mi>i</mi></mrow></munder><msub><mi>s</mi><mi>j</mi></msub><mo separator="true">,</mo><mspace width="2em"/><mi>r</mi><mo>=</mo><munderover><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>0</mn></mrow><mrow><mi>n</mi><mo>−</mo><mn>1</mn></mrow></munderover><msub><mi>x</mi><mi>i</mi></msub><msub><mi>d</mi><mi>i</mi></msub><mo separator="true">,</mo><mspace width="2em"/><msub><mi>x</mi><mi>i</mi></msub><mo>=</mo><mrow><mo fence="true">⌊</mo><mfrac><mi>r</mi><msub><mi>d</mi><mi>i</mi></msub></mfrac><mo fence="true">⌋</mo></mrow><mtext> </mtext><mo lspace="0.22em" rspace="0.22em"><mrow><mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi></mrow></mo><mtext> </mtext><msub><mi>s</mi><mi>i</mi></msub><mi mathvariant="normal">.</mi></mrow><annotation encoding="application/x-tex">d_i = \prod_{j &lt; i}s_j,\qquad
+r = \sum_{i=0}^{n-1}x_i d_i,\qquad
+x_i = \left\lfloor \frac{r}{d_i}\right\rfloor \bmod s_i.
+</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8444em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal">d</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">i</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.4638em;vertical-align:-1.4138em;"></span><span class="mop op-limits"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.05em;"><span style="top:-1.8723em;margin-left:0em;"><span class="pstrut" style="height:3.05em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.05724em;">j</span><span class="mrel mtight">&lt;</span><span class="mord mathnormal mtight">i</span></span></span></span><span style="top:-3.05em;"><span class="pstrut" style="height:3.05em;"></span><span><span class="mop op-symbol large-op">∏</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.4138em;"><span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal">s</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.05724em;">j</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:2em;"></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">r</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:3.0788em;vertical-align:-1.2777em;"></span><span class="mop op-limits"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.8011em;"><span style="top:-1.8723em;margin-left:0em;"><span class="pstrut" style="height:3.05em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">i</span><span class="mrel mtight">=</span><span class="mord mtight">0</span></span></span></span><span style="top:-3.05em;"><span class="pstrut" style="height:3.05em;"></span><span><span class="mop op-symbol large-op">∑</span></span></span><span style="top:-4.3em;margin-left:0em;"><span class="pstrut" style="height:3.05em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">n</span><span class="mbin mtight">−</span><span class="mord mtight">1</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.2777em;"><span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">i</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal">d</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">i</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:2em;"></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">i</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.4em;vertical-align:-0.95em;"></span><span class="minner"><span class="mopen delimcenter" style="top:0em;"><span class="delimsizing size3">⌊</span></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.1076em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord"><span class="mord mathnormal">d</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">i</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.02778em;">r</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.836em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mclose delimcenter" style="top:0em;"><span class="delimsizing size3">⌋</span></span></span><span class="mspace" style="margin-right:0.0556em;"></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin"><span class="mord"><span class="mord mathrm">mod</span></span></span><span class="mspace" style="margin-right:0.0556em;"></span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.5806em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal">s</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">i</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord">.</span></span></span></span></span></p>
+<p>以 <code>shape=[2, 4, 2]</code> 为例，<code>prefix_product(shape)</code> 得到 <code>[1, 2, 8, 16]</code>。前三项是各轴步长，最后的 16 是整个空间的大小。DP 的 <strong>shape 是 4</strong>，表示 DP 坐标有四种取值。DP 的 <strong>stride 是 2</strong>，表示在其余坐标固定时，DP 坐标每加 1，全局 rank 加 2。源码的 <code>decompose</code> 对每一轴做整除再取模，还把坐标乘回 stride 做一次校验。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/parallel_state.py#L306-L412">分组函数与 decompose</a></p>
+<h3 id="Mask-为什么需要两套步长">Mask 为什么需要两套步长</h3>
+<p><code>mask=True</code> 的轴在同组内扫描，<code>mask=False</code> 的轴在同组内固定。以 DP 为例：</p>
+<table>
+<thead>
+<tr>
+<th>变量</th>
+<th>DP 组的值</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mask</code></td>
+<td><code>[False, True, False]</code></td>
+<td>TP、PP 固定，DP 变化</td>
+</tr>
+<tr>
+<td><code>masked_shape</code> / <code>unmasked_shape</code></td>
+<td><code>[4]</code> / <code>[2, 2]</code></td>
+<td>分别解码组内编号和组编号</td>
+</tr>
+<tr>
+<td><code>masked_stride</code> / <code>unmasked_stride</code></td>
+<td><code>[2]</code> / <code>[1, 8]</code></td>
+<td>用原始网格的权重还原全局 rank</td>
+</tr>
+<tr>
+<td><code>group_size</code> / <code>num_of_group</code></td>
+<td>4 / 4</td>
+<td>DP 轴有四个坐标，固定坐标有四种组合</td>
+</tr>
+</tbody>
+</table>
+<p>外层 <code>group_index</code> 遍历 <code>unmasked_shape</code>，内层 <code>rank_in_group</code> 遍历 <code>masked_shape</code>。<strong>先用各自压紧后的进制拆编号，再用全局步长把坐标放回原网格。</strong> 对 DP 组，固定轴 <code>[tp, pp]</code> 的紧凑步长是 <code>[1, 2]</code>，原始步长却是 <code>[1, 8]</code>。组编号 3 解成 <code>(tp, pp)=(1, 1)</code>，回到全局网格的基址是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>1</mn><mo>×</mo><mn>1</mn><mo>+</mo><mn>1</mn><mo>×</mo><mn>8</mn><mo>=</mo><mn>9</mn></mrow><annotation encoding="application/x-tex">1\times1+1\times8=9</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">1</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">1</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">1</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">8</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">9</span></span></span></span>，内层加上 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>0</mn><mo separator="true">,</mo><mn>2</mn><mo separator="true">,</mo><mn>4</mn><mo separator="true">,</mo><mn>6</mn></mrow><annotation encoding="application/x-tex">0,2,4,6</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8389em;vertical-align:-0.1944em;"></span><span class="mord">0</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">2</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">4</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">6</span></span></span></span> 就得到 <code>[9, 11, 13, 15]</code>。两组坐标的点积相加，等价于按原轴顺序拼好坐标后做一次完整编码。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/parallel_state.py#L306-L412">双循环实现</a></p>
+<p>下面可以直接用 Python 运行。为看清两次解码，代码将上游的两个点积分开写成固定部分与变化部分。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br><span class="line">23</span><br><span class="line">24</span><br><span class="line">25</span><br><span class="line">26</span><br><span class="line">27</span><br><span class="line">28</span><br><span class="line">29</span><br><span class="line">30</span><br><span class="line">31</span><br><span class="line">32</span><br><span class="line">33</span><br><span class="line">34</span><br><span class="line">35</span><br><span class="line">36</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">from</span> itertools <span class="keyword">import</span> accumulate</span><br><span class="line"><span class="keyword">from</span> math <span class="keyword">import</span> prod</span><br><span class="line"></span><br><span class="line"></span><br><span class="line"><span class="keyword">def</span> <span class="title function_">strides</span>(<span class="params">shape</span>):</span><br><span class="line">    <span class="keyword">return</span> <span class="built_in">list</span>(accumulate(shape, initial=<span class="number">1</span>, func=<span class="keyword">lambda</span> a, b: a * b))[:-<span class="number">1</span>]</span><br><span class="line"></span><br><span class="line"></span><br><span class="line"><span class="keyword">def</span> <span class="title function_">decompose</span>(<span class="params">index, shape</span>):</span><br><span class="line">    <span class="keyword">return</span> [(index // d) % size <span class="keyword">for</span> size, d <span class="keyword">in</span> <span class="built_in">zip</span>(shape, strides(shape))]</span><br><span class="line"></span><br><span class="line"></span><br><span class="line"><span class="keyword">def</span> <span class="title function_">rank_groups</span>(<span class="params">shape, mask</span>):</span><br><span class="line">    moving = [i <span class="keyword">for</span> i, take <span class="keyword">in</span> <span class="built_in">enumerate</span>(mask) <span class="keyword">if</span> take]</span><br><span class="line">    fixed = [i <span class="keyword">for</span> i, take <span class="keyword">in</span> <span class="built_in">enumerate</span>(mask) <span class="keyword">if</span> <span class="keyword">not</span> take]</span><br><span class="line">    moving_shape = [shape[i] <span class="keyword">for</span> i <span class="keyword">in</span> moving]</span><br><span class="line">    fixed_shape = [shape[i] <span class="keyword">for</span> i <span class="keyword">in</span> fixed]</span><br><span class="line">    global_stride = strides(shape)</span><br><span class="line">    groups = []</span><br><span class="line">    <span class="keyword">for</span> group_index <span class="keyword">in</span> <span class="built_in">range</span>(prod(fixed_shape)):</span><br><span class="line">        fixed_coords = decompose(group_index, fixed_shape)</span><br><span class="line">        base = <span class="built_in">sum</span>(coord * global_stride[i] <span class="keyword">for</span> i, coord <span class="keyword">in</span> <span class="built_in">zip</span>(fixed, fixed_coords))</span><br><span class="line">        group = []</span><br><span class="line">        <span class="keyword">for</span> rank_in_group <span class="keyword">in</span> <span class="built_in">range</span>(prod(moving_shape)):</span><br><span class="line">            moving_coords = decompose(rank_in_group, moving_shape)</span><br><span class="line">            offset = <span class="built_in">sum</span>(coord * global_stride[i] <span class="keyword">for</span> i, coord <span class="keyword">in</span> <span class="built_in">zip</span>(moving, moving_coords))</span><br><span class="line">            group.append(base + offset)</span><br><span class="line">        groups.append(group)</span><br><span class="line">    <span class="keyword">return</span> groups</span><br><span class="line"></span><br><span class="line"></span><br><span class="line">shape = [<span class="number">2</span>, <span class="number">4</span>, <span class="number">2</span>]</span><br><span class="line"><span class="keyword">assert</span> rank_groups(shape, [<span class="literal">True</span>, <span class="literal">False</span>, <span class="literal">False</span>])[<span class="number">6</span>] == [<span class="number">12</span>, <span class="number">13</span>]</span><br><span class="line"><span class="keyword">assert</span> rank_groups(shape, [<span class="literal">False</span>, <span class="literal">True</span>, <span class="literal">False</span>])[<span class="number">3</span>] == [<span class="number">9</span>, <span class="number">11</span>, <span class="number">13</span>, <span class="number">15</span>]</span><br><span class="line"><span class="keyword">assert</span> rank_groups(shape, [<span class="literal">False</span>, <span class="literal">False</span>, <span class="literal">True</span>])[<span class="number">4</span>] == [<span class="number">4</span>, <span class="number">12</span>]</span><br><span class="line"><span class="keyword">assert</span> rank_groups(shape, [<span class="literal">False</span>, <span class="literal">False</span>, <span class="literal">True</span>])[<span class="number">5</span>] == [<span class="number">5</span>, <span class="number">13</span>]</span><br></pre></td></tr></table></figure>
+<h3 id="16-张卡上手算-rank-13">16 张卡上手算 rank 13</h3>
+<p>令 CP、EP 和额外 remat 因子均为 1，忽略单位轴后，顺序为 <code>tp-dp-pp</code>。这时 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>r</mi><mo>=</mo><mi>t</mi><mo>+</mo><mn>2</mn><mi>d</mi><mo>+</mo><mn>8</mn><mi>p</mi></mrow><annotation encoding="application/x-tex">r=t+2d+8p</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">r</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6984em;vertical-align:-0.0833em;"></span><span class="mord mathnormal">t</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.7778em;vertical-align:-0.0833em;"></span><span class="mord">2</span><span class="mord mathnormal">d</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.8389em;vertical-align:-0.1944em;"></span><span class="mord">8</span><span class="mord mathnormal">p</span></span></span></span>，所以 rank 13 的坐标是 <code>(tp, dp, pp)=(1, 2, 1)</code>。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line">                       dp=0      dp=1      dp=2      dp=3</span><br><span class="line">PP stage 0 (pp=0)     [0,1]     [2,3]     [4,5]     [6,7]</span><br><span class="line">                         |         |         |         |</span><br><span class="line">PP stage 1 (pp=1)     [8,9]    [10,11]   [12,13]   [14,15]</span><br><span class="line"></span><br><span class="line">[左,右] 表示同一 TP 组，分别是 tp=0 和 tp=1</span><br><span class="line">同一行里取每格的同一侧，得到 DP 组</span><br><span class="line">上下相连的两格取同一侧，得到 PP 组</span><br></pre></td></tr></table></figure>
+<table>
+<thead>
+<tr>
+<th>组</th>
+<th>固定坐标</th>
+<th>rank 13 所在组</th>
+<th>rank 13 的组内编号</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>TP</td>
+<td><code>dp=2, pp=1</code></td>
+<td><code>[12, 13]</code></td>
+<td>1</td>
+</tr>
+<tr>
+<td>DP</td>
+<td><code>tp=1, pp=1</code></td>
+<td><code>[9, 11, 13, 15]</code></td>
+<td>2</td>
+</tr>
+<tr>
+<td>PP</td>
+<td><code>tp=1, dp=2</code></td>
+<td><code>[5, 13]</code></td>
+<td>1</td>
+</tr>
+</tbody>
+</table>
+<p><strong>rank 12 的 PP 组是 <code>[4, 12]</code></strong>。把它的 <code>(tp,dp)=(0,2)</code> 固定，PP 轴从 0 变到 1，跨距为 8。<code>[12,14]</code> 只是同一个 DP 组 <code>[8,10,12,14]</code> 中的两个成员，把它当作 PP 组会让后面的通信推导用错队友。</p>
+<h2 id="Dense-和-Expert-在同一批-rank-上采用两套坐标">Dense 和 Expert 在同一批 rank 上采用两套坐标</h2>
+<p>在普通布局下，Dense 的 <code>token_rank_generator</code> 使用 <code>ep=1</code>，Expert 的 <code>expert_decoder_rank_generator</code> 使用 <code>cp=1</code>，其中专家生成器的 <code>tp</code> 参数表示 ETP，<code>dp</code> 参数表示 EDP。源码给单个 <code>RankGenerator</code> 加了约束 <code>ep == 1 or cp == 1</code>，并断言两张网格生成的 <strong>PP 组列表相同</strong>，使同一 pipeline 的 stage 在 Attention 和 MoE 层之间仍然对齐。ETP 未指定时从 Dense TP 取默认值，EDP 则从 world size 和专家侧其他轴反推。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/parallel_state.py#L976-L1040">Dense 与 Expert 初始化</a></p>
+<p>在常规布局且两个 remat 因子均为 1 时，同一个 world size <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>W</mi></mrow><annotation encoding="application/x-tex">W</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">W</span></span></span></span> 满足</p>
+<p><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>W</mi><mo>=</mo><mi>T</mi><mi>P</mi><mo>⋅</mo><mi>C</mi><mi>P</mi><mo>⋅</mo><mi>D</mi><mi>P</mi><mo>⋅</mo><mi>P</mi><mi>P</mi><mo>=</mo><mi>E</mi><mi>T</mi><mi>P</mi><mo>⋅</mo><mi>E</mi><mi>P</mi><mo>⋅</mo><mi>E</mi><mi>D</mi><mi>P</mi><mo>⋅</mo><mi>P</mi><mi>P</mi><mi mathvariant="normal">.</mi></mrow><annotation encoding="application/x-tex">W=TP\cdot CP\cdot DP\cdot PP
+ =ETP\cdot EP\cdot EDP\cdot PP.
+</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">W</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">TP</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">⋅</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">CP</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">⋅</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mord mathnormal" style="margin-right:0.13889em;">P</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">⋅</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">PP</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">ETP</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">⋅</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">EP</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">⋅</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">E</span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mord mathnormal" style="margin-right:0.13889em;">P</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">⋅</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">PP</span><span class="mord">.</span></span></span></span></span></p>
+<p>例如仍用 16 张卡，将 Dense 改为 <code>TP=2, CP=2, DP=2, PP=2</code>，并给专家设置 <code>ETP=1, EP=4, EDP=2, PP=2</code>。每个 stage 都有 8 个 rank。在按默认顺序压掉单位轴后，rank 13 的 Dense 坐标 <code>(tp,cp,dp,pp)</code> 是 <code>(1,0,1,1)</code>，Expert 坐标 <code>(etp,ep,edp,pp)</code> 是 <code>(0,1,1,1)</code>。它所在的 Dense 权重副本组 <code>dp-cp</code> 是 <code>[9,11,13,15]</code>，EP 组是 <code>[12,13,14,15]</code>，EDP 组是 <code>[9,13]</code>，两侧 PP 组都是 <code>[5,13]</code>。CP 与 EP 可以在同一作业中同时打开，world size 要分别按两张网格计算。固定提交还包含 GTP/EGTP remat 因子和可分离 token/weight 布局的 <code>GTPParallelLayout</code> 分支，研究这些配置时应从对应分支重算坐标。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/parallel_state.py#L921-L949">Dense 尺寸计算</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/parallel_state.py#L1555-L1669">专家网格与消费者</a></p>
+<h2 id="从-rank-列表到本进程的-ProcessGroup">从 rank 列表到本进程的 ProcessGroup</h2>
+<p><code>RankGenerator</code> 的输出只是整数列表。<code>initialize_model_parallel</code> 以 TP 为例，遍历所有 TP rank 列表，逐组调用 <code>create_group</code>。这个包装器转调 <code>torch.distributed.new_group</code>，兼容旧版关键字参数，并为当前成员登记句柄。TP 初始化里的 <code>if rank in ranks</code> 负责保存本进程属于的那个 TP 组，分支位于 <code>create_group</code> <strong>之后</strong>。DP、CP、PP 和 Expert 也通过各自的成员列表建组，部分 DP 组还有用于 CPU 操作的 Gloo 镜像；因此要在日志里核对具体 group 描述与 backend。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/parallel_state.py#L269-L303">create_group</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/parallel_state.py#L1357-L1454">TP 与 PP 创建循环</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/parallel_state.py#L1092-L1112">DP 与 Gloo 组</a></p>
+<p>在默认 <code>use_local_synchronization=False</code> 下，world 中的进程都应按相同顺序调用 <code>new_group</code>。所有 16 个 rank 都调用 <code>new_group([12, 13])</code>，只有 12 和 13 得到该组的 ProcessGroup；例如 rank 0 和 rank 14 得到 <code>GroupMember.NON_GROUP_MEMBER</code>。它们参与一致的建组调用顺序，成员名单仍是 <code>[12, 13]</code>。打开 <code>use_local_synchronization=True</code> 时，组外进程可以跳过该调用且不参与组内同步；若主动调用也会在这里提前得到非成员标记。重叠子组依然需要一致的创建顺序。固定 PyTorch 提交的 <code>sort_ranks=True</code> 是默认值；设置为 False 时要为参与者提供一致的 rank 列表顺序。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/distributed/distributed_c10d.py#L6954-L7195">PyTorch new_group 契约与实现</a></p>
+<p>应用层可以在初始化边界接住组集合，并向下传递调用方自己的组句柄。固定 Megatron 提交的 <code>initialize_model_parallel</code> 会返回 <code>ProcessGroupCollection</code>。它在 bootstrap 处用 <code>use_mpu_process_groups()</code> 从原有全局状态取组，之后模型、DDP、梯度收尾等组件可以显式接收同一个集合。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">from</span> megatron.core <span class="keyword">import</span> parallel_state</span><br><span class="line"></span><br><span class="line"><span class="comment"># 进入这里之前，所有 rank 已按约定初始化 torch.distributed。</span></span><br><span class="line">pgs = parallel_state.initialize_model_parallel(</span><br><span class="line">    tensor_model_parallel_size=<span class="number">2</span>,</span><br><span class="line">    pipeline_model_parallel_size=<span class="number">2</span>,</span><br><span class="line">)</span><br><span class="line">tp_group = pgs.tp</span><br><span class="line">pp_group = pgs.pp</span><br><span class="line"><span class="comment"># 组件构造时从调用方接收 pg_collection=pgs。</span></span><br><span class="line"><span class="comment"># MoE 消费者可取 pgs.ep、pgs.expt_tp、pgs.expt_dp 等对应句柄。</span></span><br></pre></td></tr></table></figure>
+<p>显式传递让组的所有权和模块契约可检查，也让不同模型可以接收各自的组。兼容方法 <code>use_mpu_process_groups()</code> 仍然读同一套全局 MPU 状态，适合旧调用的过渡边界。需要不同网格时，由调用方实际创建对应的组，再提供集合。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/parallel_state.py#L1798-L1814">初始化返回值</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/process_groups_config.py#L86-L327">ProcessGroupCollection</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/docs/developer/parallel-state-deprecation.md">迁移说明</a></p>
+<h2 id="PyTorch-如何把-ProcessGroup-接到-NCCL">PyTorch 如何把 ProcessGroup 接到 NCCL</h2>
+<p><code>torch.distributed</code> 的 Python c10d 层维护组的元数据、global rank 到 group rank 的映射和 Store。C++ <code>ProcessGroup</code> 提供统一通信接口，并管理设备类型到 <code>Backend</code> 实例的注册。具体后端理解 CUDA 或 CPU tensor，生成相应 Work。NCCL communicator 则绑定一组设备、一份成员次序以及本进程在其中的编号，承载该组的 GPU 通信。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/distributed/distributed_c10d.py#L2737-L2997">c10d 子组创建</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/ProcessGroup.hpp#L258-L289">C++ ProcessGroup</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/Backend.hpp">Backend 接口</a></p>
+<p>这里要先确认 PyTorch 的版本和实际后端。主读提交的 Python 公共 <code>nccl</code> 注册默认选 <code>nccl2</code> 实现，构建包含 legacy 时可用 <code>TORCH_DIST_USE_NCCL2=0</code> 走 legacy。源码还定义了显式 <code>nccl2</code> 和 <code>nccl-lazy</code> 注册路径。C++ <code>c10d::nccl2::ProcessGroupNCCL</code> 暴露给 Python 的名字是 <code>ProcessGroupNCCL2</code>；兼容名称如何绑定，同样受构建影响。排查时记录 <code>torch.__version__</code>、<code>torch.version.git_version</code>、后端和运行时 NCCL 版本；<code>nccl2</code> 是 PyTorch 实现名，NCCL 库版本需单独查。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/distributed/distributed_c10d.py#L770-L840">后端注册与环境开关</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/init.cpp#L4388-L4417">C++ Python 绑定</a></p>
+<h3 id="Rank-13-建连时传-1">Rank 13 建连时传 1</h3>
+<p>对于普通的 <code>[12,13]</code> TP 组，PyTorch 创建后端时传 <code>group_rank</code> 和 <code>group_size</code>。在这条 <code>nccl2</code> 建连路径上，它们会成为 NCCL 的 <code>rank</code> 和 <code>nranks</code>：全局 rank 12 对应组内 0，全局 rank 13 对应组内 1，两者的 <code>nranks</code> 都是 2。设备编号由绑定的 CUDA device 决定，通常基于 launcher 的 <code>LOCAL_RANK</code> 或显式 <code>device_id</code>；它是节点上的另一套编号，<code>CUDA_VISIBLE_DEVICES</code> 也会影响可见编号。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/distributed/distributed_c10d.py#L618-L685">后端构造与设备选择</a> · <a target="_blank" rel="noopener" href="https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html">NCCL communicator 文档</a></p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line">global rank 12 / group rank 0       global rank 13 / group rank 1</span><br><span class="line">        | ncclGetUniqueId()                    |</span><br><span class="line">        | store.set(key, ID)                   |</span><br><span class="line">        v                                      v</span><br><span class="line">                 PrefixStore 中的同一份 ID</span><br><span class="line">        | wait + multiGet                      | wait + multiGet</span><br><span class="line">        v                                      v</span><br><span class="line">  commInitRankConfig(2, ID, 0)           commInitRankConfig(2, ID, 1)</span><br></pre></td></tr></table></figure>
+<p>图中省略了输出 communicator 指针和配置参数。单根路径里，组内 0 号用 <code>ncclGetUniqueId</code> 生成 ID，写到作用域化的 Store；参与者等待键就绪并取出同样的字节，再经 <code>NcclApi::commInitRankConfig</code> 调 NCCL C API。源码也支持分布式多根的 <code>commInitRankScalable</code> 路径。Store 用于交换 rendezvous 元数据，后续的训练张量在 NCCL 的数据通道上传输。默认 <code>nccl2</code> 路径可在建组时选定设备并初始化；legacy 的普通未绑定路径可以延迟到首次 collective，已绑定设备可触发 eager connect。由现有 communicator 分裂出的子组还可能走 split 路径。判断报错阶段时，要以实际版本、后端、设备绑定及日志为准。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/NCCLBootstrap.cpp">NCCLBootstrap</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.cpp#L258-L306">nccl2 初始化</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/ba56102387ef21a3b04b357e5b183d48f0afefc7/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp#L2903-L3112">旧版 communicator 初始化</a></p>
+<h2 id="Collective-一致性从组内延伸到跨组">Collective 一致性从组内延伸到跨组</h2>
+<p><strong>组内匹配的是同一 communicator 上的调用序列。</strong> 对于同一个 AllReduce，各成员要按同一顺序发起操作，并匹配元素个数、dtype 和归约类型等协议参数；有 root 的操作要对齐 root 的语义，P2P 则配对 sender、receiver 和消息参数。应用可进一步检查 shape 和 split size 是否符合该算子的约定。例如 rank 12 在 <code>[12,13]</code> 上发 AllReduce，而 rank 13 在同组同一位置发 AllGather，两者在协议层无法配对，可能报错、超时或挂住。 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html">NCCL collective 契约</a></p>
+<p>分成两个通信组时，同一步可以有不同的算子。沿用原始网格，TP 组 <code>[12,13]</code> 可让 12 与 13 做 AllReduce，PP 组 <code>[4,12]</code> 可让 4 与 12 做 AllGather。这里的 PP AllGather 用于演示通信组语义，正常 pipeline 的激活与梯度交接多走 P2P。下面是一个顺序明确的写法，省略了各自按规格分配的 CUDA 张量。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># world 中的所有进程按相同顺序建组。</span></span><br><span class="line">tp_group = dist.new_group([<span class="number">12</span>, <span class="number">13</span>], backend=<span class="string">&quot;nccl&quot;</span>)</span><br><span class="line">pp_group = dist.new_group([<span class="number">4</span>, <span class="number">12</span>], backend=<span class="string">&quot;nccl&quot;</span>)</span><br><span class="line"></span><br><span class="line">rank = dist.get_rank()</span><br><span class="line"><span class="keyword">if</span> rank <span class="keyword">in</span> (<span class="number">12</span>, <span class="number">13</span>):</span><br><span class="line">    work = dist.all_reduce(tp_tensor, group=tp_group, async_op=<span class="literal">True</span>)</span><br><span class="line">    work.wait()</span><br><span class="line"><span class="keyword">if</span> rank <span class="keyword">in</span> (<span class="number">4</span>, <span class="number">12</span>):</span><br><span class="line">    dist.all_gather_into_tensor(pp_output, pp_input, group=pp_group)</span><br></pre></td></tr></table></figure>
+<p><strong>跨组仍要遵循全局一致的发起顺序，并建立必要的流依赖。</strong> 本例两组只交于 rank 12，按固定的 TP 在前、PP 在后发布。更常见的死锁形状是两个 rank 都属于 A、B 两个 communicator，一方先在 A 上排通信并依赖其完成，另一方先在 B 上做同样的事，双方的下一步都被前一步卡住。对多个线程发起通信，要用同步把发布次序固定下来。PyTorch 的 <code>new_group</code> 文档还要求在异步通信后切换进程组前用 Work 建立所需的流同步。NCCL 2.26 引入的可选隐式发起排序也依赖所有设备上的 host 发起顺序一致。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/distributed/distributed_c10d.py#L6954-L7195">PyTorch 多通信组约定</a> · <a target="_blank" rel="noopener" href="https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/communicators.html#using-multiple-nccl-communicators-concurrently">NCCL 多 communicator 排序</a></p>
+<h2 id="从-all-reduce-追到-ncclAllReduce">从 all_reduce 追到 ncclAllReduce</h2>
+<p>对 SUM AllReduce，若组内第 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>k</mi></mrow><annotation encoding="application/x-tex">k</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal" style="margin-right:0.03148em;">k</span></span></span></span> 个 rank 提供张量 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>x</mi><mi>k</mi></msub></mrow><annotation encoding="application/x-tex">x_k</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5806em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.03148em;">k</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span>，组里每个 rank 最终都拿到 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>y</mi><mo>=</mo><msub><mo>∑</mo><mi>k</mi></msub><msub><mi>x</mi><mi>k</mi></msub></mrow><annotation encoding="application/x-tex">y=\sum_k x_k</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">y</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1.0497em;vertical-align:-0.2997em;"></span><span class="mop"><span class="mop op-symbol small-op" style="position:relative;top:0em;">∑</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1864em;"><span style="top:-2.4003em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.03148em;">k</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2997em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.03148em;">k</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span>。例如 <code>[12,13]</code> 两个成员分别提供 <code>[1,2]</code> 和 <code>[10,20]</code>，两者的原缓冲区都会更新为 <code>[11,22]</code>。</p>
+<p>以普通、稠密的原地 AllReduce 为例，Megatron 的 <code>_reduce</code> 在组大小为 1 时直接返回，其余情况将 Tensor 和组交给 <code>dist.all_reduce</code>。从这行起，可沿下面的调用链逐层断点。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line">Megatron tensor_parallel/mappings.py</span><br><span class="line">  -&gt; torch.distributed.all_reduce(tensor, group=...)</span><br><span class="line">  -&gt; C++ ProcessGroup::allreduce</span><br><span class="line">  -&gt; c10d::allreduce_ dispatcher / getBackend(CUDA)</span><br><span class="line">  -&gt; nccl2::ProcessGroupNCCL::allreduce</span><br><span class="line">  -&gt; nccl2::ProcessGroupNCCL::all_reduce</span><br><span class="line">  -&gt; NcclApi::allReduce / DefaultNcclApi::allReduce</span><br><span class="line">  -&gt; ncclAllReduce(..., comm, stream)</span><br></pre></td></tr></table></figure>
+<ol>
+<li><strong>Python API。</strong> 检查输入和组成员身份，把 <code>reduceOp</code>、<code>asyncOp</code> 等写入 <code>AllreduceOptions</code>，调用 <code>group.allreduce([tensor], opts)</code>。异步调用返回 Work；同步调用在后端返回 Work 时执行 <code>work.wait()</code>，同步接口最终返回 <code>None</code>。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/distributed/distributed_c10d.py#L3867-L3976">Python all_reduce</a></li>
+<li><strong>C++ ProcessGroup 和 Backend。</strong> <code>ProcessGroup::allreduce</code> 调用 <code>c10d::allreduce_</code>；设备 dispatcher 取出相应 backend，再调用 backend 的 <code>allreduce</code>。在 GPU NCCL 的这条路径，入口接受一个 Tensor，按需将受支持的复数归约转换为实数视图，递增 <code>sequence_number_</code>，将转换后的参数交给内部 <code>all_reduce</code>，再设置 Work 的输出。序号适合在同组内对日志，分析跨组顺序时要同时看组标识。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/ProcessGroup.hpp#L258-L289">ProcessGroup::allreduce</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/Ops.cpp#L214-L241">Ops.cpp</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCLBackend.cpp#L554-L577">NCCL backend 入口</a></li>
+<li><strong>内部 all_reduce。</strong> 检查 communicator 的状态、设备和张量布局，决定 CUDA 流，创建 Work，记录开始位置，并把归约请求交给 <code>nccl_api_-&gt;allReduce</code>。处理 NCCL 返回状态后，在流上记录完成位置并注册 Work。内部 <code>waitForNcclOperation</code> 处理 NCCL 调用的返回状态，包括可能的 <code>ncclInProgress</code>；设备上通信完成由后续事件和 Work 状态判断。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.cpp#L1073-L1116">内部 AllReduce</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCL.cpp#L177-L210">NCCL 返回状态处理</a></li>
+<li><strong>NCCL C API。</strong> 传入设备地址、<code>tensor.numel()</code>、NCCL dtype、reduce op、communicator 和流。输入与输出两次传入同一个 <code>tensor.data_ptr()</code>，因此是原地归约。通常经 <code>DefaultNcclApi</code> 调 <code>ncclAllReduce</code>；编译支持 <code>NCCL2_HAS_COLL_CONFIG</code> 且传入非空 per-collective 配置时，可以走 <code>ncclAllReduceConfig</code>，未编译该能力却传配置会报错。NCCL 根据其拓扑、消息大小和配置选择实际算法及传输路径。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/NcclApi.cpp#L375-L403">DefaultNcclApi::allReduce</a> · <a target="_blank" rel="noopener" href="https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html">NCCL 算法及调优选项</a></li>
+</ol>
+<p>早期代码可用 PyTorch <code>v2.8.0</code> 对照。它的 <code>torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp</code> 把普通路径写在 <code>allreduce</code> → <code>allreduce_impl</code> → <code>collective</code> 中，<code>allreduce_impl</code> 在回调里直接调用 <code>ncclAllReduce</code>。通信器创建在 <code>initNCCLComm</code>。该版本的 <code>collective</code> 在同步模式走当前流，在异步模式借助专用 NCCL 流与 <code>syncStream</code> 建立生产依赖。把这个版本的文件路径、流选择和新版 <code>nccl2</code> 一一对照，比按函数名在两个版本间跳转更容易定位。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/ba56102387ef21a3b04b357e5b183d48f0afefc7/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp#L4316-L4390">旧版 AllReduce</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/ba56102387ef21a3b04b357e5b183d48f0afefc7/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp#L3556-L3620">旧版通信流</a></p>
+<h2 id="CUDA-Event、WorkNCCL-与通信计算重叠">CUDA Event、WorkNCCL 与通信计算重叠</h2>
+<p>在固定提交的 <code>nccl2</code> 实现里，常规非图捕获路径的流选择如下。同步的 <code>async_op=False</code> 在调用者的 <strong>当前 CUDA 流</strong>上提交。异步的 <code>async_op=True</code> 在当前流上记录生产依赖 Event，让内部通信流等待，然后把 NCCL 操作交给内部流。Work 记录完成 Event。调用 <code>work.wait()</code> 时，如果通信尚未完成，Work 会给<strong>等待时的当前流</strong>加一条依赖，排在后面的消费者因此等到通信完成才读数据。它还管理超时与错误、完成查询和异步路径中所需的张量引用。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCLUtils.cpp#L600-L650">流选择</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/WorkNCCL.cpp#L397-L485">WorkNCCL 等待</a></p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">计算流：  写 x --&gt; ready Event --&gt; 计算独立的 y -----&gt; 等 done --&gt; 读新 x</span><br><span class="line">                        |                                 ^</span><br><span class="line">                        v                                 |</span><br><span class="line">通信流：           等 ready --&gt; NCCL AllReduce(x) --&gt; done Event</span><br></pre></td></tr></table></figure>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># x 已在调用时的当前 CUDA 流上生产，z 与 x 无数据或存储别名依赖。</span></span><br><span class="line">work = dist.all_reduce(x, group=tp_group, async_op=<span class="literal">True</span>)</span><br><span class="line">y = model_layer(z)</span><br><span class="line">work.wait()</span><br><span class="line">output = next_layer(x)</span><br></pre></td></tr></table></figure>
+<p><code>model_layer(z)</code> 可以与通信重叠，因为它只要求计算流自身的前序操作完成；GPU 是否真的同时执行仍取决于 kernel 的资源占用、GPU 调度、通信时间以及发起开销。<code>next_layer(x)</code> 读取原地更新后的结果，必须排在完成依赖之后。若改在另一条流消费结果，就在那条流上做 <code>wait()</code> 或显式传递等价的 Event 依赖。提前等待、提前改写输入缓冲或过早读结果，分别会缩短重叠窗口或引入数据竞争。 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/ProcessGroupNCCLUtils.cpp#L600-L650">流选择</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/WorkNCCL.cpp#L397-L485">WorkNCCL 等待</a></p>
+<p><strong>同步 CUDA collective 表达调用与设备结果的顺序约定。</strong> <code>async_op=False</code> 没有可供调用者稍后等待的 Work 返回值，同一条 CUDA 流上的后续算子仍有正确顺序。CPU 可以在 GPU 完成前继续执行 Python；显式 <code>Work.wait(timeout=...)</code>、<code>TORCH_NCCL_BLOCKING_WAIT=1</code>、特定同步 barrier 等情形会按各自的语义发生主机侧等待。NCCL API 接收请求、CUDA kernel 执行完成和 CPU 线程等待完成，是三个不同的观察点。 <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.15/distributed.html#synchronous-and-asynchronous-collective-operations">同步和异步语义</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/dda1c907ad430a353606c7dfcd98e61c7b763f49/torch/csrc/distributed/c10d/nccl2/WorkNCCL.cpp#L397-L485">WorkNCCL 阻塞分支</a></p>
+<p>映射到训练时，可以在梯度桶就绪后提交它的 AllReduce 或 ReduceScatter，让反向计算继续生成其他桶。优化器消费对应梯度前再汇合。分布式优化器还可能在后续算子读到参数前调度参数 AllGather。观察收益时，读 GPU trace 上的<strong>暴露通信时间</strong>和 step 时长，再看桶大小、提交时点与算子争抢；一条较短的单次 AllReduce 内核记录无法直接解释整步吞吐。 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/Megatron-LM/blob/ffd1cf91b3782f37b56a05ecba6862c56081a21b/megatron/core/distributed/distributed_data_parallel.py#L88-L167">Megatron DDP 与 overlap</a></p>
+<h2 id="遇到-hang、数值异常和慢步，从哪一层查">遇到 hang、数值异常和慢步，从哪一层查</h2>
+<table>
+<thead>
+<tr>
+<th>看到的现象</th>
+<th>先拿哪份证据</th>
+<th>接下来核对</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>init_process_group</code>、<code>new_group</code> 或首个 collective 卡住</td>
+<td>每个 rank 的初始化阶段、组成员列表、建组序号、设备绑定及最早异常</td>
+<td>launcher 的 <code>RANK/WORLD_SIZE/LOCAL_RANK</code>、默认组和子组创建顺序、Store 可达性、每进程是否绑定预期 CUDA 设备。区分 Store 在等 ID 与 NCCL 已取到 ID 正在建连</td>
+</tr>
+<tr>
+<td>固定迭代的某次 collective 超时</td>
+<td>按组汇总各 rank 最早分叉的序号、操作、shape/dtype、reduce op、root 或 split sizes</td>
+<td>数据尾批、rank 条件分支、前序 CUDA 错误或 OOM、交叉使用多个组的顺序。超时的 rank 可能在等先前未到的同伴</td>
+</tr>
+<tr>
+<td>异步后偶现数值异常</td>
+<td>消费者所在流、CUDA Event/Work 依赖、buffer 的别名和复用时点</td>
+<td>原地通信完成之前是否读写了同一存储；另一条计算流是否接住完成依赖。缩小成一个桶和两条流</td>
+</tr>
+<tr>
+<td>通信完成但 step 慢</td>
+<td>最早和最晚梯度就绪时间、NCCL kernel 时间线、各 rank 的 step 暴露时间</td>
+<td>先查迟到者的计算和取数，再查 NVLink/PCIe、网卡选择、IB/RoCE 计数及并行作业竞争。做同节点和跨节点的 <code>nccl-tests</code> 对照</td>
+</tr>
+</tbody>
+</table>
+<p>优先为每个进程保留时间、主机、global rank、group desc、group rank、通信序号和最早异常。复现期间可以打开 <code>NCCL_DEBUG=INFO</code>，用 <code>NCCL_DEBUG_SUBSYS=INIT,COLL,NET</code> 聚焦对应阶段。PyTorch 侧按所用版本与 backend 选择 <code>TORCH_DISTRIBUTED_DEBUG=DETAIL</code> 或 Flight Recorder（例如设 <code>TORCH_NCCL_TRACE_BUFFER_SIZE=2000</code> 与 <code>TORCH_NCCL_DUMP_ON_TIMEOUT=1</code>，并收集各 rank 的转储）。先对齐组与序号，再用 GPU 时间线区分晚到和通信执行慢；需要查传输时，把实际数据通道日志与端口计数放在同一个采样窗口里。 <a target="_blank" rel="noopener" href="https://docs.pytorch.org/tutorials/unstable/flight_recorder_tutorial.html">PyTorch Flight Recorder</a> · <a target="_blank" rel="noopener" href="https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/env.html">NCCL 调试环境变量</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl-tests">NVIDIA nccl-tests</a></p>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/">https://roger-lv.github.io/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://Roger-Lv.github.io" target="_blank">Roger-Lv's space</a>！</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Megatron/">Megatron</a><a class="post-meta__tags" href="/tags/NCCL/">NCCL</a><a class="post-meta__tags" href="/tags/%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83/">分布式训练</a><a class="post-meta__tags" href="/tags/pytorch-mixed/">PyTorch</a></div><details class="post-share"><summary>分享文章</summary><div class="social-share" data-image="/img/avatar.jpg" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="前后篇文章"><a class="post-index-row" href="/2026/11/30/2026-11-30-pdd-cross-datacenter-decode-handoff/" rel="next"><span class="post-index-label">下一篇</span><span class="post-index-title">KV Cache 还在路上，谁先生成 token？读无问芯穹的 PDD</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">相关推荐</h2><ul><li><a class="post-index-row" href="/2026/08/29/2026-08-29-%E4%B8%BA%E4%BB%80%E4%B9%88VLA%E8%AE%AD%E7%BB%83%E9%80%89FSDP%E8%80%8C%E4%B8%8D%E6%98%AFMegatron/"><time class="post-index-label" datetime="2026-08-28T16:00:00.000Z">2026-08-29</time><span class="post-index-title">为什么 VLA 训练选 FSDP 而不是 Megatron:四个约束同时成立</span></a></li><li><a class="post-index-row" href="/2026/11/04/2026-11-04-%E4%B8%BA%E6%9C%AC%E7%A7%91%E7%94%9F%E8%AE%BE%E8%AE%A1%E4%B8%80%E9%97%A8%E5%A4%A7%E6%A8%A1%E5%9E%8B%E8%AE%AD%E7%BB%83Infra%E8%AF%BE/"><time class="post-index-label" datetime="2026-11-03T16:00:00.000Z">2026-11-04</time><span class="post-index-title">为本科生设计一门大模型训练 Infra 课：16 周结构、大作业与开课清单</span></a></li><li><a class="post-index-row" href="/2026/08/14/2026-08-14-%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83%E6%A0%B8%E5%BF%83%E6%8A%80%E6%9C%AF%E4%BB%8EFSDP%E5%88%B0AllReduce/"><time class="post-index-label" datetime="2026-08-13T16:00:00.000Z">2026-08-14</time><span class="post-index-title">分布式训练核心技术:从 FSDP 到 All-Reduce 算法全景解析</span></a></li><li><a class="post-index-row" href="/2026/11/30/2026-11-30-nccl-topology-channels-ring-tree/"><time class="post-index-label" datetime="2026-11-30T02:20:00.000Z">2026-11-30</time><span class="post-index-title">NCCL 怎么搬一桶梯度？从 GPU 拓扑读懂通信参数</span></a></li><li><a class="post-index-row" href="/2025/08/18/2025-08-18-%E6%9E%81%E7%AE%80-Megatron-LM-%E6%A8%A1%E5%9E%8B%E5%B9%B6%E8%A1%8C%E5%88%87%E5%88%86%E4%BB%8B%E7%BB%8D/"><time class="post-index-label" datetime="2025-08-17T16:00:00.000Z">2025-08-18</time><span class="post-index-title">极简 Megatron-LM 模型并行切分介绍</span></a></li><li><a class="post-index-row" href="/2025/08/27/2025-08-27-Megatron-&amp;-Swift%E7%9B%91%E7%9D%A3%E5%BE%AE%E8%B0%83Qwen3-8B/"><time class="post-index-label" datetime="2025-08-26T16:00:00.000Z">2025-08-27</time><span class="post-index-title">Megatron &amp; Swift监督微调Qwen3-8B</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%80%E5%BC%A0%E5%8D%A1%E5%90%8C%E6%97%B6%E5%B1%9E%E4%BA%8E%E5%93%AA%E4%BA%9B%E9%80%9A%E4%BF%A1%E7%BB%84"><span class="toc-text">一张卡同时属于哪些通信组</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#RankGenerator-%E5%A6%82%E4%BD%95%E6%8A%8A%E5%9D%90%E6%A0%87%E5%8F%98%E6%88%90%E5%85%A8%E5%B1%80-rank"><span class="toc-text">RankGenerator 如何把坐标变成全局 rank</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#Shape%E3%80%81stride-%E4%B8%8E%E9%80%86%E5%90%91%E5%88%86%E8%A7%A3"><span class="toc-text">Shape、stride 与逆向分解</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#Mask-%E4%B8%BA%E4%BB%80%E4%B9%88%E9%9C%80%E8%A6%81%E4%B8%A4%E5%A5%97%E6%AD%A5%E9%95%BF"><span class="toc-text">Mask 为什么需要两套步长</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#16-%E5%BC%A0%E5%8D%A1%E4%B8%8A%E6%89%8B%E7%AE%97-rank-13"><span class="toc-text">16 张卡上手算 rank 13</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#Dense-%E5%92%8C-Expert-%E5%9C%A8%E5%90%8C%E4%B8%80%E6%89%B9-rank-%E4%B8%8A%E9%87%87%E7%94%A8%E4%B8%A4%E5%A5%97%E5%9D%90%E6%A0%87"><span class="toc-text">Dense 和 Expert 在同一批 rank 上采用两套坐标</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BB%8E-rank-%E5%88%97%E8%A1%A8%E5%88%B0%E6%9C%AC%E8%BF%9B%E7%A8%8B%E7%9A%84-ProcessGroup"><span class="toc-text">从 rank 列表到本进程的 ProcessGroup</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#PyTorch-%E5%A6%82%E4%BD%95%E6%8A%8A-ProcessGroup-%E6%8E%A5%E5%88%B0-NCCL"><span class="toc-text">PyTorch 如何把 ProcessGroup 接到 NCCL</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#Rank-13-%E5%BB%BA%E8%BF%9E%E6%97%B6%E4%BC%A0-1"><span class="toc-text">Rank 13 建连时传 1</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#Collective-%E4%B8%80%E8%87%B4%E6%80%A7%E4%BB%8E%E7%BB%84%E5%86%85%E5%BB%B6%E4%BC%B8%E5%88%B0%E8%B7%A8%E7%BB%84"><span class="toc-text">Collective 一致性从组内延伸到跨组</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BB%8E-all-reduce-%E8%BF%BD%E5%88%B0-ncclAllReduce"><span class="toc-text">从 all_reduce 追到 ncclAllReduce</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#CUDA-Event%E3%80%81WorkNCCL-%E4%B8%8E%E9%80%9A%E4%BF%A1%E8%AE%A1%E7%AE%97%E9%87%8D%E5%8F%A0"><span class="toc-text">CUDA Event、WorkNCCL 与通信计算重叠</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E9%81%87%E5%88%B0-hang%E3%80%81%E6%95%B0%E5%80%BC%E5%BC%82%E5%B8%B8%E5%92%8C%E6%85%A2%E6%AD%A5%EF%BC%8C%E4%BB%8E%E5%93%AA%E4%B8%80%E5%B1%82%E6%9F%A5"><span class="toc-text">遇到 hang、数值异常和慢步，从哪一层查</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lv-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="切换明暗主题">切换主题</button><a href="#body-wrap">返回顶部 ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="阅读模式"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="目录"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=20261127-reading"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload@19.1.3/dist/lazyload.iife.min.js"></script><div class="js-pjax"><script>(() => {
+  const runMermaid = ele => {
+    window.loadMermaid = true
+    const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default'
+
+    ele.forEach((item, index) => {
+      const mermaidSrc = item.firstElementChild
+      const mermaidThemeConfig = `%%{init:{ 'theme':'${theme}'}}%%\n`
+      const mermaidID = `mermaid-${index}`
+      const mermaidDefinition = mermaidThemeConfig + mermaidSrc.textContent
+
+      const renderFn = mermaid.render(mermaidID, mermaidDefinition)
+      const renderMermaid = svg => {
+        mermaidSrc.insertAdjacentHTML('afterend', svg)
+      }
+
+      // mermaid v9 and v10 compatibility
+      typeof renderFn === 'string' ? renderMermaid(renderFn) : renderFn.then(({ svg }) => renderMermaid(svg))
+    })
+  }
+
+  const codeToMermaid = () => {
+    const codeMermaidEle = document.querySelectorAll('pre > code.mermaid')
+    if (codeMermaidEle.length === 0) return
+
+    codeMermaidEle.forEach(ele => {
+      const preEle = document.createElement('pre')
+      preEle.className = 'mermaid-src'
+      preEle.hidden = true
+      preEle.textContent = ele.textContent
+      const newEle = document.createElement('div')
+      newEle.className = 'mermaid-wrap'
+      newEle.appendChild(preEle)
+      ele.parentNode.replaceWith(newEle)
+    })
+  }
+
+  const loadMermaid = () => {
+    if (true) codeToMermaid()
+    const $mermaid = document.querySelectorAll('#article-container .mermaid-wrap')
+    if ($mermaid.length === 0) return
+
+    const runMermaidFn = () => runMermaid($mermaid)
+    btf.addGlobalFn('themeChange', runMermaidFn, 'mermaid')
+    window.loadMermaid ? runMermaidFn() : btf.getScript('https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js').then(runMermaidFn)
+  }
+
+  btf.addGlobalFn('encrypt', loadMermaid, 'mermaid')
+  window.pjax ? loadMermaid() : document.addEventListener('DOMContentLoaded', loadMermaid)
+})()</script><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading the search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div></body></html>
