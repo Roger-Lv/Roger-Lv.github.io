@@ -2,14 +2,17 @@
 title: About
 date: 2024-06-24 14:33:44
 type: "about"
+toc: true
+toc_number: false
 comments: false
+description: Zhongrenjie (Roger) Lyu — AI Cloud Infra, Agents and ML Systems.
+profile:
+  name: Zhongrenjie (Roger) Lyu
+  focus: I work on AI infrastructure and agent systems.
+  experience: When a training step stalls, I want to know which GPU is waiting and what it needs next. I write these notes by following one gradient or one tool call through the source and drawing the path I wish I’d had at the start.
+  linkedin: https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/
+  portrait: /about/portrait.webp
 ---
-
-## 1. Brief Introduction
-
-- **AI Infra&Backend Development&Distributed System&System Software**
-- **Java&Python&Golang&C++**
-- **Infinigence-AI&CETC&PKU CS&Momenta Intern**
 
 ## 2. Education Experience
 
@@ -81,7 +84,7 @@ comments: false
   **Research Intern**
 
   - High performance middleware, operating system, distributed system.
-  - In the context of heterogeneous digital space and digital networking, the software and hardware development (Java language and Netty framework/cryptographic signature acceleration card) is used to realize the digital networking switch for heterogeneous data space in order to achieve the purpose of the interaction between digital networking infrastructure (digital networking positioning system, etc.) and IDS and other types of digital space, the north-south interfaces of digital networking, and the clients, so that the digital space, the warehouses, and the clients All access to the digital network, the multi-party digital space and digital networking and digital networking infrastructure to combine, to achieve high performance, high availability, high stability, cross-space, high compatibility of data sending and receiving, data positioning and access, and through the node to complete the update level of the digital networking reference realization using the data in the data language use of the data associated with the relevant information.
+  - Built a digital networking switch in Java and Netty to forward DOIP requests between data spaces. It connected gateways and clients across different infrastructures and used a hardware card to accelerate cryptographic signatures.
 
 - **Momenta (2023.02-2023.08)**
 
@@ -112,11 +115,11 @@ comments: false
 
 ## 5. Projects
 
-### **Design and Implementation of a Digital Networking Switch for Heterogeneous Data SpaceDesign and Implementation of a Digital Networking Switch for Heterogeneous Data Space**
+<h3 id="digital-networking-switch"><span id="Design-and-Implementation-of-a-Digital-Networking-Switch-for-Heterogeneous-Data-SpaceDesign-and-Implementation-of-a-Digital-Networking-Switch-for-Heterogeneous-Data-Space">Design and Implementation of a Digital Networking Switch for Heterogeneous Data Space</span></h3>
 
 **2023.10 - 2024.05**
 
-**related organization: Peking Unversity**
+**Peking University**
 
 https://edu.gitee.com/pkudataspace/repos/pkudataspace/iod-switch
 
