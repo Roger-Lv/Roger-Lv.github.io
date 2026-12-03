@@ -9,7 +9,6 @@ description: Zhongrenjie (Roger) Lyu — AI Cloud Infra, Agents and ML Systems.
 profile:
   name: Zhongrenjie (Roger) Lyu
   focus: I work on AI infrastructure and agent systems.
-  experience: When a training step stalls, I want to know which GPU is waiting and what it needs next. I write these notes by following one gradient or one tool call through the source and drawing the path I wish I’d had at the start.
   linkedin: https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/
   portrait: /about/portrait.webp
 ---

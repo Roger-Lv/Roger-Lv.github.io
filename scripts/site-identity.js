@@ -17,6 +17,7 @@ hexo.extend.filter.register('before_generate', () => {
 // Butterfly defers unconfigured images. The navigation emblem should also work
 // with JavaScript disabled. Its adjacent wordmark supplies the home link's name.
 hexo.extend.filter.register('after_render:html', html => html
+  .replace('<p class="profile-experience"></p>', '')
   .replace(/href="\/css\/custom\.css(?:\?v=[^"]*)?"/g, `href="/css/custom.css?v=${stylesheetVersion}"`)
   .replace(/<img\b[^>]*\bclass="site-icon"[^>]*>/g, tag => tag
     .replace(/\s+alt="[^"]*"/, ' alt=""')
