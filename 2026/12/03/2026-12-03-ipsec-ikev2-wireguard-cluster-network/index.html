@@ -1,0 +1,950 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>IPsec、IKEv2 与 WireGuard：从一个数据包理解集群网络加密 | Roger-Lv's space</title><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="沿一个跨节点数据包，理解 IPsec 的 SA 与 ESP、IKEv2 的认证和密钥交换、WireGuard 的 AllowedIPs，再讨论 Kubernetes 与 GPU 集群中的加密边界、组网和排障。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="IPsec、IKEv2 与 WireGuard：从一个数据包理解集群网络加密">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/03/2026-12-03-ipsec-ikev2-wireguard-cluster-network/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="沿一个跨节点数据包，理解 IPsec 的 SA 与 ESP、IKEv2 的认证和密钥交换、WireGuard 的 AllowedIPs，再讨论 Kubernetes 与 GPU 集群中的加密边界、组网和排障。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-02T16:00:00.000Z">
+<meta property="article:modified_time" content="2026-12-02T16:00:00.000Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="RDMA">
+<meta property="article:tag" content="Kubernetes">
+<meta property="article:tag" content="WireGuard">
+<meta property="article:tag" content="IPsec">
+<meta property="article:tag" content="IKEv2">
+<meta property="article:tag" content="网络安全">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "IPsec、IKEv2 与 WireGuard：从一个数据包理解集群网络加密",
+  "url": "https://roger-lv.github.io/2026/12/03/2026-12-03-ipsec-ikev2-wireguard-cluster-network/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-02T16:00:00.000Z",
+  "dateModified": "2026-12-02T16:00:00.000Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/03/2026-12-03-ipsec-ikev2-wireguard-cluster-network/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results for “${query}”","hits_stats":"Articles found · ${hits}"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'IPsec、IKEv2 与 WireGuard：从一个数据包理解集群网络加密',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=be00c3919f7e"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"></head><body><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/modal-nodes-avatar.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">350</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">533</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> About</span></a></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">IPsec、IKEv2 与 WireGuard：从一个数据包理解集群网络加密</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> About</span></a></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">IPsec、IKEv2 与 WireGuard：从一个数据包理解集群网络加密</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-02T16:00:00.000Z" title="Published 2026-12-03 00:00:00">2026-12-03</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>两台服务器已经能互相 <code>ping</code> 通，为什么还要配置 IPsec？IKEv2 建立成功，是否意味着业务流量已经受到保护？给 Kubernetes 节点装上 WireGuard，Pod 之间的数据就一定会走加密隧道吗？</p>
+<p>这些问题涉及三件不同的事：<strong>网络是否可达，通信双方如何建立信任，以及具体的数据包经过哪里。</strong> 理解它们，可以从一个原本要跨节点发送的 IP 包开始，先看谁决定路径，再看谁协商密钥，最后看谁执行加密。</p>
+<p>本文先解释 IPsec 与 IKEv2，再用 WireGuard 对照，最后落到 Kubernetes、跨机房互联和 GPU 集群。地址与配置均为教学示例，不表示某个实际集群已经启用这些能力。</p>
+<span id="more"></span>
+<h2 id="1-三个名字，分别负责什么">1. 三个名字，分别负责什么</h2>
+<table>
+<thead>
+<tr>
+<th>技术</th>
+<th>主要职责</th>
+<th>在系统中能观察到什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>IPsec</td>
+<td>在 IP 层按安全策略保护数据，常用 ESP 实现加密、完整性保护和防重放</td>
+<td>IPsec 策略、SA、ESP 数据包</td>
+</tr>
+<tr>
+<td>IKEv2</td>
+<td>认证对端，协商算法并派生密钥，建立和维护安全关联</td>
+<td>IKE 握手、认证结果、重协商和存活检测</td>
+</tr>
+<tr>
+<td>WireGuard</td>
+<td>以虚拟网络接口提供基于 UDP 的加密 IP 隧道，自带握手与会话密钥更新</td>
+<td>WireGuard 接口、Peer、公钥、AllowedIPs、握手和流量计数</td>
+</tr>
+</tbody>
+</table>
+<p>IPsec 是一套网络安全体系；IKEv2 是常见的密钥管理协议。采用这组组合时，IKEv2 主要处理控制消息，业务数据由 ESP 等 IPsec 数据协议保护。WireGuard 则把握手与数据保护纳入自己的协议设计，不需要额外运行 IKEv2。<a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc4301.html">IPsec 架构</a> · <a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc7296.html">IKEv2 标准</a> · <a target="_blank" rel="noopener" href="https://www.wireguard.com/">WireGuard 概览</a></p>
+<p>这里先保留一个重要例外：<strong>使用 IPsec，并不能推出使用了 IKEv2。</strong> 某些集群方案由控制平面分发密钥和安装内核状态，例如 Cilium 的 IPsec 加密可以使用 Kubernetes Secret 分发密钥材料。因此，排查集群时，应分别确认数据面协议和密钥管理方式。<a target="_blank" rel="noopener" href="https://docs.cilium.io/en/stable/security/network/encryption-ipsec/">Cilium IPsec</a></p>
+<h2 id="2-IPsec：数据包究竟保护到了哪里">2. IPsec：数据包究竟保护到了哪里</h2>
+<h3 id="2-1-传输模式与隧道模式">2.1 传输模式与隧道模式</h3>
+<p>设应用原本发出一个 IPv4 数据包，内部源地址为 <code>10.20.1.10</code>，目标地址为 <code>10.30.2.20</code>。忽略选项和扩展头后，逻辑结构是：</p>
+<table>
+<thead>
+<tr>
+<th>原始 IP 头</th>
+<th>TCP 或 UDP 头</th>
+<th>应用数据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>源、目标地址与转发信息</td>
+<td>端口与传输控制信息</td>
+<td>实际业务载荷</td>
+</tr>
+</tbody>
+</table>
+<p>ESP 有两种主要工作模式：</p>
+<table>
+<thead>
+<tr>
+<th>模式</th>
+<th>主要被加密的内容</th>
+<th>网络上仍可见的地址</th>
+<th>常见部署</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Transport，传输模式</td>
+<td>原 IP 包的上层载荷，以及 ESP 尾部相关字段</td>
+<td>原 IP 头中的地址</td>
+<td>主机之间的 IP 通信</td>
+</tr>
+<tr>
+<td>Tunnel，隧道模式</td>
+<td>整个原始 IP 包，以及 ESP 尾部相关字段</td>
+<td>新增外层 IP 头中的隧道端点地址</td>
+<td>网关互联、远程接入等</td>
+</tr>
+</tbody>
+</table>
+<p>这里讨论的是启用加密的 ESP。AH 提供完整性和数据源认证，不提供机密性；ESP 也有不同算法和服务组合，不能只看到协议名称就推断所有安全能力都已启用。<a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc4301.html">RFC 4301</a> · <a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc4303.html">RFC 4303</a></p>
+<p>例如，两侧网关的示例公网地址分别为 <code>198.51.100.10</code> 和 <code>203.0.113.20</code>。在 ESP 隧道模式中，公网转发使用这两个外层地址，内部的 <code>10.20.1.10 → 10.30.2.20</code> 则被放进加密载荷。</p>
+<p>一种启用加密与认证的 ESP 隧道报文，可以按字段理解为：</p>
+<table>
+<thead>
+<tr>
+<th>从外到内的部分</th>
+<th>是否加密</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>外层 IP 头</td>
+<td>否</td>
+<td>把包送到远端隧道端点</td>
+</tr>
+<tr>
+<td>ESP 头：SPI、序列号</td>
+<td>否</td>
+<td>定位 SA、参与防重放处理</td>
+</tr>
+<tr>
+<td>算法所需的显式 IV 等字段</td>
+<td>取决于具体格式</td>
+<td>为该算法提供逐包参数</td>
+</tr>
+<tr>
+<td>原始 IP 包</td>
+<td>是</td>
+<td>包含内部 IP 头、传输层头和业务数据</td>
+</tr>
+<tr>
+<td>ESP 尾部：Padding、Pad Length、Next Header</td>
+<td>是</td>
+<td>对齐、描述填充和内部协议</td>
+</tr>
+<tr>
+<td>ICV 或认证标签</td>
+<td>不作为普通载荷加密</td>
+<td>校验受保护内容的真实性与完整性</td>
+</tr>
+</tbody>
+</table>
+<p><strong>ESP 尾部也属于加密范围。</strong> 把“原始 IP 包”画在加密区内，却把整个 ESP Trailer 画在区外，是常见的示意图错误。外层 IP 头、包长和时序仍然可观察，因此隧道加密也不等于隐藏全部通信元数据。<a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc4303.html">ESP 报文格式</a></p>
+<h3 id="2-2-加密边界由端点位置决定">2.2 加密边界由端点位置决定</h3>
+<p>同样使用 IPsec，部署在机房网关与部署在每台节点上，保护范围会不同：</p>
+<table>
+<thead>
+<tr>
+<th>端点放在哪里</th>
+<th>得到的保护边界</th>
+<th>需要另行考虑的部分</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>两侧机房的 VPN 网关</td>
+<td>网关之间的链路</td>
+<td>服务器到本地网关这一段</td>
+</tr>
+<tr>
+<td>两台服务器</td>
+<td>节点之间的链路</td>
+<td>节点内存、应用进程与节点内部路径</td>
+</tr>
+<tr>
+<td>运维电脑与管理网关</td>
+<td>电脑到 VPN 网关</td>
+<td>网关后的访问控制、目标服务自身的认证</td>
+</tr>
+</tbody>
+</table>
+<p>例如，跨机房隧道可以保护经过公网的备份流量，却不能据此断言整个机房内部网络也已加密。需要保护应用到应用的通信时，可以进一步使用 TLS 或 mTLS；网络层隧道与应用层保护可以叠加。这是根据保护端点位置推导出的设计边界。<a target="_blank" rel="noopener" href="https://docs.strongswan.org/docs/latest/howtos/introduction.html">IPsec 使用场景</a></p>
+<h2 id="3-IKEv2：先建立信任，再安装数据面状态">3. IKEv2：先建立信任，再安装数据面状态</h2>
+<h3 id="3-1-为什么交换公开材料也能建立密钥">3.1 为什么交换公开材料也能建立密钥</h3>
+<p>IKEv2 的密钥交换通常使用临时 Diffie–Hellman 或椭圆曲线 Diffie–Hellman 材料。双方交换公开值，再各自结合私有值计算共享秘密。共享秘密与随机数等输入通过密钥派生过程产生所需密钥，最终的数据加密密钥不需要明文传送。</p>
+<p><strong>密钥交换仍然需要身份认证。</strong> 单独运行 DH 不能确认自己正与谁通信。IKEv2 使用预共享密钥、证书等方式完成认证，远程接入还可能结合 EAP。握手得到的秘密、设备长期身份凭据和最终数据加密密钥，应分别理解。<a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc7296.html">RFC 7296</a></p>
+<h3 id="3-2-最常见的初始交换">3.2 最常见的初始交换</h3>
+<p>在不考虑 EAP 多轮认证、Cookie 重试等扩展交互的基本流程里，初始连接通常包含四个报文：</p>
+<table>
+<thead>
+<tr>
+<th>顺序</th>
+<th>交换与方向</th>
+<th>主要内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>IKE_SA_INIT</code>，A → B</td>
+<td>IKE 算法提议、DH 公开材料、Nonce</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>IKE_SA_INIT</code>，B → A</td>
+<td>选定算法、对端 DH 公开材料、Nonce</td>
+</tr>
+<tr>
+<td>3</td>
+<td><code>IKE_AUTH</code>，A → B</td>
+<td>在加密保护下发送身份与认证材料，通常同时提出第一组 Child SA 和流量选择器</td>
+</tr>
+<tr>
+<td>4</td>
+<td><code>IKE_AUTH</code>，B → A</td>
+<td>完成对端认证，返回第一组 Child SA 的协商结果</td>
+</tr>
+</tbody>
+</table>
+<p><code>IKE_SA_INIT</code> 后，双方能够派生保护后续 IKE 消息的密钥，但身份认证尚未完成。认证需要绑定此前交换的内容，避免把一个未经认证的 DH 交换误当成可信连接。<a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc7296.html">IKEv2 初始交换</a></p>
+<h3 id="3-3-IKE-SA-与-Child-SA">3.3 IKE SA 与 Child SA</h3>
+<p>SA，即 Security Association，可以理解为处理某类安全通信所需的参数与状态。</p>
+<table>
+<thead>
+<tr>
+<th>对象</th>
+<th>保护什么</th>
+<th>关键状态</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>IKE SA</td>
+<td>IKE 控制消息</td>
+<td>对端身份、控制通道密钥、消息编号等</td>
+</tr>
+<tr>
+<td>IPsec SA</td>
+<td>一个方向的数据流</td>
+<td>算法、SPI、数据密钥、序列号、防重放窗口等</td>
+</tr>
+<tr>
+<td>常说的一组 Child SA</td>
+<td>双向业务通信</td>
+<td>通常包括两个方向的 IPsec SA，以及相关策略</td>
+</tr>
+</tbody>
+</table>
+<p><strong>IPsec SA 是单向的。</strong> A 到 B、B 到 A 使用各自的状态，通常也有不同的 SPI 与密钥。不要把一个双向 IKE SA 与一个单向 ESP SA 混为一谈。strongSwan 文档中使用的 Child SA 概念，包含一对单向 IPsec SA 及相应策略。<a target="_blank" rel="noopener" href="https://docs.strongswan.org/docs/latest/howtos/introduction.html">strongSwan 的 SA 说明</a></p>
+<p>后续 <code>CREATE_CHILD_SA</code> 可用于创建额外的 Child SA，或进行 Child SA、IKE SA 的 rekey；<code>INFORMATIONAL</code> 用于删除、通知及存活检测等管理交互。长期身份凭据的更新还需要证书或凭据管理，不能由会话 rekey 全部替代。<a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc7296.html">RFC 7296</a></p>
+<h3 id="3-4-Linux-上谁干哪件事">3.4 Linux 上谁干哪件事</h3>
+<p>采用 strongSwan 与 Linux 内核 IPsec 时，<code>charon</code> 通常负责 IKE 协商和认证，内核 XFRM 负责按策略处理实际业务数据。可以从两类状态理解数据路径：</p>
+<ul>
+<li><strong>策略，SPD 的职责</strong>：哪些流量必须保护，哪些流量允许绕过，哪些需要丢弃。</li>
+<li><strong>状态，SAD 的职责</strong>：用哪条 SA、哪种算法、哪个 SPI 和哪些密钥处理数据。</li>
+</ul>
+<p>流量选择器可能涉及源和目标网段、协议及端口。路由解决可达性，IPsec 策略和状态解决保护要求；路由模式、XFRM 接口和具体实现会影响它们如何配合。<strong>“IKE 已连接”只证明控制协商走到某个状态，还要检查 Child SA 与业务流量是否匹配。</strong> <a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc4301.html">IPsec 数据库定义</a> · <a target="_blank" rel="noopener" href="https://docs.strongswan.org/docs/latest/howtos/introduction.html">strongSwan 入门</a></p>
+<h2 id="4-UDP-500、4500-与-ESP-的-50">4. UDP 500、4500 与 ESP 的 50</h2>
+<table>
+<thead>
+<tr>
+<th>抓包或防火墙中看到的值</th>
+<th>类型</th>
+<th>常见用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>500</td>
+<td>UDP 端口</td>
+<td>IKE 初始协商</td>
+</tr>
+<tr>
+<td>4500</td>
+<td>UDP 端口</td>
+<td>NAT-T 场景中的 IKE 与 UDP 封装 ESP</td>
+</tr>
+<tr>
+<td>50</td>
+<td>IP 协议号</td>
+<td>原生 ESP</td>
+</tr>
+<tr>
+<td>51</td>
+<td>IP 协议号</td>
+<td>AH</td>
+</tr>
+<tr>
+<td>51820</td>
+<td>可配置的 UDP 端口</td>
+<td>WireGuard 常见示例监听端口</td>
+</tr>
+</tbody>
+</table>
+<p><strong>ESP 的 50 是 IP 协议号，不是 TCP/UDP 端口。</strong> 因此，放行 UDP 50 并不等价于放行 ESP。<a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc4301.html">IPsec 架构</a></p>
+<p>NAT-T 把 ESP 放入 UDP 中，便于经过依赖端口维护映射的 NAT 设备。使用 UDP 4500 时，IKE 报文通过额外的 Non-ESP Marker 与 ESP 报文区分。因此，看到 4500 端口流量时，还要区分它是协商消息、保活还是业务数据。<a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc3948.html">UDP 封装 ESP</a></p>
+<p>UDP 封装提高了 NAT 环境下的可用性，但不会自动修复被阻断的网络、缺失的回程路由或错误的安全策略。</p>
+<h2 id="5-WireGuard：让一张虚拟接口负责加密-IP-包">5. WireGuard：让一张虚拟接口负责加密 IP 包</h2>
+<p>WireGuard 创建类似 <code>wg0</code> 的虚拟网络接口。操作系统把 IP 包交给接口后，WireGuard 选择对端、执行加密，再把密文通过 UDP 发送出去。应用可以继续使用普通 TCP 或 UDP，无需理解隧道握手过程。<a target="_blank" rel="noopener" href="https://www.wireguard.com/">WireGuard 概览</a></p>
+<p>每个接口配置一份长期私钥，每个 Peer 配置对端公钥。最容易误解的地方是：<strong>业务数据并不是逐包用对端公钥做非对称加密。</strong> 公钥参与认证和密钥交换，随后由派生出的对称会话密钥保护数据。<a target="_blank" rel="noopener" href="https://www.wireguard.com/protocol/">WireGuard 协议</a></p>
+<h3 id="5-1-握手、密码套件与密钥更新">5.1 握手、密码套件与密钥更新</h3>
+<p>WireGuard 使用基于 Noise 的握手，其具体构造名称为 <code>Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s</code>。主要组件包括：</p>
+<table>
+<thead>
+<tr>
+<th>组件</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Curve25519</td>
+<td>ECDH 密钥交换</td>
+</tr>
+<tr>
+<td>ChaCha20-Poly1305</td>
+<td>认证加密，即加密与完整性保护</td>
+</tr>
+<tr>
+<td>BLAKE2s</td>
+<td>哈希及相关构造</td>
+</tr>
+<tr>
+<td>HKDF</td>
+<td>密钥派生</td>
+</tr>
+</tbody>
+</table>
+<p>它采用固定的协议密码套件，不像 IKEv2 那样在每次连接时协商算法组合。协议会按时间、消息数量等条件触发会话更新，空闲时尽量保持安静。它还支持附加可选的预共享密钥，但对端身份仍围绕预配置的公钥建立。<a target="_blank" rel="noopener" href="https://www.wireguard.com/protocol/">协议与密码学</a></p>
+<p>要区分两种生命周期：</p>
+<ul>
+<li><strong>会话密钥</strong>：WireGuard 协议负责握手、派生与自动更新。</li>
+<li><strong>长期身份私钥及 Peer 清单</strong>：生成、分发公钥、撤销离职设备或退役节点、替换泄露私钥，仍需要运维系统或外部控制平面。</li>
+</ul>
+<p>因此，“WireGuard 不负责密钥分发”与“WireGuard 会自动更新会话密钥”同时成立。<a target="_blank" rel="noopener" href="https://www.wireguard.com/">设计边界</a> · <a target="_blank" rel="noopener" href="https://www.wireguard.com/protocol/">会话更新</a></p>
+<h3 id="5-2-AllowedIPs：先有系统路由，再选-Peer">5.2 AllowedIPs：先有系统路由，再选 Peer</h3>
+<p>假设 A 上为 B 配置：</p>
+<figure class="highlight ini"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="section">[Peer]</span></span><br><span class="line"><span class="attr">PublicKey</span> = &lt;B_PUBLIC_KEY&gt;</span><br><span class="line"><span class="attr">AllowedIPs</span> = <span class="number">10.200</span>.<span class="number">0.2</span>/<span class="number">32</span>, <span class="number">10.30</span>.<span class="number">0.0</span>/<span class="number">16</span></span><br><span class="line"><span class="attr">Endpoint</span> = <span class="number">203.0</span>.<span class="number">113.20</span>:<span class="number">51820</span></span><br></pre></td></tr></table></figure>
+<p><code>AllowedIPs</code> 有两个方向的语义：</p>
+<table>
+<thead>
+<tr>
+<th>方向</th>
+<th>检查的内部地址</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>发送</td>
+<td>目标 IP</td>
+<td>在 WireGuard 接口的 Peer 之间选择对端；按最长前缀匹配</td>
+</tr>
+<tr>
+<td>接收</td>
+<td>源 IP</td>
+<td>解密认证后检查该地址是否属于这个 Peer，被其他 Peer 更精确地占有的地址也不能冒用</td>
+</tr>
+</tbody>
+</table>
+<p>发送时还有前提：<strong>操作系统必须先把包路由到这张 WireGuard 接口。</strong> 仅用 <code>wg set</code> 填写 AllowedIPs，不等于系统路由表自动增加了同样的路由。<code>wg-quick</code> 默认会根据 AllowedIPs 添加路由，这是辅助工具做的配置工作。<a target="_blank" rel="noopener" href="https://www.wireguard.com/">Cryptokey Routing</a> · <a target="_blank" rel="noopener" href="https://git.zx2c4.com/wireguard-tools/about/src/man/wg-quick.8">wg-quick 手册</a></p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TB
+    P[&quot;待发送的 IP 包&quot;] --&gt; R{&quot;系统路由选择哪个出口？&quot;}
+    R --&gt;|&quot;其他接口&quot;| N[&quot;按该接口路径处理&quot;]
+    R --&gt;|&quot;wg0&quot;| A{&quot;目标 IP 匹配哪个 Peer？&quot;}
+    A --&gt;|&quot;无匹配&quot;| D[&quot;丢弃&quot;]
+    A --&gt;|&quot;匹配 Peer B&quot;| K[&quot;使用 B 的会话密钥加密&quot;]
+    K --&gt; U[&quot;UDP 发往 B 的 Endpoint&quot;]
+    U --&gt; V[&quot;B 验证认证标签并解密&quot;]
+    V --&gt; S{&quot;内部源 IP 属于发送方 Peer？&quot;}
+    S --&gt;|&quot;否&quot;| D
+    S --&gt;|&quot;是&quot;| I[&quot;交给接收端 IP 网络栈&quot;]</pre></div>
+<p>图中有两次选择：系统路由选接口，WireGuard 根据内部目标地址选 Peer。接收端还要验证内部源地址。一个地址出现在 AllowedIPs 中，也不代表允许它访问任意服务；端口限制、租户策略、Kubernetes RBAC 等仍由相应组件执行。</p>
+<h3 id="5-3-Endpoint-与-NAT">5.3 Endpoint 与 NAT</h3>
+<p><code>Endpoint</code> 是用于承载加密 UDP 报文的对端地址和端口，<code>AllowedIPs</code> 约束的是隧道内部地址，两者通常不同。WireGuard 可以根据通过认证的报文学习对端的新 Endpoint，支持地址变化。<a target="_blank" rel="noopener" href="https://www.wireguard.com/">WireGuard 概览</a></p>
+<p>如果某节点在 NAT 后，且需要在长时间空闲后仍能被对端访问，可以在适当的 Peer 配置中设置：</p>
+<figure class="highlight ini"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">PersistentKeepalive</span> = <span class="number">25</span></span><br></pre></td></tr></table></figure>
+<p>它表示每 25 秒发送保活，帮助维持 NAT 或状态防火墙映射，默认关闭。<strong>保活不是通用 NAT 打洞系统</strong>：两端都处在难以穿透的 NAT 后时，还可能需要公网中继、端口映射或额外控制平面。<a target="_blank" rel="noopener" href="https://www.wireguard.com/quickstart/">WireGuard Quick Start</a></p>
+<h2 id="6-一个可复现的-WireGuard-双机示例">6. 一个可复现的 WireGuard 双机示例</h2>
+<p>先把最小实验限定为“两台 Linux 主机通过隧道地址互相访问”。跨网段转发、Pod 网络和远程接入随后再加入，便于定位问题。</p>
+<table>
+<thead>
+<tr>
+<th>项目</th>
+<th>A</th>
+<th>B</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>外层地址，文档示例</td>
+<td><code>198.51.100.10</code></td>
+<td><code>203.0.113.20</code></td>
+</tr>
+<tr>
+<td>隧道地址</td>
+<td><code>10.200.0.1/32</code></td>
+<td><code>10.200.0.2/32</code></td>
+</tr>
+<tr>
+<td>UDP 监听端口</td>
+<td><code>51820</code></td>
+<td><code>51820</code></td>
+</tr>
+</tbody>
+</table>
+<p>外层地址必须替换为实际可达地址，且示例网段不得与已有路由冲突。下面使用发行版提供的 <code>wireguard-tools</code> 与 <code>wg-quick</code>，要求主机具备相应的 WireGuard 支持。<a target="_blank" rel="noopener" href="https://www.wireguard.com/install/">官方安装说明</a></p>
+<h3 id="6-1-在两台机器上分别生成身份密钥">6.1 在两台机器上分别生成身份密钥</h3>
+<p>在各自受保护的工作目录执行：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">umask</span> 077</span><br><span class="line">wg genkey &gt; private.key</span><br><span class="line">wg pubkey &lt; private.key &gt; public.key</span><br></pre></td></tr></table></figure>
+<p>双方交换公钥，私钥留在本机。不要把生产私钥放进博客、版本库或共享排障日志。<a target="_blank" rel="noopener" href="https://www.wireguard.com/quickstart/">密钥生成说明</a></p>
+<h3 id="6-2-A-的配置">6.2 A 的配置</h3>
+<p>保存为 A 的 <code>/etc/wireguard/wg0.conf</code>，占位符替换成各自的真实密钥：</p>
+<figure class="highlight ini"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br></pre></td><td class="code"><pre><span class="line"><span class="section">[Interface]</span></span><br><span class="line"><span class="attr">PrivateKey</span> = &lt;A_PRIVATE_KEY&gt;</span><br><span class="line"><span class="attr">Address</span> = <span class="number">10.200</span>.<span class="number">0.1</span>/<span class="number">32</span></span><br><span class="line"><span class="attr">ListenPort</span> = <span class="number">51820</span></span><br><span class="line"></span><br><span class="line"><span class="section">[Peer]</span></span><br><span class="line"><span class="attr">PublicKey</span> = &lt;B_PUBLIC_KEY&gt;</span><br><span class="line"><span class="attr">Endpoint</span> = <span class="number">203.0</span>.<span class="number">113.20</span>:<span class="number">51820</span></span><br><span class="line"><span class="attr">AllowedIPs</span> = <span class="number">10.200</span>.<span class="number">0.2</span>/<span class="number">32</span></span><br></pre></td></tr></table></figure>
+<h3 id="6-3-B-的配置">6.3 B 的配置</h3>
+<figure class="highlight ini"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br></pre></td><td class="code"><pre><span class="line"><span class="section">[Interface]</span></span><br><span class="line"><span class="attr">PrivateKey</span> = &lt;B_PRIVATE_KEY&gt;</span><br><span class="line"><span class="attr">Address</span> = <span class="number">10.200</span>.<span class="number">0.2</span>/<span class="number">32</span></span><br><span class="line"><span class="attr">ListenPort</span> = <span class="number">51820</span></span><br><span class="line"></span><br><span class="line"><span class="section">[Peer]</span></span><br><span class="line"><span class="attr">PublicKey</span> = &lt;A_PUBLIC_KEY&gt;</span><br><span class="line"><span class="attr">Endpoint</span> = <span class="number">198.51</span>.<span class="number">100.10</span>:<span class="number">51820</span></span><br><span class="line"><span class="attr">AllowedIPs</span> = <span class="number">10.200</span>.<span class="number">0.1</span>/<span class="number">32</span></span><br></pre></td></tr></table></figure>
+<p>这份示例假定两边外层地址可达，并允许相应 UDP 入站流量。真实环境若一端在 NAT 后，应调整可达 Endpoint、主动发起方向以及是否需要保活，不能原样套用地址表。</p>
+<h3 id="6-4-启动与检查">6.4 启动与检查</h3>
+<p>两端执行：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">sudo</span> <span class="built_in">chmod</span> 600 /etc/wireguard/wg0.conf</span><br><span class="line"><span class="built_in">sudo</span> wg-quick up wg0</span><br><span class="line"><span class="built_in">sudo</span> wg show</span><br><span class="line">ip address show dev wg0</span><br></pre></td></tr></table></figure>
+<p>在 A 上验证路由并发起通信：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">ip route get 10.200.0.2</span><br><span class="line">ping -c 3 10.200.0.2</span><br><span class="line"><span class="built_in">sudo</span> wg show</span><br></pre></td></tr></table></figure>
+<p><code>ip route get</code> 应体现流量进入 <code>wg0</code>；业务触发后，再看 <code>latest handshake</code> 和收发计数。空闲时没有新的握手不一定是故障，接口存在也不代表隧道已经成功传输。结束实验使用 <code>sudo wg-quick down wg0</code>。<a target="_blank" rel="noopener" href="https://git.zx2c4.com/wireguard-tools/about/src/man/wg-quick.8">wg-quick 手册</a> · <a target="_blank" rel="noopener" href="https://www.wireguard.com/quickstart/">状态查看</a></p>
+<p>如果要把 B 后面的 <code>10.30.0.0/16</code> 暴露给 A，还需要补齐 AllowedIPs、系统路由、转发设置、防火墙以及返回 A 的路由。<strong>增加一个 AllowedIPs 网段只完成了其中一部分配置。</strong></p>
+<h2 id="7-放进-Kubernetes，保护范围要逐段确认">7. 放进 Kubernetes，保护范围要逐段确认</h2>
+<p>集群节点可以自动配置加密隧道。例如，Cilium 的 WireGuard 模式通过节点 Agent 建立对端关系，在 <code>CiliumNode</code> 上发布节点公钥。Calico 也提供 WireGuard 节点间加密能力。控制平面承担了手写大量 Peer 配置原本要做的工作。<a target="_blank" rel="noopener" href="https://docs.cilium.io/en/stable/security/network/encryption-wireguard/">Cilium WireGuard</a> · <a target="_blank" rel="noopener" href="https://docs.tigera.io/calico/latest/network-policy/encrypt-cluster-pod-traffic">Calico WireGuard</a></p>
+<p>典型跨节点路径可以这样看：</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TB
+    subgraph NA[&quot;Node A&quot;]
+        PA[&quot;Pod A&quot;] --&gt; CA[&quot;CNI 与节点路由&quot;]
+        CA --&gt; EA[&quot;加密接口或 IPsec 策略&quot;]
+    end
+    subgraph NB[&quot;Node B&quot;]
+        EB[&quot;解密与入站策略&quot;] --&gt; CB[&quot;CNI 与节点路由&quot;]
+        CB --&gt; PB[&quot;Pod B&quot;]
+    end
+    EA --&gt;|&quot;物理网络上的密文&quot;| EB
+    PA -.-&gt;|&quot;应用可另行建立 TLS 或 mTLS&quot;| PB</pre></div>
+<p>虚线表示独立的应用层保护，不是绕过节点的数据路径。节点隧道的加密边界通常落在节点之间，Pod 到本机节点这一段仍可能存在可观察的明文。宿主机被攻陷与链路被旁路监听，是不同的威胁模型。<a target="_blank" rel="noopener" href="https://docs.tigera.io/calico/latest/network-policy/encrypt-cluster-pod-traffic">Calico 的保护边界说明</a></p>
+<p>部署前应把流量分成几类逐项验证：</p>
+<table>
+<thead>
+<tr>
+<th>流量</th>
+<th>应确认的问题</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>不同节点上的 Pod → Pod</td>
+<td>两端是否受同一 CNI 管理、都启用了所需加密功能？</td>
+</tr>
+<tr>
+<td>同一节点上的 Pod → Pod</td>
+<td>是否根本不经过节点间隧道？</td>
+</tr>
+<tr>
+<td>Node → Node、hostNetwork Pod</td>
+<td>是否需要独立开关，是否存在控制面例外？</td>
+</tr>
+<tr>
+<td>Pod → 集群外部</td>
+<td>流量是否从加密网络出口离开，后续链路由谁保护？</td>
+</tr>
+<tr>
+<td>多网卡、Multus 或 SR-IOV 路径</td>
+<td>业务是否走了主 CNI 没有覆盖的接口？</td>
+</tr>
+<tr>
+<td>IPv4 与 IPv6</td>
+<td>两类地址是否分别启用，当前版本支持范围如何？</td>
+</tr>
+</tbody>
+</table>
+<p>CNI 的版本、内核、封装模式和配置都会影响结果。Cilium 文档还指出，隧道路由模式下可能同时存在 VXLAN/Geneve 与 WireGuard 两层封装；MTU 需要按实际路径计算。其 WireGuard 监听端口也可以不同于普通教程中的 51820。<a target="_blank" rel="noopener" href="https://docs.cilium.io/en/stable/security/network/encryption-wireguard/">Cilium WireGuard</a></p>
+<p>另一个检查点是失败行为。以 Calico 文档列出的场景为例，不具备 WireGuard 支持的节点可能与其他节点使用未加密通信。<strong>如果要求加密失效就禁止业务通过，需要同时验证配置和故障行为，而不能只看功能开关。</strong> <a target="_blank" rel="noopener" href="https://docs.tigera.io/calico/latest/network-policy/encrypt-cluster-pod-traffic">Calico 支持范围</a></p>
+<h2 id="8-集群建设中的四种用法">8. 集群建设中的四种用法</h2>
+<h3 id="8-1-跨机房与混合云互联">8.1 跨机房与混合云互联</h3>
+<p>两个机房或云网络具有独立网段，需要交换服务请求、复制数据或进行备份时，可以在网关之间建立加密隧道。IPsec/IKEv2 的互通规范和现有网关支持往往是选型依据；WireGuard 也可以用于自管网关，但要自行落实路由、Peer 管理与高可用。</p>
+<p>隧道建立后仍需处理网段重叠、路由传播、访问范围和故障切换。网关到网关的安全连接也不会降低物理距离带来的传播时延；“跨机房可达”不等于“适合把一次紧耦合训练横跨两个机房”。<a target="_blank" rel="noopener" href="https://docs.strongswan.org/docs/latest/howtos/introduction.html">IPsec 站点互联场景</a></p>
+<h3 id="8-2-Kubernetes-节点间加密">8.2 Kubernetes 节点间加密</h3>
+<p>当威胁模型包含底层网络监听时，可以优先检查现有 CNI 的加密能力。启用前后对同一跨节点请求分别观察隧道计数、外层抓包和应用成功率，才知道开关是否作用到了目标数据流。<a target="_blank" rel="noopener" href="https://docs.cilium.io/en/stable/security/network/encryption-wireguard/">Cilium 加密验证</a></p>
+<h3 id="8-3-运维接入管理网络">8.3 运维接入管理网络</h3>
+<p>运维电脑可以通过 VPN 接入管理网络，再访问 SSH、Kubernetes API、监控和内部控制台。VPN 认证说明设备或用户获得了指定网络入口；SSH 密钥、应用登录和 Kubernetes RBAC 继续决定具体操作权限。</p>
+<p>例如，“能通过 VPN 到达 API Server”与“可以删除某个租户的 Deployment”是两项不同的判断。VPN、公钥身份与 RBAC 的角色不要混在一层。<a target="_blank" rel="noopener" href="https://kubernetes.io/docs/reference/access-authn-authz/authorization/">Kubernetes 授权</a></p>
+<h3 id="8-4-存储与数据同步">8.4 存储与数据同步</h3>
+<p>存储流量是否放进 IPsec 或 WireGuard，应结合已有 TLS 能力、加密边界、吞吐目标与 CPU 预算决定。已有应用加密时，是否再加网络层保护，要由威胁模型和运维要求解释。加密设计最终应落实到具体链路和具体负载，而不是给整个集群统一贴一个“安全网络”的标签。</p>
+<h2 id="9-GPU-集群：管理网与训练数据网要分别看">9. GPU 集群：管理网与训练数据网要分别看</h2>
+<table>
+<thead>
+<tr>
+<th>网络用途</th>
+<th>典型流量</th>
+<th>评估重点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>管理网络</td>
+<td>SSH、API、监控、调度与控制通信</td>
+<td>身份、可达范围、故障恢复，网络隧道通常容易纳入评估</td>
+</tr>
+<tr>
+<td>存储网络</td>
+<td>数据集读取、Checkpoint、备份</td>
+<td>长流吞吐、CPU 占用、尾延迟、已有应用加密</td>
+</tr>
+<tr>
+<td>训练通信网络</td>
+<td>NCCL 的 Socket 或 RDMA 数据路径</td>
+<td>实际后端、设备与内核路径、延迟、带宽、硬件卸载</td>
+</tr>
+</tbody>
+</table>
+<p><strong>NCCL 是通信库，RDMA 是数据传输机制，IPsec 与 WireGuard 是安全机制。</strong> 把这些名字排成固定的上下层链条，会遮住真实数据路径。NCCL 可以选择不同的网络后端；必须先知道业务包经过哪张接口、哪个内核或网卡数据面。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/networking_troubleshooting.html">NCCL 排障文档</a></p>
+<p>硬件 RoCE 的数据传输可由网卡处理并绕过通常的内核网络路径。因此，不能因为 RoCEv2 带有 IP/UDP 头，就断言普通主机 WireGuard 或软件 XFRM 会自动覆盖它；原生 InfiniBand 流量也不能直接当作普通 IP 包塞进 WireGuard。<a target="_blank" rel="noopener" href="https://networking-docs.nvidia.com/mlnxenswum/23106161lts/rdma-over-converged-ethernet-roce">NVIDIA RoCE 文档</a></p>
+<p>支持相应能力的网卡、DPU 和驱动，可能提供 IPsec 卸载或与 RoCE 结合的加密路径。Linux 区分 crypto offload 与 packet offload；NVIDIA 文档另外给出了面向 RDMA 流量的 full offload 场景。这里要确认具体型号、固件、驱动、模式与功能组合，不能从“支持 IPsec offload”一句话推导出所有 RDMA 流量都已受到保护。<a target="_blank" rel="noopener" href="https://docs.kernel.org/networking/xfrm/xfrm_device.html">Linux XFRM Device</a> · <a target="_blank" rel="noopener" href="https://networking-docs.nvidia.com/mlnxenswum/23106161lts/ipsec-full-offload">NVIDIA IPsec Full Offload</a></p>
+<p>性能评估至少应覆盖：</p>
+<ol>
+<li>同等业务负载下的吞吐、P95/P99 延迟、CPU 和丢包。</li>
+<li>封装开销、有效 MTU、分片及路径 MTU 发现是否正常。</li>
+<li>叠加 VXLAN/Geneve 等封装时，额外开销是否重复计算。</li>
+<li>在真实训练任务里观察 step 时间和波动，而不仅是网络单测。</li>
+<li>密钥更新、节点重启与网关切换期间，流量是否持续满足保护要求。</li>
+</ol>
+<p>这些是从数据路径和故障边界推导出的验收方法。不存在脱离硬件、包长、负载和实现版本的“WireGuard 一定比 IPsec 快”结论。</p>
+<h2 id="10-一千个节点，究竟要维护多少关系">10. 一千个节点，究竟要维护多少关系</h2>
+<p>如果每个节点都与其他所有节点建立直接的逻辑对等关系，节点对数为：</p>
+<p><code>节点对数 = n × (n - 1) / 2</code></p>
+<table>
+<thead>
+<tr>
+<th style="text-align:right">节点数</th>
+<th style="text-align:right">无向节点对</th>
+<th style="text-align:right">每个节点的对端数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:right">10</td>
+<td style="text-align:right">45</td>
+<td style="text-align:right">9</td>
+</tr>
+<tr>
+<td style="text-align:right">100</td>
+<td style="text-align:right">4,950</td>
+<td style="text-align:right">99</td>
+</tr>
+<tr>
+<td style="text-align:right">500</td>
+<td style="text-align:right">124,750</td>
+<td style="text-align:right">499</td>
+</tr>
+<tr>
+<td style="text-align:right">1,000</td>
+<td style="text-align:right">499,500</td>
+<td style="text-align:right">999</td>
+</tr>
+</tbody>
+</table>
+<p>这是组合计数，不是所有实现中固定存在的隧道、接口或 SA 数量。对于 WireGuard，全网若双方都配置 Peer，Peer 条目总数为 <code>n × (n - 1)</code>，但一个接口可以配置多个 Peer；对于 IPsec，一对节点可能具有多组 Child SA，rekey 时还可能出现新旧状态重叠。</p>
+<table>
+<thead>
+<tr>
+<th>拓扑</th>
+<th>带来的好处</th>
+<th>需要承担的成本</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>节点 Mesh</td>
+<td>业务可直接到对端，无需中心转发</td>
+<td>Peer/状态分发、节点变更与收敛规模</td>
+</tr>
+<tr>
+<td>Hub-and-Spoke</td>
+<td>配置关系较少，入口集中</td>
+<td>Hub 吞吐、绕路时延与高可用</td>
+</tr>
+<tr>
+<td>机房网关互联</td>
+<td>将节点规模与跨站隧道规模分开</td>
+<td>网关容量，机房内部链路的保护范围</td>
+</tr>
+<tr>
+<td>分区或分层</td>
+<td>在直连范围和集中管理间折中</td>
+<td>分区边界、路由与跨区故障处理</td>
+</tr>
+</tbody>
+</table>
+<p>这里比较的是架构取舍。几千个逻辑 Peer 关系不等于几千条一直发送保活的 TCP 连接，也不能单凭平方增长的公式认定某个 CNI 无法扩展。应该测量实际条目数、更新频率、重协商压力和故障恢复时间。</p>
+<p>双网关同样只是高可用设计的起点。还要处理路由切换、端点变化、密钥和序列号状态，以及切换后业务如何恢复。两个进程使用相同配置，并不自动构成无缝高可用。<a target="_blank" rel="noopener" href="https://docs.strongswan.org/docs/latest/features/highAvailability.html">strongSwan HA</a></p>
+<h2 id="11-IPsec-IKEv2-与-WireGuard-怎么选">11. IPsec/IKEv2 与 WireGuard 怎么选</h2>
+<table>
+<thead>
+<tr>
+<th>维度</th>
+<th>IPsec + IKEv2</th>
+<th>WireGuard</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>数据保护</td>
+<td>常用 ESP，支持传输与隧道模式</td>
+<td>把 IP 包封装进加密 UDP 报文</td>
+</tr>
+<tr>
+<td>握手和身份</td>
+<td>IKEv2，支持 PSK、证书及相关 EAP 场景</td>
+<td>基于预配置静态公钥，支持附加 PSK</td>
+</tr>
+<tr>
+<td>算法</td>
+<td>按提议与对端协商</td>
+<td>固定协议套件</td>
+</tr>
+<tr>
+<td>会话密钥更新</td>
+<td>IKEv2 管理 SA 的 rekey</td>
+<td>协议自动握手与更新</td>
+</tr>
+<tr>
+<td>长期身份管理</td>
+<td>需要凭据、证书及相关管理体系</td>
+<td>需要外部公钥分发、撤销和轮换</td>
+</tr>
+<tr>
+<td>网络接入</td>
+<td>原生 ESP 或 NAT-T 等</td>
+<td>UDP，端口可配置</td>
+</tr>
+<tr>
+<td>集群集成</td>
+<td>视 CNI 而定，密钥管理未必使用 IKEv2</td>
+<td>视 CNI 而定，可自动维护 Peer</td>
+</tr>
+<tr>
+<td>选型问题</td>
+<td>是否需要对接现有 VPN 网关、认证体系或指定算法？</td>
+<td>是否可以围绕公钥身份和接口模型管理节点？</td>
+</tr>
+</tbody>
+</table>
+<p>表中协议事实来自 <a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc7296.html">IKEv2</a>、<a target="_blank" rel="noopener" href="https://www.wireguard.com/protocol/">WireGuard 协议</a> 与相应 <a target="_blank" rel="noopener" href="https://docs.cilium.io/en/stable/security/network/encryption-ipsec/">CNI 文档</a>。选型问题是这些差异对应的工程判断，不能替代对目标平台的互通和性能测试。</p>
+<p>对已有集群，先调查当前 CNI、云网关、证书和密钥管理能力，通常比另起一套独立隧道系统更容易判断维护成本。对于要求特定认证或算法模块的环境，需要核对具体产品与部署模式，协议名字本身并不构成合规证明。</p>
+<h2 id="12-排障时，沿数据包逐层验证">12. 排障时，沿数据包逐层验证</h2>
+<table>
+<thead>
+<tr>
+<th>观察到的现象</th>
+<th>下一步看什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>完全没有握手</td>
+<td>外层地址、UDP 端口、防火墙、NAT、Peer 公钥或 IKE 身份配置</td>
+</tr>
+<tr>
+<td>握手成功但业务不通</td>
+<td>路由、AllowedIPs 或流量选择器、转发规则、返回路径</td>
+</tr>
+<tr>
+<td>小包能通，大请求卡住</td>
+<td>路径 MTU、封装叠加、分片和 ICMP 处理</td>
+</tr>
+<tr>
+<td>只有单向计数增加</td>
+<td>回程路由、接收端源地址校验、对端防火墙</td>
+</tr>
+<tr>
+<td>加密开关开启却看到业务明文</td>
+<td>抓包位置、实际业务接口、hostNetwork、多网卡及 CNI 覆盖范围</td>
+</tr>
+<tr>
+<td>隧道可用但训练变慢</td>
+<td>实际网络后端、CPU 开销、带宽、尾延迟、训练通信与计算重叠</td>
+</tr>
+</tbody>
+</table>
+<p>对 WireGuard，先用 <code>ip route get</code> 确认出口，再看 <code>wg show</code> 中的握手和字节计数。对采用 strongSwan 的 IPsec，先看 IKE 和 Child SA 状态，再看策略选择与数据面计数。读取或分享诊断输出时，应避免暴露密钥材料。</p>
+<p>抓包要区分位置：在隧道接口或解密后的内部接口看到明文，本来就可能是预期行为；判断链路是否加密，应观察承载外层报文的物理接口，并结合卸载方式解释结果。加密计数增加、目标业务成功、外层链路未出现目标明文，三者相互印证，才比单一状态指示更有说服力。</p>
+<p>理解这套技术后，可以沿每条业务流回答四个具体问题：<strong>路由把它送到了哪里？谁管理对端身份与密钥？哪段链路执行了加密？失败时业务会被阻断、绕路，还是改走明文？</strong> 这些答案共同决定了集群网络实际获得的保护。</p>
+<h2 id="延伸阅读">延伸阅读</h2>
+<ul>
+<li><a href="/2026/12/01/2026-12-01-nccl-work-ring-simple-ll-protocol/">深入 NCCL 源码：从异步通信、Ring AllReduce 到 GPU 端 Simple / LL Protocol</a>：继续区分通信控制与真正的数据传输。</li>
+<li><a href="/2026/11/27/2026-11-27-virtio-net-sriov-packet-path/">virtio-net 与 SR-IOV 各管哪一层？沿着一张网卡看发包路径</a>：理解软件网络栈与硬件直通的路径差异。</li>
+</ul>
+<h2 id="参考资料">参考资料</h2>
+<p>协议部分以 RFC 和项目官方资料为依据；CNI 与硬件功能以实际安装版本的文档为准。本文查阅日期：2026-12-03。示例配置用于解释原理，未作为生产环境部署验证结果。</p>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc4301.html">RFC 4301：Security Architecture for the Internet Protocol</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc4303.html">RFC 4303：IP Encapsulating Security Payload</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc7296.html">RFC 7296：Internet Key Exchange Protocol Version 2</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc3948.html">RFC 3948：UDP Encapsulation of IPsec ESP Packets</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.strongswan.org/docs/latest/howtos/introduction.html">strongSwan：Introduction</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.strongswan.org/docs/latest/features/highAvailability.html">strongSwan：High Availability</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.wireguard.com/">WireGuard：Conceptual Overview</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.wireguard.com/protocol/">WireGuard：Protocol &amp; Cryptography</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.wireguard.com/quickstart/">WireGuard：Quick Start</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.wireguard.com/install/">WireGuard：Installation</a></li>
+<li><a target="_blank" rel="noopener" href="https://git.zx2c4.com/wireguard-tools/about/src/man/wg-quick.8">wireguard-tools：wg-quick 手册</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.cilium.io/en/stable/security/network/encryption-ipsec/">Cilium：IPsec Transparent Encryption</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.cilium.io/en/stable/security/network/encryption-wireguard/">Cilium：WireGuard Transparent Encryption</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.tigera.io/calico/latest/network-policy/encrypt-cluster-pod-traffic">Calico：Encrypt in-cluster pod traffic</a></li>
+<li><a target="_blank" rel="noopener" href="https://kubernetes.io/docs/reference/access-authn-authz/authorization/">Kubernetes：Authorization Overview</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/troubleshooting/networking_troubleshooting.html">NVIDIA NCCL：Troubleshooting</a></li>
+<li><a target="_blank" rel="noopener" href="https://networking-docs.nvidia.com/mlnxenswum/23106161lts/rdma-over-converged-ethernet-roce">NVIDIA MLNX_EN：RDMA over Converged Ethernet</a></li>
+<li><a target="_blank" rel="noopener" href="https://networking-docs.nvidia.com/mlnxenswum/23106161lts/ipsec-full-offload">NVIDIA MLNX_EN：IPsec Full Offload</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.kernel.org/networking/xfrm/xfrm_device.html">Linux Kernel：XFRM Device</a></li>
+</ol>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/03/2026-12-03-ipsec-ikev2-wireguard-cluster-network/">https://roger-lv.github.io/2026/12/03/2026-12-03-ipsec-ikev2-wireguard-cluster-network/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://Roger-Lv.github.io" target="_blank">Roger-Lv's space</a>！</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/RDMA/">RDMA</a><a class="post-meta__tags" href="/tags/Kubernetes/">Kubernetes</a><a class="post-meta__tags" href="/tags/WireGuard/">WireGuard</a><a class="post-meta__tags" href="/tags/IPsec/">IPsec</a><a class="post-meta__tags" href="/tags/IKEv2/">IKEv2</a><a class="post-meta__tags" href="/tags/%E7%BD%91%E7%BB%9C%E5%AE%89%E5%85%A8/">网络安全</a></div><details class="post-share"><summary>分享文章</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="前后篇文章"><a class="post-index-row" href="/2026/12/01/2026-12-01-nccl-work-ring-simple-ll-protocol/" rel="next"><span class="post-index-label">下一篇</span><span class="post-index-title">深入 NCCL 源码：从异步通信、Ring AllReduce 到 GPU 端 Simple / LL Protocol</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">相关推荐</h2><ul><li><a class="post-index-row" href="/2026/10/09/2026-10-09-IPoIB%E4%B8%8Epkey%E5%AD%90%E6%8E%A5%E5%8F%A3InfiniBand%E4%B8%96%E7%95%8C%E9%87%8C%E7%9A%84IP%E7%BD%91%E5%8D%A1%E4%B8%8EVLAN/"><time class="post-index-label" datetime="2026-10-08T16:00:00.000Z">2026-10-09</time><span class="post-index-title">IPoIB 与 pkey 子接口:InfiniBand 世界里的&quot;IP 网卡 + VLAN&quot;</span></a></li><li><a class="post-index-row" href="/2026/10/09/2026-10-09-Macvlan%E5%9C%A8%E5%A4%A7%E6%A8%A1%E5%9E%8B%E8%AE%AD%E7%BB%83%E4%B8%AD%E7%9A%84%E8%A7%92%E8%89%B2%E4%B8%BAPod%E6%8F%90%E4%BE%9B%E5%85%B1%E4%BA%ABRDMA%E9%80%9A%E9%81%93/"><time class="post-index-label" datetime="2026-10-08T16:00:00.000Z">2026-10-09</time><span class="post-index-title">Macvlan 在大模型训练中的角色:为 Pod 提供共享 RDMA 通道</span></a></li><li><a class="post-index-row" href="/2026/10/09/2026-10-09-Spiderpool%E5%A4%9A%E7%BD%91%E5%8D%A1IPAM%E6%96%B9%E6%A1%88%E6%B7%B1%E5%BA%A6%E8%A7%A3%E6%9E%90/"><time class="post-index-label" datetime="2026-10-08T16:00:00.000Z">2026-10-09</time><span class="post-index-title">Spiderpool 多网卡 IPAM 深度解析:Underlay 网络缺的那块拼图</span></a></li><li><a class="post-index-row" href="/2026/10/09/2026-10-09-%E6%B5%85%E8%B0%88%E5%A4%A7%E8%A7%84%E6%A8%A1%E9%9B%86%E7%BE%A4%E7%9A%84%E9%AB%98%E6%80%A7%E8%83%BD%E7%BD%91%E7%BB%9C%E5%AE%B9%E5%99%A8%E5%8C%96%E5%BB%BA%E8%AE%BE/"><time class="post-index-label" datetime="2026-10-08T16:00:00.000Z">2026-10-09</time><span class="post-index-title">浅谈大规模集群的高性能网络容器化建设:从机器内通信到容器化 RDMA</span></a></li><li><a class="post-index-row" href="/2026/11/04/2026-11-04-K8s%E5%BE%88%E7%86%9F%E4%B8%BA%E4%BB%80%E4%B9%88%E6%9C%88%E8%96%AA%E5%8D%A1%E5%9C%A8%E4%B8%89%E4%B8%87%E4%BB%8E%E6%8E%A7%E5%88%B6%E9%9D%A2%E8%B5%B0%E5%90%91AI-Infra%E6%95%B0%E6%8D%AE%E9%9D%A2/"><time class="post-index-label" datetime="2026-11-03T16:00:00.000Z">2026-11-04</time><span class="post-index-title">K8s 很熟，为什么月薪卡在三万？从控制面走向 AI Infra 数据面</span></a></li><li><a class="post-index-row" href="/2026/11/05/2026-11-05-%E4%BB%8EK8s%E5%88%B0AI-Infra%E8%B7%A8%E8%B6%8A%E4%BA%94%E9%81%93%E6%8A%80%E6%9C%AF%E9%B8%BF%E6%B2%9F/"><time class="post-index-label" datetime="2026-11-04T16:00:00.000Z">2026-11-05</time><span class="post-index-title">从 K8s 到 AI Infra：跨越五道技术鸿沟</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%B8%89%E4%B8%AA%E5%90%8D%E5%AD%97%EF%BC%8C%E5%88%86%E5%88%AB%E8%B4%9F%E8%B4%A3%E4%BB%80%E4%B9%88"><span class="toc-text">1. 三个名字，分别负责什么</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-IPsec%EF%BC%9A%E6%95%B0%E6%8D%AE%E5%8C%85%E7%A9%B6%E7%AB%9F%E4%BF%9D%E6%8A%A4%E5%88%B0%E4%BA%86%E5%93%AA%E9%87%8C"><span class="toc-text">2. IPsec：数据包究竟保护到了哪里</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E4%BC%A0%E8%BE%93%E6%A8%A1%E5%BC%8F%E4%B8%8E%E9%9A%A7%E9%81%93%E6%A8%A1%E5%BC%8F"><span class="toc-text">2.1 传输模式与隧道模式</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E5%8A%A0%E5%AF%86%E8%BE%B9%E7%95%8C%E7%94%B1%E7%AB%AF%E7%82%B9%E4%BD%8D%E7%BD%AE%E5%86%B3%E5%AE%9A"><span class="toc-text">2.2 加密边界由端点位置决定</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-IKEv2%EF%BC%9A%E5%85%88%E5%BB%BA%E7%AB%8B%E4%BF%A1%E4%BB%BB%EF%BC%8C%E5%86%8D%E5%AE%89%E8%A3%85%E6%95%B0%E6%8D%AE%E9%9D%A2%E7%8A%B6%E6%80%81"><span class="toc-text">3. IKEv2：先建立信任，再安装数据面状态</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E4%B8%BA%E4%BB%80%E4%B9%88%E4%BA%A4%E6%8D%A2%E5%85%AC%E5%BC%80%E6%9D%90%E6%96%99%E4%B9%9F%E8%83%BD%E5%BB%BA%E7%AB%8B%E5%AF%86%E9%92%A5"><span class="toc-text">3.1 为什么交换公开材料也能建立密钥</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-%E6%9C%80%E5%B8%B8%E8%A7%81%E7%9A%84%E5%88%9D%E5%A7%8B%E4%BA%A4%E6%8D%A2"><span class="toc-text">3.2 最常见的初始交换</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-3-IKE-SA-%E4%B8%8E-Child-SA"><span class="toc-text">3.3 IKE SA 与 Child SA</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-4-Linux-%E4%B8%8A%E8%B0%81%E5%B9%B2%E5%93%AA%E4%BB%B6%E4%BA%8B"><span class="toc-text">3.4 Linux 上谁干哪件事</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-UDP-500%E3%80%814500-%E4%B8%8E-ESP-%E7%9A%84-50"><span class="toc-text">4. UDP 500、4500 与 ESP 的 50</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-WireGuard%EF%BC%9A%E8%AE%A9%E4%B8%80%E5%BC%A0%E8%99%9A%E6%8B%9F%E6%8E%A5%E5%8F%A3%E8%B4%9F%E8%B4%A3%E5%8A%A0%E5%AF%86-IP-%E5%8C%85"><span class="toc-text">5. WireGuard：让一张虚拟接口负责加密 IP 包</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E6%8F%A1%E6%89%8B%E3%80%81%E5%AF%86%E7%A0%81%E5%A5%97%E4%BB%B6%E4%B8%8E%E5%AF%86%E9%92%A5%E6%9B%B4%E6%96%B0"><span class="toc-text">5.1 握手、密码套件与密钥更新</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-AllowedIPs%EF%BC%9A%E5%85%88%E6%9C%89%E7%B3%BB%E7%BB%9F%E8%B7%AF%E7%94%B1%EF%BC%8C%E5%86%8D%E9%80%89-Peer"><span class="toc-text">5.2 AllowedIPs：先有系统路由，再选 Peer</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-3-Endpoint-%E4%B8%8E-NAT"><span class="toc-text">5.3 Endpoint 与 NAT</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E4%B8%80%E4%B8%AA%E5%8F%AF%E5%A4%8D%E7%8E%B0%E7%9A%84-WireGuard-%E5%8F%8C%E6%9C%BA%E7%A4%BA%E4%BE%8B"><span class="toc-text">6. 一个可复现的 WireGuard 双机示例</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-%E5%9C%A8%E4%B8%A4%E5%8F%B0%E6%9C%BA%E5%99%A8%E4%B8%8A%E5%88%86%E5%88%AB%E7%94%9F%E6%88%90%E8%BA%AB%E4%BB%BD%E5%AF%86%E9%92%A5"><span class="toc-text">6.1 在两台机器上分别生成身份密钥</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-A-%E7%9A%84%E9%85%8D%E7%BD%AE"><span class="toc-text">6.2 A 的配置</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-3-B-%E7%9A%84%E9%85%8D%E7%BD%AE"><span class="toc-text">6.3 B 的配置</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-4-%E5%90%AF%E5%8A%A8%E4%B8%8E%E6%A3%80%E6%9F%A5"><span class="toc-text">6.4 启动与检查</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E6%94%BE%E8%BF%9B-Kubernetes%EF%BC%8C%E4%BF%9D%E6%8A%A4%E8%8C%83%E5%9B%B4%E8%A6%81%E9%80%90%E6%AE%B5%E7%A1%AE%E8%AE%A4"><span class="toc-text">7. 放进 Kubernetes，保护范围要逐段确认</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-%E9%9B%86%E7%BE%A4%E5%BB%BA%E8%AE%BE%E4%B8%AD%E7%9A%84%E5%9B%9B%E7%A7%8D%E7%94%A8%E6%B3%95"><span class="toc-text">8. 集群建设中的四种用法</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#8-1-%E8%B7%A8%E6%9C%BA%E6%88%BF%E4%B8%8E%E6%B7%B7%E5%90%88%E4%BA%91%E4%BA%92%E8%81%94"><span class="toc-text">8.1 跨机房与混合云互联</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#8-2-Kubernetes-%E8%8A%82%E7%82%B9%E9%97%B4%E5%8A%A0%E5%AF%86"><span class="toc-text">8.2 Kubernetes 节点间加密</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#8-3-%E8%BF%90%E7%BB%B4%E6%8E%A5%E5%85%A5%E7%AE%A1%E7%90%86%E7%BD%91%E7%BB%9C"><span class="toc-text">8.3 运维接入管理网络</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#8-4-%E5%AD%98%E5%82%A8%E4%B8%8E%E6%95%B0%E6%8D%AE%E5%90%8C%E6%AD%A5"><span class="toc-text">8.4 存储与数据同步</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#9-GPU-%E9%9B%86%E7%BE%A4%EF%BC%9A%E7%AE%A1%E7%90%86%E7%BD%91%E4%B8%8E%E8%AE%AD%E7%BB%83%E6%95%B0%E6%8D%AE%E7%BD%91%E8%A6%81%E5%88%86%E5%88%AB%E7%9C%8B"><span class="toc-text">9. GPU 集群：管理网与训练数据网要分别看</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#10-%E4%B8%80%E5%8D%83%E4%B8%AA%E8%8A%82%E7%82%B9%EF%BC%8C%E7%A9%B6%E7%AB%9F%E8%A6%81%E7%BB%B4%E6%8A%A4%E5%A4%9A%E5%B0%91%E5%85%B3%E7%B3%BB"><span class="toc-text">10. 一千个节点，究竟要维护多少关系</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#11-IPsec-IKEv2-%E4%B8%8E-WireGuard-%E6%80%8E%E4%B9%88%E9%80%89"><span class="toc-text">11. IPsec&#x2F;IKEv2 与 WireGuard 怎么选</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#12-%E6%8E%92%E9%9A%9C%E6%97%B6%EF%BC%8C%E6%B2%BF%E6%95%B0%E6%8D%AE%E5%8C%85%E9%80%90%E5%B1%82%E9%AA%8C%E8%AF%81"><span class="toc-text">12. 排障时，沿数据包逐层验证</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%BB%B6%E4%BC%B8%E9%98%85%E8%AF%BB"><span class="toc-text">延伸阅读</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8F%82%E8%80%83%E8%B5%84%E6%96%99"><span class="toc-text">参考资料</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="切换明暗主题">切换主题</button><a href="#body-wrap">返回顶部 ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="阅读模式"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="目录"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=20261127-reading"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload@19.1.3/dist/lazyload.iife.min.js"></script><div class="js-pjax"><script>(() => {
+  const runMermaid = ele => {
+    window.loadMermaid = true
+    const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default'
+
+    ele.forEach((item, index) => {
+      const mermaidSrc = item.firstElementChild
+      const mermaidThemeConfig = `%%{init:{ 'theme':'${theme}'}}%%\n`
+      const mermaidID = `mermaid-${index}`
+      const mermaidDefinition = mermaidThemeConfig + mermaidSrc.textContent
+
+      const renderFn = mermaid.render(mermaidID, mermaidDefinition)
+      const renderMermaid = svg => {
+        mermaidSrc.insertAdjacentHTML('afterend', svg)
+      }
+
+      // mermaid v9 and v10 compatibility
+      typeof renderFn === 'string' ? renderMermaid(renderFn) : renderFn.then(({ svg }) => renderMermaid(svg))
+    })
+  }
+
+  const codeToMermaid = () => {
+    const codeMermaidEle = document.querySelectorAll('pre > code.mermaid')
+    if (codeMermaidEle.length === 0) return
+
+    codeMermaidEle.forEach(ele => {
+      const preEle = document.createElement('pre')
+      preEle.className = 'mermaid-src'
+      preEle.hidden = true
+      preEle.textContent = ele.textContent
+      const newEle = document.createElement('div')
+      newEle.className = 'mermaid-wrap'
+      newEle.appendChild(preEle)
+      ele.parentNode.replaceWith(newEle)
+    })
+  }
+
+  const loadMermaid = () => {
+    if (true) codeToMermaid()
+    const $mermaid = document.querySelectorAll('#article-container .mermaid-wrap')
+    if ($mermaid.length === 0) return
+
+    const runMermaidFn = () => runMermaid($mermaid)
+    btf.addGlobalFn('themeChange', runMermaidFn, 'mermaid')
+    window.loadMermaid ? runMermaidFn() : btf.getScript('https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js').then(runMermaidFn)
+  }
+
+  btf.addGlobalFn('encrypt', loadMermaid, 'mermaid')
+  window.pjax ? loadMermaid() : document.addEventListener('DOMContentLoaded', loadMermaid)
+})()</script><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading the search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=dd41c805f0fa"></script></body></html>
