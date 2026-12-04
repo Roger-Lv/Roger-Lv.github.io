@@ -195,3 +195,5 @@ python pytorch-dcp-commit.py
 {% self_check latest %}
 
 想继续读源码，可以沿一次保存和一次恢复往下看：先看各 rank 怎样上报写入结果，再看协调端写索引，最后看读取端怎样按照文件名、偏移和长度找到张量。这样每个函数都能对应到上面的两个数字。[写入与汇总](https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/state_dict_saver.py#L353-L379) · [提交索引](https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/filesystem.py#L729-L750) · [按索引读取](https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/filesystem.py#L819-L849)
+
+[继续读：一次 Checkpoint 到底怎样写完？沿 PyTorch DCP 源码走一遍](/2026/12/04/2026-12-04-pytorch-dcp-save-load-source/)
