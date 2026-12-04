@@ -1,0 +1,441 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>一次 Checkpoint 到底怎样写完？沿 PyTorch DCP 源码走一遍 | Roger-Lv's space</title><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="跟着两个进程保存 410 和 411，看 PyTorch DCP 怎样分配任务、记录每个分片的实际位置，再由 finish() 提交供恢复使用的索引。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="一次 Checkpoint 到底怎样写完？沿 PyTorch DCP 源码走一遍">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/04/2026-12-04-pytorch-dcp-save-load-source/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="跟着两个进程保存 410 和 411，看 PyTorch DCP 怎样分配任务、记录每个分片的实际位置，再由 finish() 提交供恢复使用的索引。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-04T04:26:00.000Z">
+<meta property="article:modified_time" content="2026-12-04T04:30:36.538Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="分布式存储">
+<meta property="article:tag" content="Checkpoint">
+<meta property="article:tag" content="PyTorch">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "一次 Checkpoint 到底怎样写完？沿 PyTorch DCP 源码走一遍",
+  "url": "https://roger-lv.github.io/2026/12/04/2026-12-04-pytorch-dcp-save-load-source/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-04T04:26:00.000Z",
+  "dateModified": "2026-12-04T04:30:36.538Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/04/2026-12-04-pytorch-dcp-save-load-source/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results for “${query}”","hits_stats":"Articles found · ${hits}"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '一次 Checkpoint 到底怎样写完？沿 PyTorch DCP 源码走一遍',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=be00c3919f7e"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"></head><body><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/modal-nodes-avatar.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">354</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">534</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> About</span></a></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">一次 Checkpoint 到底怎样写完？沿 PyTorch DCP 源码走一遍</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> About</span></a></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">一次 Checkpoint 到底怎样写完？沿 PyTorch DCP 源码走一遍</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-04T04:26:00.000Z" title="Published 2026-12-04 12:26:00">2026-12-04</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>两个训练进程分别写完了 <code>410</code> 和 <code>411</code>。第一个进程知道自己写进了哪个文件，却没有打开过第二个进程的文件。那它怎么知道另一半权重该去哪里读？谁有资格宣布“整个模型已经保存好了”？</p>
+<p>答案藏在两张清单里。<strong>写之前，协调进程收齐的是计划</strong>，上面记着每个进程负责哪个参数的哪一段。<strong>写之后，它收齐的是写入结果</strong>，上面才有实际文件名、偏移和长度。协调进程在 <code>finish()</code> 里把两张清单对上，发布恢复时要用的索引。</p>
+<p>上一篇用两个目录复现了“保存失败，加载却读到新权重”。这次还用同一对数字，跟着 PyTorch <strong>2.8.0</strong> 的默认文件系统实现，从 <code>dcp.save()</code> 走到 <code>dcp.load()</code>。<a href="/2026/12/04/2026-12-04-pytorch-dcp-checkpoint-commit/">上一篇：旧 Checkpoint 为什么读出了新权重？</a></p>
+<span id="more"></span>
+<h2 id="一、先认清源码里的四个角色">一、先认清源码里的四个角色</h2>
+<p>假设模型只有一项要保存，叫 <code>weight</code>，完整的张量是 <code>[410, 411]</code>。两个训练进程的编号分别是 rank 0 和 rank 1，每个进程只持有一个数。PyTorch 把“把这份分散的状态保存下来、以后再恢复”的功能称为 Distributed Checkpoint，简称 DCP。</p>
+<table>
+<thead>
+<tr>
+<th>读到的名字</th>
+<th>用这个例子理解</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SavePlanner</code></td>
+<td>规划“谁保存 <code>weight</code> 的哪一段”。默认实现叫 <code>DefaultSavePlanner</code>，写入时还能按计划取出那段张量。</td>
+</tr>
+<tr>
+<td><code>StorageWriter</code></td>
+<td>规定存储后端要提供哪些操作，例如写数据、上报位置、提交索引。</td>
+</tr>
+<tr>
+<td><code>FileSystemWriter</code></td>
+<td>上述接口的一种实现。在指定目录里创建分片文件，最后写出 <code>.metadata</code>。多机使用这条路径时，要让所需文件对读写进程可见。</td>
+</tr>
+<tr>
+<td><code>FileSystemReader</code></td>
+<td>恢复时先读 <code>.metadata</code>，再按其中的位置打开分片、读出张量。</td>
+</tr>
+</tbody>
+</table>
+<p>如果以后把保存位置从共享文件系统换成由 fsspec 访问的存储，可以选择相应的 Writer。模型里依然有一项叫 <code>weight</code>；改变的是存储端怎样写、怎样把位置报告回来。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/distributed.checkpoint.html">PyTorch 存储与规划接口</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/_fsspec_filesystem.py">FsspecWriter 实现</a></p>
+<h2 id="二、进入-save-，先问每个进程手里有什么">二、进入 save()，先问每个进程手里有什么</h2>
+<p>调用 <code>dcp.save()</code> 后，主要的协作逻辑在 <code>state_dict_saver.py</code> 的 <code>_save_state_dict()</code>。第一轮要解决的是模型怎么拼。rank 0 的 <code>create_local_plan()</code> 看到自己手里的数据，为它开出一个写入任务（<code>WriteItem</code>）。rank 1 同样开出自己的任务。把这两张本地计划翻成白话，就是：</p>
+<table>
+<thead>
+<tr>
+<th>进程</th>
+<th>参数名</th>
+<th style="text-align:right">在完整张量里的起点</th>
+<th>本地持有</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>rank 0</td>
+<td><code>weight</code></td>
+<td style="text-align:right">第 0 个元素</td>
+<td><code>[410]</code></td>
+</tr>
+<tr>
+<td>rank 1</td>
+<td><code>weight</code></td>
+<td style="text-align:right">第 1 个元素</td>
+<td><code>[411]</code></td>
+</tr>
+</tbody>
+</table>
+<p>两张表合到一起，协调进程才看见全貌：<code>weight</code> 长度为 2，前后两段各有归属。<code>create_global_plan()</code> 整合这些任务并生成描述张量布局的元数据。文件系统 Writer 也参与计划准备，给每份计划分配文件名前缀。此时已经知道“谁写哪段”，磁盘上还没有因此多出一份完整的检查点。<a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/default_planner.py">默认 Planner</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/filesystem.py#L644-L679">文件名前缀与分配</a></p>
+<p>源码里把这轮协作叫作 <code>distW.reduce_scatter(&quot;plan&quot;, …)</code>。这里传的是 Python 计划对象：每个进程生成本地计划，协调端收集并整理，再把各自该执行的计划发回去。看到 <code>reduce_scatter</code>，不要误以为保存前要把全部模型权重搬到 rank 0 做一次求和。两个数会由持有它们的进程各自写入。<a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/state_dict_saver.py#L325-L379">保存调用链</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/utils.py#L174-L222">计划对象的收集与分发</a></p>
+<h2 id="三、write-data-怎样把一条任务变成磁盘上的字节？">三、write_data() 怎样把一条任务变成磁盘上的字节？</h2>
+<p>看 rank 1。它收到的任务写着“保存 <code>weight</code> 从第 1 个元素开始的分片”。Writer 要写的是实际张量，于是通过 <code>planner.resolve_data(write_item)</code> 找到 <code>[411]</code>，再把它序列化，写进分片文件。</p>
+<p>这里有两个“偏移”，单位不同。<strong>张量偏移</strong>回答“这是模型的第几个元素”；<strong>文件偏移</strong>回答“打开这个文件以后，从第几个字节开始读”。我在两个 CPU 进程的实验里打印了传给协调端的实际写入结果：</p>
+<table>
+<thead>
+<tr>
+<th>张量中的位置</th>
+<th>Writer 返回的文件名</th>
+<th style="text-align:right">文件内起点</th>
+<th style="text-align:right">这次写入的长度</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>weight[0]</code></td>
+<td><code>__0_0.distcp</code></td>
+<td style="text-align:right">0 字节</td>
+<td style="text-align:right">1577 字节</td>
+</tr>
+<tr>
+<td><code>weight[1]</code></td>
+<td><code>__1_0.distcp</code></td>
+<td style="text-align:right">0 字节</td>
+<td style="text-align:right">1577 字节</td>
+</tr>
+</tbody>
+</table>
+<p>第二行尤其值得看。虽然 <code>411</code> 是张量里的第二个数，它在<strong>自己的文件</strong>里仍从第 0 字节开始读。1577 也是本次 PyTorch 2.8.0 环境中序列化后的长度；一个 <code>int64</code> 数值本身只占 8 字节。写入结果（<code>WriteResult</code>）把逻辑位置与实际存储位置连在了一起。<a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/filesystem.py#L315-L363">Writer 怎样生成 WriteResult</a></p>
+<h2 id="四、wait-等到了什么？还差谁的确认？">四、wait() 等到了什么？还差谁的确认？</h2>
+<p>每个进程调用 <code>storage_writer.write_data(...)</code>，得到一个 Future，可以把它理解为“一组写入操作的结果”。<code>all_writes.wait()</code> 等的是<strong>当前进程</strong>的写入。即便 rank 0 已经等到了自己的文件，rank 1 仍可能因为磁盘已满而写失败。</p>
+<p>还有一个容易从函数名猜错的细节：这个版本的 <code>FileSystemWriter</code> 会先等待它启动的写入线程结束，再返回已经填好结果的 Future。接口允许用 Future 表达完成状态；仅凭看见 <code>wait()</code>，还推不出训练和磁盘写入已经在后台并行。这里讨论的是同步入口 <code>save()</code>。面向训练循环的 <code>async_save()</code> 在后面单独看。<a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/filesystem.py#L703-L727">Writer 返回 Future 的位置</a></p>
+<h2 id="五、finish-为什么需要计划和写入结果两份输入？">五、finish() 为什么需要计划和写入结果两份输入？</h2>
+<p>回到协调进程。它已经知道 <code>weight</code> 由两段组成，也知道每一段<strong>实际</strong>写到了哪里。此时 <code>finish(metadata, results)</code> 才能做收尾：按逻辑数据项整理各个 <code>WriteResult</code>，把文件位置映射放进元数据，写入临时文件 <code>.metadata.tmp</code>，最后改名为读端会打开的 <code>.metadata</code>。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant A as rank 0（协调端）
+    participant B as rank 1
+    participant D as 检查点目录
+    A-&gt;&gt;D: 写 410，得到第一个文件的位置
+    B-&gt;&gt;D: 写 411，得到第二个文件的位置
+    B--&gt;&gt;A: 上报写入结果或异常
+    alt 两边写入均成功
+        A-&gt;&gt;D: 用实际位置生成 .metadata.tmp
+        A-&gt;&gt;D: 发布正式 .metadata
+        A--&gt;&gt;B: 返回保存结果
+    else 有进程报告写入失败
+        A--&gt;&gt;B: 返回异常，跳过本次提交
+    end</pre></div>
+<p>如果 rank 1 能上报异常，协调端就会在调用 <code>finish()</code> 之前发现失败。rank 0 已经写出的文件可能留在磁盘上。也正因如此，上篇把故障放在 <code>finish()</code> 的入口：再早一点，分片可能还没写完；在这里抛错，则恰好能观察到“新分片已写完，正式索引尚未更新”。</p>
+<p>可以把发布正式索引理解为一次提交。它的保证要结合存储实现来读。例如，2.8.0 的文件系统 Writer 在覆盖已有检查点时，会先删除旧索引，再将临时文件改名；<code>sync_files</code> 则控制写入中的同步操作。即使索引成功发布，也无法把先前已被覆盖的分片变回原来的字节。<a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/utils.py#L222-L260">写入失败怎样传播</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/filesystem.py#L729-L750">文件系统的提交顺序</a></p>
+<h2 id="六、load-怎样沿着索引找回两个数？">六、load() 怎样沿着索引找回两个数？</h2>
+<p>假设现在用单个进程把完整的 <code>weight</code> 读回来。程序先准备一个形状为 <code>[2]</code> 的目标张量，再调用 <code>dcp.load()</code>：</p>
+<ol>
+<li><code>FileSystemReader.read_metadata()</code> 打开正式的 <code>.metadata</code>。其中既有张量的分片布局，也有每段数据所在的文件位置。</li>
+<li><code>LoadPlanner</code> 把“当前进程需要哪些元素”和“磁盘上有哪些分片”对上。这里需要两个元素，于是两份分片都要读。</li>
+<li><code>FileSystemReader.read_data()</code> 根据读取计划找到文件，按字节偏移和长度取出序列化的数据，再把所需元素复制到目标张量。</li>
+</ol>
+<p>现在可以从源码解释上一篇的现象了。旧索引说“第一个数去 <code>__0_0.distcp</code> 的起点读”。如果另一次保存已经在同一位置写入 <code>420</code>，而文件格式、形状都能正常解析，读端就可能成功填入 <code>420</code>。位置检查通过，仍然需要另外的证据才能确认它属于第 410 步。<a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/filesystem.py#L879-L891">读取正式元数据</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/filesystem.py#L819-L878">按计划读取并填充张量</a></p>
+<h2 id="七、换成-async-save-，什么时候能更新-latest？">七、换成 async_save()，什么时候能更新 latest？</h2>
+<p>把完整链路串起来：规划分片 → 各进程写数据 → 汇集实际位置 → 协调端提交索引。异步保存还要解决前面的一件事：<strong>如果训练继续改变权重，后台究竟在保存哪一刻的数据？</strong></p>
+<p>为此，先把本次要保存的状态暂存起来，常见做法是复制到 CPU 内存。这一步叫 <strong>staging</strong>。然后后台执行保存，把这份状态写到目标存储。两件事之间可能隔着很久。暂存顺利结束时，目标目录甚至可能还没有正式索引。</p>
+<table>
+<thead>
+<tr>
+<th>PyTorch 版本</th>
+<th>调用方能等到什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>2.8.0，本文实验版本</td>
+<td><code>async_save()</code> 对外返回一个 Future。调用它的 <code>.result()</code> 等待后台保存成功或取得异常。</td>
+</tr>
+<tr>
+<td>2.9.0，使用返回 Future 的异步 stager</td>
+<td>这条路径可返回 <code>AsyncSaveResponse</code>，分开提供 <code>staging_completion</code> 与 <code>upload_completion</code>。使用其他暂存路径仍可能直接返回保存 Future。</td>
+</tr>
+</tbody>
+</table>
+<p>如果平台用 <code>latest</code> 标记最近可恢复的版本，应当等<strong>保存成功完成</strong>才推进它。在双 Future 的路径上，对应的是 <code>upload_completion.result()</code>。这里的 upload 指写到目标存储，目标也可以是文件系统。<a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/state_dict_saver.py#L186-L294">2.8.0 异步保存</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.9.0/torch/distributed/checkpoint/state_dict_saver.py#L308-L346">2.9.0 两种返回路径</a></p>
+<h2 id="八、动手跑一次：先正常覆盖，再看故障注入">八、动手跑一次：先正常覆盖，再看故障注入</h2>
+<p>先做一个只需要 CPU 的对照。下面的代码使用临时目录，不会碰到已有的训练文件。两次保存都正常返回。运行前可以先猜一下，最后应该读出哪个数。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">from</span> tempfile <span class="keyword">import</span> TemporaryDirectory</span><br><span class="line"></span><br><span class="line"><span class="keyword">import</span> torch</span><br><span class="line"><span class="keyword">import</span> torch.distributed.checkpoint <span class="keyword">as</span> dcp</span><br><span class="line"></span><br><span class="line"><span class="keyword">with</span> TemporaryDirectory() <span class="keyword">as</span> path:</span><br><span class="line">    <span class="keyword">for</span> value <span class="keyword">in</span> (<span class="number">410</span>, <span class="number">420</span>):</span><br><span class="line">        dcp.save(&#123;<span class="string">&quot;weight&quot;</span>: torch.tensor([value])&#125;, checkpoint_id=path)</span><br><span class="line"></span><br><span class="line">    loaded = &#123;<span class="string">&quot;weight&quot;</span>: torch.zeros(<span class="number">1</span>, dtype=torch.int64)&#125;</span><br><span class="line">    dcp.load(loaded, checkpoint_id=path)</span><br><span class="line">    <span class="built_in">print</span>(loaded[<span class="string">&quot;weight&quot;</span>])</span><br></pre></td></tr></table></figure>
+<p>在 PyTorch 2.8.0 下输出 <code>tensor([420])</code>。这是预期的正常覆盖：第二次的数据和索引都写完了。要弄明白它和故障有什么区别，再运行上篇的两进程脚本。脚本在第 420 步让 <code>finish()</code> 抛出异常，其他写分片的代码照常运行。<a href="/examples/pytorch-dcp-commit.py">下载两进程故障实验</a></p>
+<table>
+<thead>
+<tr>
+<th>第二次保存</th>
+<th>恢复时打开哪里</th>
+<th>实际读回</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>单进程，同一目录，保存成功</td>
+<td>刚写过的目录</td>
+<td><code>[420]</code></td>
+</tr>
+<tr>
+<td>两进程，独立目录，提交前失败</td>
+<td>旧目录 / 新目录</td>
+<td>旧目录为 <code>[410, 411]</code>；新目录缺少正式索引，加载失败</td>
+</tr>
+<tr>
+<td>两进程，同一目录，提交前失败</td>
+<td>两次共用的目录</td>
+<td><code>[420, 421]</code>，旧索引的哈希值没变</td>
+</tr>
+</tbody>
+</table>
+<p>第一行和第三行都读到了新值。真正区分它们的是：第一行里，协调端成功发布了指向新数据的索引；第三行里，加载器拿着旧索引碰巧读到了同一位置的新数据。恢复程序只看“加载成功”这一个信号，分不出两者。</p>
+<h2 id="九、用四道题检查这条调用链">九、用四道题检查这条调用链</h2>
+<fieldset class="post-quiz"><legend><span class="quiz-type">源码自测 · 1 &#x2F; 4</span>Rank 0 写入成功，Rank 1 上报写入失败。协调端接下来会做什么？</legend><div class="quiz-option"><input type="radio" id="quiz-rank-failure-0" name="quiz-rank-failure"><label for="quiz-rank-failure-0">只用 Rank 0 的结果发布正式索引</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>这样缺了第二个分片，索引无法描述这次完整的保存。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-rank-failure-1" name="quiz-rank-failure"><label for="quiz-rank-failure-1">传播失败，跳过这次提交</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>协调端先检查各个 rank 的结果。只要有写入异常，就会走错误分支，已经写出的文件可以留在磁盘上。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-rank-failure-2" name="quiz-rank-failure"><label for="quiz-rank-failure-2">按计划填好 Rank 1 的文件名，等恢复时再补写</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>计划只能说明谁应该写，无法证明文件已经包含可读的数据。</p></div></div></fieldset>
+<fieldset class="post-quiz"><legend><span class="quiz-type">源码自测 · 2 &#x2F; 4</span>为什么让 Planner 规划要保存的数据，再让 StorageWriter 去写？</legend><div class="quiz-option"><input type="radio" id="quiz-planner-writer-0" name="quiz-planner-writer"><label for="quiz-planner-writer-0">让不同存储后端复用同一套模型规划逻辑</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>同一个 WriteItem 可以代表同一块张量；文件系统 Writer 和其他后端可以各自决定如何写、怎样记录位置。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-planner-writer-1" name="quiz-planner-writer"><label for="quiz-planner-writer-1">让训练可以少用一张 GPU</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>这里拆分的是保存流程的职责，不会改变模型训练需要的 GPU 数量。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-planner-writer-2" name="quiz-planner-writer"><label for="quiz-planner-writer-2">这样恢复时就不再需要元数据</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>恢复仍要把张量里的逻辑位置对应到存储里的实际位置。</p></div></div></fieldset>
+<fieldset class="post-quiz"><legend><span class="quiz-type">源码自测 · 3 &#x2F; 4</span>旧索引记录的路径和偏移都有效，但该位置已经写入了新权重。Reader 一定能发现吗？</legend><div class="quiz-option"><input type="radio" id="quiz-version-check-0" name="quiz-version-check"><label for="quiz-version-check-0">能，索引文件留在磁盘上就能保护旧内容</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>索引给出了读取位置；另一次写入仍可能改掉那个位置的字节。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-version-check-1" name="quiz-version-check"><label for="quiz-version-check-1">不一定，相同的位置可以读出另一版有效数据</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>两轮实验中张量的键、形状和布局相同，旧位置仍能解码，读出来的数值却变了。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-version-check-2" name="quiz-version-check"><label for="quiz-version-check-2">能，Reader 会自动拿训练步数校验每个分片</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>这个例子只保存了 weight，读取端没有一份外部训练步记录可供逐片比对。</p></div></div></fieldset>
+<fieldset class="post-quiz"><legend><span class="quiz-type">源码自测 · 4 &#x2F; 4</span>异步保存已经完成 staging。平台可以立刻把 latest 指向新目录吗？</legend><div class="quiz-option"><input type="radio" id="quiz-staging-0" name="quiz-staging"><label for="quiz-staging-0">可以，训练状态已经有了一份副本</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>即使训练可以继续，后台写入和元数据提交仍可能失败。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-staging-1" name="quiz-staging"><label for="quiz-staging-1">要等后台保存成功完成，再推进恢复入口</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>暂存回答的是后台将要写哪份数据，保存完成才回答恢复程序能否打开这一次写入。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-staging-2" name="quiz-staging"><label for="quiz-staging-2">只要 CPU 内存足够就可以</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>内存容量只影响暂存条件，不能说明分片和索引已经写入目标存储。</p></div></div></fieldset>
+<p>再往下读 JuiceFS、CephFS 或 S3 的实现时，可以带着同一个问题：如果所有分片都写完了，最后一步却失败了，另一个进程此刻能看见哪个版本？先弄清后端怎样发布索引、怎样处理覆盖，再决定训练平台何时更新 <code>latest</code>。</p>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/04/2026-12-04-pytorch-dcp-save-load-source/">https://roger-lv.github.io/2026/12/04/2026-12-04-pytorch-dcp-save-load-source/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://Roger-Lv.github.io" target="_blank">Roger-Lv's space</a>！</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/%E5%88%86%E5%B8%83%E5%BC%8F%E5%AD%98%E5%82%A8/">分布式存储</a><a class="post-meta__tags" href="/tags/Checkpoint/">Checkpoint</a><a class="post-meta__tags" href="/tags/pytorch-mixed/">PyTorch</a></div><details class="post-share"><summary>分享文章</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="前后篇文章"><a class="post-index-row" href="/2026/12/04/2026-12-04-kubernetes-cni-kube-proxy-istio/" rel="next"><span class="post-index-label">下一篇</span><span class="post-index-title">谁把请求送到了支付 Pod？分清 CNI、kube-proxy 和 Istio</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">相关推荐</h2><ul><li><a class="post-index-row" href="/2026/12/04/2026-12-04-pytorch-dcp-checkpoint-commit/"><time class="post-index-label" datetime="2026-12-04T01:00:00.000Z">2026-12-04</time><span class="post-index-title">旧 Checkpoint 为什么读出了新权重？两进程复现 PyTorch DCP 的提交边界</span></a></li><li><a class="post-index-row" href="/2026/11/05/2026-11-05-%E5%88%86%E5%B8%83%E5%BC%8F%E5%AD%98%E5%82%A8%E7%89%A9%E7%90%86%E5%AD%A6%E5%AF%B9%E8%B1%A1%E5%AD%98%E5%82%A8%E5%B9%B6%E8%A1%8C%E6%96%87%E4%BB%B6%E7%B3%BB%E7%BB%9F%E4%B8%8ECheckpoint%E9%A3%8E%E6%9A%B4/"><time class="post-index-label" datetime="2026-11-04T16:00:00.000Z">2026-11-05</time><span class="post-index-title">分布式存储物理学：对象存储、POSIX 并行文件系统与 Checkpoint 存储风暴</span></a></li><li><a class="post-index-row" href="/2026/11/24/2026-11-24-GPU-Spot%E8%B5%84%E6%BA%90%E5%90%8C%E6%AD%A5%E6%8A%A2%E5%8D%A0%E6%96%B9%E6%A1%88/"><time class="post-index-label" datetime="2026-11-23T16:00:00.000Z">2026-11-24</time><span class="post-index-title">GPU Spot 资源同步抢占方案：把异步驱逐升级为同步使用权交接</span></a></li><li><a class="post-index-row" href="/2026/11/09/2026-11-09-%E4%B8%AD%E9%97%B4%E6%BF%80%E6%B4%BB%E5%BC%A0%E9%87%8F%E7%9A%84%E4%B8%80%E7%94%9F/"><time class="post-index-label" datetime="2026-11-08T16:00:00.000Z">2026-11-09</time><span class="post-index-title">中间激活张量的一生：显存曲线为什么是锯齿状的，以及 token 与 d 到底是什么</span></a></li><li><a class="post-index-row" href="/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/"><time class="post-index-label" datetime="2026-12-01T08:09:00.000Z">2026-12-01</time><span class="post-index-title">Megatron-LM 分布式训练源码：从 Rank 13 的通信组追到 ncclAllReduce</span></a></li><li><a class="post-index-row" href="/2026/12/01/2026-12-01-nccl-work-ring-simple-ll-protocol/"><time class="post-index-label" datetime="2026-12-01T09:22:00.000Z">2026-12-01</time><span class="post-index-title">深入 NCCL 源码：从异步通信、Ring AllReduce 到 GPU 端 Simple / LL Protocol</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%80%E3%80%81%E5%85%88%E8%AE%A4%E6%B8%85%E6%BA%90%E7%A0%81%E9%87%8C%E7%9A%84%E5%9B%9B%E4%B8%AA%E8%A7%92%E8%89%B2"><span class="toc-text">一、先认清源码里的四个角色</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BA%8C%E3%80%81%E8%BF%9B%E5%85%A5-save-%EF%BC%8C%E5%85%88%E9%97%AE%E6%AF%8F%E4%B8%AA%E8%BF%9B%E7%A8%8B%E6%89%8B%E9%87%8C%E6%9C%89%E4%BB%80%E4%B9%88"><span class="toc-text">二、进入 save()，先问每个进程手里有什么</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%89%E3%80%81write-data-%E6%80%8E%E6%A0%B7%E6%8A%8A%E4%B8%80%E6%9D%A1%E4%BB%BB%E5%8A%A1%E5%8F%98%E6%88%90%E7%A3%81%E7%9B%98%E4%B8%8A%E7%9A%84%E5%AD%97%E8%8A%82%EF%BC%9F"><span class="toc-text">三、write_data() 怎样把一条任务变成磁盘上的字节？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%9B%9B%E3%80%81wait-%E7%AD%89%E5%88%B0%E4%BA%86%E4%BB%80%E4%B9%88%EF%BC%9F%E8%BF%98%E5%B7%AE%E8%B0%81%E7%9A%84%E7%A1%AE%E8%AE%A4%EF%BC%9F"><span class="toc-text">四、wait() 等到了什么？还差谁的确认？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BA%94%E3%80%81finish-%E4%B8%BA%E4%BB%80%E4%B9%88%E9%9C%80%E8%A6%81%E8%AE%A1%E5%88%92%E5%92%8C%E5%86%99%E5%85%A5%E7%BB%93%E6%9E%9C%E4%B8%A4%E4%BB%BD%E8%BE%93%E5%85%A5%EF%BC%9F"><span class="toc-text">五、finish() 为什么需要计划和写入结果两份输入？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%85%AD%E3%80%81load-%E6%80%8E%E6%A0%B7%E6%B2%BF%E7%9D%80%E7%B4%A2%E5%BC%95%E6%89%BE%E5%9B%9E%E4%B8%A4%E4%B8%AA%E6%95%B0%EF%BC%9F"><span class="toc-text">六、load() 怎样沿着索引找回两个数？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%83%E3%80%81%E6%8D%A2%E6%88%90-async-save-%EF%BC%8C%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E8%83%BD%E6%9B%B4%E6%96%B0-latest%EF%BC%9F"><span class="toc-text">七、换成 async_save()，什么时候能更新 latest？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%85%AB%E3%80%81%E5%8A%A8%E6%89%8B%E8%B7%91%E4%B8%80%E6%AC%A1%EF%BC%9A%E5%85%88%E6%AD%A3%E5%B8%B8%E8%A6%86%E7%9B%96%EF%BC%8C%E5%86%8D%E7%9C%8B%E6%95%85%E9%9A%9C%E6%B3%A8%E5%85%A5"><span class="toc-text">八、动手跑一次：先正常覆盖，再看故障注入</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B9%9D%E3%80%81%E7%94%A8%E5%9B%9B%E9%81%93%E9%A2%98%E6%A3%80%E6%9F%A5%E8%BF%99%E6%9D%A1%E8%B0%83%E7%94%A8%E9%93%BE"><span class="toc-text">九、用四道题检查这条调用链</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="切换明暗主题">切换主题</button><a href="#body-wrap">返回顶部 ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="阅读模式"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="目录"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=20261127-reading"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload@19.1.3/dist/lazyload.iife.min.js"></script><div class="js-pjax"><script>(() => {
+  const runMermaid = ele => {
+    window.loadMermaid = true
+    const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default'
+
+    ele.forEach((item, index) => {
+      const mermaidSrc = item.firstElementChild
+      const mermaidThemeConfig = `%%{init:{ 'theme':'${theme}'}}%%\n`
+      const mermaidID = `mermaid-${index}`
+      const mermaidDefinition = mermaidThemeConfig + mermaidSrc.textContent
+
+      const renderFn = mermaid.render(mermaidID, mermaidDefinition)
+      const renderMermaid = svg => {
+        mermaidSrc.insertAdjacentHTML('afterend', svg)
+      }
+
+      // mermaid v9 and v10 compatibility
+      typeof renderFn === 'string' ? renderMermaid(renderFn) : renderFn.then(({ svg }) => renderMermaid(svg))
+    })
+  }
+
+  const codeToMermaid = () => {
+    const codeMermaidEle = document.querySelectorAll('pre > code.mermaid')
+    if (codeMermaidEle.length === 0) return
+
+    codeMermaidEle.forEach(ele => {
+      const preEle = document.createElement('pre')
+      preEle.className = 'mermaid-src'
+      preEle.hidden = true
+      preEle.textContent = ele.textContent
+      const newEle = document.createElement('div')
+      newEle.className = 'mermaid-wrap'
+      newEle.appendChild(preEle)
+      ele.parentNode.replaceWith(newEle)
+    })
+  }
+
+  const loadMermaid = () => {
+    if (true) codeToMermaid()
+    const $mermaid = document.querySelectorAll('#article-container .mermaid-wrap')
+    if ($mermaid.length === 0) return
+
+    const runMermaidFn = () => runMermaid($mermaid)
+    btf.addGlobalFn('themeChange', runMermaidFn, 'mermaid')
+    window.loadMermaid ? runMermaidFn() : btf.getScript('https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js').then(runMermaidFn)
+  }
+
+  btf.addGlobalFn('encrypt', loadMermaid, 'mermaid')
+  window.pjax ? loadMermaid() : document.addEventListener('DOMContentLoaded', loadMermaid)
+})()</script><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading the search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=dd41c805f0fa"></script></body></html>
