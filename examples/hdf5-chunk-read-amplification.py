@@ -48,9 +48,9 @@ def measure(path, reference, shape, expected):
                                       compression="gzip", compression_opts=4)
         file.flush()
         chunks = [dataset.id.get_chunk_info(i) for i in range(dataset.id.get_num_chunks())]
-        assert len(chunks) == 64
+        assert len(chunks) == math.prod(math.ceil(n / c) for n, c in zip(reference.shape, shape))
 
-    consecutive_rows = [("row360", 360, expected[0]), ("row361", 361, 0)]
+    consecutive_rows = [("row360", 360, expected[0]), ("row361", 361, int(shape[0] == 1))]
     cold_column = [("column37", np.s_[:, 37], expected[1])]
     for readings in (consecutive_rows, cold_column):
         with TraceReader(path) as reader:
@@ -58,6 +58,19 @@ def measure(path, reference, shape, expected):
                 dataset = file["features"]
                 for label, selection, count in readings:
                     print(shape, label, *inspect_read(dataset, reader, selection, reference, chunks, count))
+
+    if shape == (256, 64):
+        # Start cold at 360, then visit every other row in the same band once.
+        with TraceReader(path) as reader:
+            with h5py.File(reader, "r", rdcc_nbytes=2 * 1024**2, rdcc_nslots=521) as file:
+                dataset = file["features"]
+                rows = [360] + [i for i in range(256, 512) if i != 360]
+                totals = [0, 0, 0, 0]
+                for row in rows:
+                    result = inspect_read(dataset, reader, row, reference, chunks, 16 if row == 360 else 0)
+                    totals = [x + y for x, y in zip(totals, result)]
+                assert totals[1] == totals[2] == 1024**2
+                print(shape, "band256rows", *totals)
 
 
 if __name__ == "__main__":
@@ -67,3 +80,4 @@ if __name__ == "__main__":
     with TemporaryDirectory() as root:
         measure(Path(root) / "rows.h5", source, (16, 1024), (1, 64))
         measure(Path(root) / "tiles.h5", source, (256, 64), (16, 4))
+        measure(Path(root) / "single-row.h5", source, (1, 1024), (1, 1024))
