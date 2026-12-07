@@ -2,10 +2,33 @@
 
 const { highlight } = require('hexo-util')
 const katex = require('katex')
+const { resolve } = require('node:path')
+const verbatimPaths = new Set()
+
+// markdown-it normally rewrites punctuation such as "..." even in table cells.
+// Give this render its own options; the site's shared parser keeps its defaults.
+function keepPunctuation(state) {
+  if (!verbatimPaths.has(state.env.postPath)) return
+  const parser = Object.create(state.md)
+  parser.options = { ...state.md.options, typographer: false }
+  state.md = parser
+}
+
+hexo.extend.filter.register('markdown-it:renderer', parser => {
+  if (!parser.core.ruler.getRules('').includes(keepPunctuation)) {
+    parser.core.ruler.before('normalize', 'verbatim-punctuation', keepPunctuation)
+  }
+})
 
 // Imported manuscripts keep their original Markdown, including the cover title.
 hexo.extend.filter.register('before_post_render', post => {
-  if (!post.verbatim_markdown) return
+  if (!post.source) return
+  const file = resolve(hexo.source_dir, post.source)
+  if (!post.verbatim_markdown) {
+    verbatimPaths.delete(file)
+    return
+  }
+  verbatimPaths.add(file)
 
   const heading = '# ' + post.title + '\n'
   if (post.content.startsWith(heading)) post.content = post.content.slice(heading.length)
