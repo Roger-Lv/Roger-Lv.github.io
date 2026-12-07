@@ -4,7 +4,7 @@ const { escapeHTML, full_url_for: fullUrlFor, url_for: urlFor } = require('hexo-
 
 const fold = name => name.normalize('NFKC').toLowerCase()
 const synonyms = {
-  Kubernetes: ['k8s'], Agent: ['智能体'], 'AI Infra': ['AIInfra', 'AI-Infra', 'AI Infrastructure'],
+  Kubernetes: ['k8s'], Agent: ['智能体'], 'AI Infra': ['AIInfra', 'AI Infrastructure'],
   Go: ['Golang'], 强化学习: ['RL'], 人工智能: ['AI']
 }
 const preferred = ['Linux', 'Rust', 'LLM', 'PyTorch', 'LangGraph', 'RAG', 'MoE',
