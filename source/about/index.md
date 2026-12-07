@@ -13,6 +13,16 @@ profile:
   portrait: /about/portrait.webp
 ---
 
+<h2 id="research">Research</h2>
+
+**MEGA: Trustworthy Closed-Loop Agent Evolution from One-Line Goals through Auditable and Intervenable Prior Experiences**
+
+**Zhongrenjie Lyu**, Baodong Wu, Qingping Li, Lei Xia, Yiheng Xu, and Lejun Cheng
+
+When does a lesson from one task lead an agent astray on the next? MEGA tracks the evidence behind each lesson and uses new test results to adjust how strongly it guides the agent’s next edit.
+
+Preprint · December 2026 · [Read the paper (PDF)](/papers/mega.pdf)
+
 ## 2. Education Experience
 
 - **Peking University (2024.09- 2027.06)**
