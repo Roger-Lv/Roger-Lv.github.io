@@ -14,9 +14,29 @@ function keepPunctuation(state) {
   state.md = parser
 }
 
+function mathMarkup(formula, displayMode) {
+  const math = katex.renderToString(formula, { displayMode, output: 'mathml', strict: false })
+  return math.slice(math.indexOf('<math'), math.lastIndexOf('</math>') + 7)
+}
+
+// Parse inline TeX before Markdown treats its opening backslash as an escape.
+// Code spans and fenced examples are already handled by their own rules.
+function inlineTex(state, silent) {
+  if (!state.src.startsWith('\\(', state.pos) || !verbatimPaths.has(state.env.postPath)) return false
+  const end = state.src.indexOf('\\)', state.pos + 2)
+  if (end < 0 || end + 2 > state.posMax) return false
+  if (!silent) {
+    const token = state.push('html_inline', '', 0)
+    token.content = mathMarkup(state.src.slice(state.pos + 2, end), false)
+  }
+  state.pos = end + 2
+  return true
+}
+
 hexo.extend.filter.register('markdown-it:renderer', parser => {
   if (!parser.core.ruler.getRules('').includes(keepPunctuation)) {
     parser.core.ruler.before('normalize', 'verbatim-punctuation', keepPunctuation)
+    parser.inline.ruler.before('escape', 'verbatim-inline-tex', inlineTex)
   }
 })
 
@@ -42,8 +62,7 @@ hexo.extend.filter.register('before_post_render', post => {
         const diagram = highlight(code, { lang: 'plaintext', stripIndent: false, gutter: false })
         return '<hexoPostRenderCodeBlock>' + diagram + '</hexoPostRenderCodeBlock>'
       }
-      const math = katex.renderToString(formula, { displayMode: true, output: 'mathml', strict: false })
-      return '<div>' + math.slice(math.indexOf('<math'), math.lastIndexOf('</math>') + 7) + '</div>'
+      return '<div>' + mathMarkup(formula, true) + '</div>'
     }
   )
 }, 5)
