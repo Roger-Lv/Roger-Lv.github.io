@@ -1,0 +1,323 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>热门商品缓存过期，数据库会被查几次？Go singleflight 的请求合并机制 | Roger-Lv's space</title><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="用同一件 99 元商品做并发实验，观察 100 个缓存未命中如何产生 100 次、1 次或 4 次回源，解释二次检查、请求取消和失败重试。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="热门商品缓存过期，数据库会被查几次？Go singleflight 的请求合并机制">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/07/2026-12-07-go-singleflight-cache-miss/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="用同一件 99 元商品做并发实验，观察 100 个缓存未命中如何产生 100 次、1 次或 4 次回源，解释二次检查、请求取消和失败重试。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-07T06:04:00.000Z">
+<meta property="article:modified_time" content="2026-12-07T06:04:58.277Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="并发">
+<meta property="article:tag" content="Go">
+<meta property="article:tag" content="架构设计">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "热门商品缓存过期，数据库会被查几次？Go singleflight 的请求合并机制",
+  "url": "https://roger-lv.github.io/2026/12/07/2026-12-07-go-singleflight-cache-miss/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-07T06:04:00.000Z",
+  "dateModified": "2026-12-07T06:04:58.277Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/07/2026-12-07-go-singleflight-cache-miss/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results for “${query}”","hits_stats":"Articles found · ${hits}"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '热门商品缓存过期，数据库会被查几次？Go singleflight 的请求合并机制',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=be00c3919f7e"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"></head><body><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/modal-nodes-avatar.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">366</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">534</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> About</span></a></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">热门商品缓存过期，数据库会被查几次？Go singleflight 的请求合并机制</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> About</span></a></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">热门商品缓存过期，数据库会被查几次？Go singleflight 的请求合并机制</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-07T06:04:00.000Z" title="Published 2026-12-07 14:04:00">2026-12-07</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%90%8E%E7%AB%AF/">后端</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>从一件 99 元商品的详情页出发，看看 100 次缓存未命中怎样合并、谁可以先退出，以及为什么部署四个副本后数据库仍会收到多次查询。</p>
+</blockquote>
+<p>100 个用户同时打开商品 42 的详情页。缓存刚好过期，数据库里的公开售价仍然是 99 元。这一批请求需要查几次数据库？</p>
+<p>如果每个请求发现缓存为空就自己去查，答案可以是 100 次。用 Go 的 <code>singleflight</code>，只要这 100 次未命中在同一个服务实例里加入同一次进行中的查询，数据库查 <strong>1 次</strong>就够了。要理解这个条件，得先看第一次查询还没返回时，第二个请求能看到什么。</p>
+<span id="more"></span>
+<h2 id="1-两个人都看见了空缓存">1. 两个人都看见了空缓存</h2>
+<p>一个常见的商品详情接口先查缓存，未命中时查询数据库，再把结果放回缓存。这次到数据源取值的操作叫作<strong>回源</strong>。把请求排开，看起来只要第一个用户负责回源，后面的人就能直接读缓存。</p>
+<p>现在只改一个条件。让乙在甲读完数据库之前到达。</p>
+<table>
+<thead>
+<tr>
+<th>时刻</th>
+<th>甲的请求</th>
+<th>乙的请求</th>
+<th>缓存中的价格</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>①</td>
+<td>读缓存，未命中</td>
+<td></td>
+<td>空</td>
+</tr>
+<tr>
+<td>②</td>
+<td>已发出数据库查询，等待结果</td>
+<td>读缓存，也未命中</td>
+<td>空</td>
+</tr>
+<tr>
+<td>③</td>
+<td>等待结果</td>
+<td>发出第二次查询</td>
+<td>空</td>
+</tr>
+<tr>
+<td>④</td>
+<td>查到 99 元，写缓存</td>
+<td>查询已经在执行</td>
+<td>99 元</td>
+</tr>
+</tbody>
+</table>
+<p>即使缓存本身支持并发读写，第二次查询照样会发生。乙在时刻 ② 得到的「空」完全正确。缓存里缺少的另一条信息是：<strong>已经有人在查商品 42，稍后可以向它取结果。</strong> 热门键过期时，大量相同请求穿过缓存抵达数据库，就是这个场景里的缓存击穿。</p>
+<h2 id="2-给正在执行的查询登记一个名字">2. 给正在执行的查询登记一个名字</h2>
+<p><code>singleflight.Group</code> 在进程内维护一张登记表。我们给这次查询取名 <code>public:price:CNY:42</code>。甲先登记，开始执行查询。乙用相同的键来登记时，会拿到这次调用的结果通道。另一个人来查商品 43，用的是另一把键，可以独立查询。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant A as 请求甲
+    participant B as 请求乙
+    participant G as 服务内的 Group
+    participant D as 商品数据库
+    A-&gt;&gt;G: 缓存未命中，登记商品 42
+    G-&gt;&gt;D: 查询公开售价
+    B-&gt;&gt;G: 缓存未命中，登记同一个键
+    Note over B,G: 乙等待已有查询
+    D--&gt;&gt;G: 99 元
+    Note over G: 回调先写缓存，再返回价格
+    G--&gt;&gt;A: 99 元
+    G--&gt;&gt;B: 99 元</pre></div>
+<p>Go 提供两个常用入口。<code>Do</code> 让调用方等到结果返回。<code>DoChan</code> 立即返回一个结果通道，调用方可以一边等结果，一边监听自己的取消信号。当回调正常返回时，这一轮登记会被清理，加入这一轮的调用者能得到相同的值和错误。下一次请求能否直接读到 99 元，则取决于业务缓存是否还有这条记录。<a target="_blank" rel="noopener" href="https://pkg.go.dev/golang.org/x/sync@v0.10.0/singleflight">Go singleflight 包文档</a> · <a target="_blank" rel="noopener" href="https://go.googlesource.com/sync/+/refs/tags/v0.10.0/singleflight/singleflight.go">v0.10.0 的登记与清理实现</a></p>
+<h2 id="3-为什么回调里还要读一遍缓存？">3. 为什么回调里还要读一遍缓存？</h2>
+<p>下面是详情接口的核心代码。为便于看清调用顺序，例子只查询一种币种的公开价格，价格用整数元表示。<code>s.cache</code> 支持并发访问，<code>s.group</code> 由同一实例的所有请求共享，<code>s.lifetime</code> 在服务关闭时取消。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br><span class="line">23</span><br><span class="line">24</span><br><span class="line">25</span><br><span class="line">26</span><br><span class="line">27</span><br><span class="line">28</span><br><span class="line">29</span><br><span class="line">30</span><br></pre></td><td class="code"><pre><span class="line"><span class="function"><span class="keyword">func</span> <span class="params">(s *Service)</span></span> Price(ctx context.Context, id <span class="type">int64</span>) (<span class="type">int</span>, <span class="type">error</span>) &#123;</span><br><span class="line">    key := fmt.Sprintf(<span class="string">&quot;public:price:CNY:%d&quot;</span>, id)</span><br><span class="line">    <span class="keyword">if</span> price, ok := s.cache.Get(key); ok &#123;</span><br><span class="line">        <span class="keyword">return</span> price, <span class="literal">nil</span></span><br><span class="line">    &#125;</span><br><span class="line"></span><br><span class="line">    result := s.group.DoChan(key, <span class="function"><span class="keyword">func</span><span class="params">()</span></span> (any, <span class="type">error</span>) &#123;</span><br><span class="line">        <span class="keyword">if</span> price, ok := s.cache.Get(key); ok &#123;</span><br><span class="line">            <span class="keyword">return</span> price, <span class="literal">nil</span></span><br><span class="line">        &#125;</span><br><span class="line">        readCtx, cancel := context.WithTimeout(s.lifetime, <span class="number">500</span>*time.Millisecond)</span><br><span class="line">        <span class="keyword">defer</span> cancel()</span><br><span class="line"></span><br><span class="line">        price, err := s.db.PublicPrice(readCtx, id)</span><br><span class="line">        <span class="keyword">if</span> err == <span class="literal">nil</span> &#123;</span><br><span class="line">            s.cache.Set(key, price, time.Minute)</span><br><span class="line">        &#125;</span><br><span class="line">        <span class="keyword">return</span> price, err</span><br><span class="line">    &#125;)</span><br><span class="line"></span><br><span class="line">    <span class="keyword">select</span> &#123;</span><br><span class="line">    <span class="keyword">case</span> &lt;-ctx.Done():</span><br><span class="line">        <span class="keyword">return</span> <span class="number">0</span>, ctx.Err()</span><br><span class="line">    <span class="keyword">case</span> r := &lt;-result:</span><br><span class="line">        <span class="keyword">if</span> r.Err != <span class="literal">nil</span> &#123;</span><br><span class="line">            <span class="keyword">return</span> <span class="number">0</span>, r.Err</span><br><span class="line">        &#125;</span><br><span class="line">        <span class="keyword">return</span> r.Val.(<span class="type">int</span>), <span class="literal">nil</span></span><br><span class="line">    &#125;</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>考虑第三个请求丙。丙在甲查询期间读到缓存未命中，随即被调度器暂停。等丙恢复执行时，甲已经把 99 元放进缓存，上一轮登记也已清理。此时丙第一次进入 <code>DoChan</code>，会合法地启动一个新回调。<strong>第二次读缓存就放在这里。</strong> 丙能看到甲刚写入的 99 元，于是直接返回。删掉这次检查，丙就会再查一遍数据库。</p>
+<p>缓存写入也放在回调内。这样一轮调用成功结束时，下一轮的回调已经有机会读到价格。实际使用远程缓存时，这条推论要求写入成功，并且下一次读取能看到这次写入。回填失败时，当前用户仍可拿到查出的售价，后续请求则可能再次回源；应单独记录回填失败。</p>
+<p>键还决定了<strong>谁可以共享答案</strong>。如果同一商品对不同租户、会员等级或币种返回不同价格，应先确认当前请求有权访问，再把影响价格的维度纳入键。两个请求共用一个键，就等于允许它们接收同一份结果。</p>
+<h2 id="4-谁离开，谁继续查？">4. 谁离开，谁继续查？</h2>
+<p>甲是第一个发起查询的人。等数据库返回期间，甲关闭了页面，乙还在等。要是回调直接把甲的 HTTP 请求上下文传给数据库，甲离开时，支持取消的数据库驱动可能会终止查询。乙随后也会收到这次查询的错误。</p>
+<p>上面的代码给两个动作设了各自的期限。每个用户用自己的 <code>ctx</code> 决定愿意等多久；共享查询使用服务的上下文和单独的 500 毫秒预算。甲可以立即退出，乙仍有机会读到 99 元。即使所有用户都走了，查询也可能继续直到完成、服务关闭或自身超时。500 毫秒是接口示例值，需要按下游延迟和请求预算设定。<a target="_blank" rel="noopener" href="https://go.dev/blog/context">Go 的 Context 与取消传播</a></p>
+<p>如果数据库本身返回错误，同一轮的甲和乙都会收到这个错误。示例只缓存成功的价格，下一次请求可以重新查询。如果故障持续，快速失败的调用会很快离开登记表，新一轮也会很快开始。因此仍要给重试留出退避时间，并给下游设置并发上限。<code>singleflight</code> 自身没有安排重试。</p>
+<h2 id="5-用-100-个请求验证一次">5. 用 100 个请求验证一次</h2>
+<p>我用 Go 1.23.1 和 <code>golang.org/x/sync v0.10.0</code> 做了本地实验。数据源用一个可暂停的函数模拟，每进入一次就把计数器加一。合并实验先让 100 个调用全部拿到结果通道，再放行数据源。这样可以确定调用确实重叠，无需靠调整睡眠时间碰运气。</p>
+<table>
+<thead>
+<tr>
+<th>实验条件</th>
+<th style="text-align:right">登记的未命中请求</th>
+<th style="text-align:right">实际进入数据源的次数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>每个未命中都直接回源</td>
+<td style="text-align:right">100</td>
+<td style="text-align:right">100</td>
+</tr>
+<tr>
+<td>同一个 Group，同一商品</td>
+<td style="text-align:right">100</td>
+<td style="text-align:right">1</td>
+</tr>
+<tr>
+<td>四个独立的 Group 和本地缓存，每组均分 25 个请求</td>
+<td style="text-align:right">100</td>
+<td style="text-align:right">4</td>
+</tr>
+</tbody>
+</table>
+<p>第三行只改变了实例边界。四个实例分别检查自己的登记表，每个实例都能合并内部的 25 次请求，各自仍需查一次。如果生产里几个实例共用 Redis，较晚到达的实例也可能在二次检查时命中别人的回填。四次对应的是表里的指定时序，不能用副本数直接预测所有流量下的查询次数。</p>
+<p>实验还验证了两个故障分支：第一个调用者取消后，第二个人仍然拿到 99 元，数据源只调用一次；两人共同等到一次查询失败后，后续请求能重新查询成功，总计两次。四组测试打开竞态检测后连续运行 20 轮通过。这里测的是请求合并和结果传播，未测 Redis、真实数据库或线上延迟。<a href="/examples/singleflight-product_test.go">下载完整 Go 实验</a></p>
+<p>把实验文件保存到一个空目录，执行以下命令即可复现。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">go mod init example.org/cachelab</span><br><span class="line">go get golang.org/x/sync@v0.10.0</span><br><span class="line">go <span class="built_in">test</span> -race -v -count=20 singleflight-product_test.go</span><br></pre></td></tr></table></figure>
+<h2 id="6-上线后应当看哪几个数？">6. 上线后应当看哪几个数？</h2>
+<p>对于详情接口，建议分开统计<strong>首次读缓存未命中的请求数、共享回调执行数、真正发给数据库的查询数</strong>。丙的例子说明，回调即使执行了，也可能只读缓存。若把计数器放在回调入口，就会把这一类情况误算成数据库请求。</p>
+<p>再观察等待结果的耗时和放弃等待的请求数。假设 100 次未命中只产生 1 次查询，但这次查询耗时 800 毫秒，而用户只愿等 200 毫秒，数据库确实减负了，用户却仍然拿不到价格。此外，结果里的 <code>Shared</code> 表示有多个调用者登记了同一轮工作；第一个调用者也可能拿到 <code>true</code>，用它来数「省掉了多少次查询」会多算。直接在数据库调用边界计数，就能回答开头的问题。<a target="_blank" rel="noopener" href="https://go.googlesource.com/sync/+/refs/tags/v0.10.0/singleflight/singleflight.go">Go singleflight 的 Result 定义与赋值</a></p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查</span>丙已经读到缓存未命中，但等到甲写完缓存、结束共享调用后才执行 DoChan。假设缓存仍有效，丙会增加一次数据库查询吗？</legend><div class="quiz-option"><input type="radio" id="quiz-delayed-0" name="quiz-delayed"><label for="quiz-delayed-0">会，丙登记时上一轮已经结束</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>会启动新的回调，但回调还要检查缓存。仅凭回调启动，无法推断数据库查询次数。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-delayed-1" name="quiz-delayed"><label for="quiz-delayed-1">不会，新的回调会读到甲刚写入的价格</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>跨过两轮调用保留价格的是缓存。即使 singleflight 已经清理上一轮记录，二次检查仍能命中。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-delayed-2" name="quiz-delayed"><label for="quiz-delayed-2">不会，singleflight 永久保存了上一轮的结果</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>共享调用结束后，Group 会清理这次登记。若缓存也已过期，丙就需要重新查询。</p></div></div></fieldset>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/07/2026-12-07-go-singleflight-cache-miss/">https://roger-lv.github.io/2026/12/07/2026-12-07-go-singleflight-cache-miss/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://Roger-Lv.github.io" target="_blank">Roger-Lv's space</a>！</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/%E5%B9%B6%E5%8F%91/">并发</a><a class="post-meta__tags" href="/tags/Go/">Go</a><a class="post-meta__tags" href="/tags/%E6%9E%B6%E6%9E%84%E8%AE%BE%E8%AE%A1/">架构设计</a></div><details class="post-share"><summary>分享文章</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="前后篇文章"><a class="post-index-row" href="/2026/12/07/2026-12-07-gpu-memory-hierarchy-roofline-tiled-gemm/" rel="next"><span class="post-index-label">下一篇</span><span class="post-index-title">GPU 内存体系与性能优化：从数据搬运到 Tiled GEMM</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">相关推荐</h2><ul><li><a class="post-index-row" href="/2026/08/24/2026-08-24-%E6%B7%B1%E5%85%A5%E7%90%86%E8%A7%A3GoChannel%E9%98%BB%E5%A1%9E%E4%B8%8EPanic/"><time class="post-index-label" datetime="2026-08-23T16:00:00.000Z">2026-08-24</time><span class="post-index-title">深入理解 Go Channel:何时阻塞?何时引发 Panic?</span></a></li><li><a class="post-index-row" href="/2026/12/04/2026-12-04-backend-dto-domain-object-biz/"><time class="post-index-label" datetime="2026-12-04T05:58:00.000Z">2026-12-04</time><span class="post-index-title">DTO、DO 和 Biz 各管什么？跟一笔 39.80 元的订单走一遍</span></a></li><li><a class="post-index-row" href="/2024/08/08/2024-08-08-%E5%B9%B6%E5%8F%91%EF%BC%9AJava%E7%9A%84Future%E5%92%8CFutureTask/"><time class="post-index-label" datetime="2024-08-07T16:00:00.000Z">2024-08-08</time><span class="post-index-title">并发：Java的Future和FutureTask</span></a></li><li><a class="post-index-row" href="/2026/07/22/2026-07-22-apis%E4%BB%93%E5%BA%93proto%E5%88%B0Go-gRPC%E7%94%9F%E6%88%90%E6%B5%81%E7%A8%8B/"><time class="post-index-label" datetime="2026-07-21T16:00:00.000Z">2026-07-22</time><span class="post-index-title">apis 仓库的 proto→Go gRPC 代码生成流程</span></a></li><li><a class="post-index-row" href="/2026/08/13/2026-08-13-MCP%E6%B2%99%E7%AE%B1%E8%B7%AF%E7%94%B1%E6%A1%86%E6%9E%B6%E5%88%86%E6%9E%90/"><time class="post-index-label" datetime="2026-08-12T16:00:00.000Z">2026-08-13</time><span class="post-index-title">一个 MCP 沙箱路由调度框架的架构分析</span></a></li><li><a class="post-index-row" href="/2026/07/31/2026-07-31-Speculator-as-a-Service%E5%A4%A7%E6%A8%A1%E5%9E%8B%E6%8E%A8%E7%90%86%E6%9E%B6%E6%9E%84%E7%9A%84%E8%A7%A3%E8%80%A6%E6%BC%94%E8%BF%9B/"><time class="post-index-label" datetime="2026-07-30T16:00:00.000Z">2026-07-31</time><span class="post-index-title">Speculator as a Service：大模型推理架构的一次“解耦”演进</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%B8%A4%E4%B8%AA%E4%BA%BA%E9%83%BD%E7%9C%8B%E8%A7%81%E4%BA%86%E7%A9%BA%E7%BC%93%E5%AD%98"><span class="toc-text">1. 两个人都看见了空缓存</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E7%BB%99%E6%AD%A3%E5%9C%A8%E6%89%A7%E8%A1%8C%E7%9A%84%E6%9F%A5%E8%AF%A2%E7%99%BB%E8%AE%B0%E4%B8%80%E4%B8%AA%E5%90%8D%E5%AD%97"><span class="toc-text">2. 给正在执行的查询登记一个名字</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%9B%9E%E8%B0%83%E9%87%8C%E8%BF%98%E8%A6%81%E8%AF%BB%E4%B8%80%E9%81%8D%E7%BC%93%E5%AD%98%EF%BC%9F"><span class="toc-text">3. 为什么回调里还要读一遍缓存？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E8%B0%81%E7%A6%BB%E5%BC%80%EF%BC%8C%E8%B0%81%E7%BB%A7%E7%BB%AD%E6%9F%A5%EF%BC%9F"><span class="toc-text">4. 谁离开，谁继续查？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E7%94%A8-100-%E4%B8%AA%E8%AF%B7%E6%B1%82%E9%AA%8C%E8%AF%81%E4%B8%80%E6%AC%A1"><span class="toc-text">5. 用 100 个请求验证一次</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E4%B8%8A%E7%BA%BF%E5%90%8E%E5%BA%94%E5%BD%93%E7%9C%8B%E5%93%AA%E5%87%A0%E4%B8%AA%E6%95%B0%EF%BC%9F"><span class="toc-text">6. 上线后应当看哪几个数？</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="切换明暗主题">切换主题</button><a href="#body-wrap">返回顶部 ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="阅读模式"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="目录"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=20261127-reading"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload@19.1.3/dist/lazyload.iife.min.js"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading the search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=dd41c805f0fa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=af6c354a4f48"></script></body></html>
