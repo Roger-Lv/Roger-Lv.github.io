@@ -6,7 +6,8 @@
   const sky = card.querySelector('.visitor-atlas__sky')
   const canvas = sky.querySelector('canvas')
   const context = canvas.getContext('2d')
-  const motion = sky.querySelector('button')
+  const figure = card.querySelector('.visitor-atlas__figure')
+  const motion = card.querySelector('.visitor-atlas__motion')
   const picker = card.querySelector('select')
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
   const rad = Math.PI / 180
@@ -14,6 +15,19 @@
   let latitude = 24 * rad
   let points, regions, selection, drag
   let confirmedPins = []
+  const graticule = []
+  // Meridians and parallels use the same projection as the land points.
+  for (let lon = -180; lon < 180; lon += 30) {
+    graticule.push(Array.from({ length: 61 }, (_, i) => vector(i * 3 - 90, lon)))
+  }
+  for (let lat = -60; lat <= 60; lat += 30) {
+    graticule.push(Array.from({ length: 121 }, (_, i) => vector(lat, i * 3 - 180)))
+  }
+  let palette
+  function readPalette() {
+    const style = getComputedStyle(card)
+    palette = Object.fromEntries(['ocean', 'limb', 'land', 'grid', 'marker'].map(key => [key, style.getPropertyValue('--atlas-' + key).trim()]))
+  }
   let visible = false, paused = reducedMotion.matches, frame = 0, previous = 0
 
   function vector(lat, lon) {
@@ -32,46 +46,90 @@
     }
     context.setTransform(scale, 0, 0, scale, 0, 0)
     context.clearRect(0, 0, width, height)
-    const cx = width * .5, cy = height * .51, radius = Math.min(width * .407, height * .45)
+    const cx = width / 2, cy = height / 2, radius = Math.min(width * .435, height * .445)
     const sinLon = Math.sin(longitude), cosLon = Math.cos(longitude)
     const sinLat = Math.sin(latitude), cosLat = Math.cos(latitude)
-    const globe = context.createRadialGradient(cx - radius * .45, cy - radius * .6, 0, cx, cy, radius)
-    globe.addColorStop(0, '#273325')
-    globe.addColorStop(.78, '#111a13')
-    globe.addColorStop(1, '#0c140e')
+    const globe = context.createRadialGradient(cx - radius * .34, cy - radius * .4, 0, cx, cy, radius)
+    globe.addColorStop(0, palette.ocean)
+    globe.addColorStop(.72, palette.ocean)
+    globe.addColorStop(1, palette.limb)
     context.fillStyle = globe
     context.beginPath()
     context.arc(cx, cy, radius, 0, Math.PI * 2)
     context.fill()
-    context.strokeStyle = '#596849'
-    context.lineWidth = .65
+    context.strokeStyle = palette.grid
+    context.lineWidth = .7
     context.stroke()
-    context.fillStyle = '#bdd19c'
-    function project([x, y, z], isPin) {
+
+    function project([x, y, z]) {
       const horizontal = x * cosLon + z * sinLon
       const depth = y * sinLat + horizontal * cosLat
-      if (depth <= 0) return
-      const px = cx + (z * cosLon - x * sinLon) * radius
-      const py = cy - (y * cosLat - horizontal * sinLat) * radius
-      if (isPin) {
-        context.globalAlpha = .28
-        context.beginPath()
-        context.arc(px, py, radius * .048, 0, 2 * Math.PI)
-        context.fill()
-        context.globalAlpha = 1
-        context.beginPath()
-        context.arc(px, py, Math.max(3, radius * .023), 0, 2 * Math.PI)
-        context.fill()
-        return
+      if (depth <= 0) return null
+      return [cx + (z * cosLon - x * sinLon) * radius, cy - (y * cosLat - horizontal * sinLat) * radius, depth]
+    }
+
+    context.globalAlpha = .5
+    context.lineWidth = .5
+    context.beginPath()
+    for (const line of graticule) {
+      let connected = false
+      for (const vertex of line) {
+        const projected = project(vertex)
+        if (projected) {
+          const [px, py] = projected
+          if (connected) context.lineTo(px, py)
+          else context.moveTo(px, py)
+        }
+        connected = Boolean(projected)
       }
-      const size = Math.max(.72, radius / 110)
-      context.globalAlpha = .25 + .7 * depth
+    }
+    context.stroke()
+
+    context.fillStyle = palette.land
+    const size = Math.max(1, radius / 78)
+    for (const point of points) {
+      const projected = project(point)
+      if (!projected) continue
+      const [px, py, depth] = projected
+      context.globalAlpha = .44 + .54 * depth
       context.fillRect(px, py, size * (.55 + .45 * depth), size)
     }
-    for (const point of points) project(point, false)
-    for (const pin of confirmedPins) project(pin, true)
-    if (selection) project(selection, true)
+
     context.globalAlpha = 1
+    // A filled pin denotes a verified visit. A hollow ring locates a selection.
+    function drawPin({ code, position }, verified) {
+      const projected = project(position)
+      if (!projected) return
+      const [x, y] = projected
+      const r = Math.max(3, radius * .025)
+      context.fillStyle = verified ? palette.marker : palette.ocean
+      context.strokeStyle = verified ? palette.ocean : palette.land
+      context.lineWidth = 1.5
+      context.beginPath()
+      context.arc(x, y, r + .75, 0, Math.PI * 2)
+      context.fill()
+      context.stroke()
+      if (selection ? code !== selection.code : confirmedPins.length > 1) return
+      const right = x <= cx + radius * .68
+      const offset = right ? 1 : -1
+      context.strokeStyle = verified ? palette.marker : palette.land
+      context.lineWidth = .85
+      context.beginPath()
+      context.moveTo(x + offset * (r + 2), y - 2)
+      context.lineTo(x + offset * 12, y - 10)
+      context.lineTo(x + offset * 19, y - 10)
+      context.stroke()
+      context.font = '600 11px ui-monospace, monospace'
+      context.textAlign = right ? 'left' : 'right'
+      context.textBaseline = 'middle'
+      context.strokeStyle = palette.ocean
+      context.lineWidth = 3
+      context.strokeText(code, x + offset * 22, y - 10)
+      context.fillStyle = palette.land
+      context.fillText(code, x + offset * 22, y - 10)
+    }
+    for (const pin of confirmedPins) drawPin(pin, true)
+    if (selection && !confirmedPins.some(pin => pin.code === selection.code)) drawPin(selection, false)
   }
 
   function tick(time) {
@@ -86,6 +144,7 @@
   function sync() {
     if (frame) cancelAnimationFrame(frame)
     frame = previous = 0
+    motion.dataset.paused = String(paused)
     motion.textContent = paused ? 'Rotate globe' : 'Pause rotation'
     if (visible && !document.hidden && points) {
       draw()
@@ -101,25 +160,27 @@
       columns.map(col => vector(lat, (col + .5) * 360 / count - 180)))
     regions = atlas.regions
     // Only mark countries verified in this profile’s own live counter.
-    confirmedPins = atlas.observations.countries.filter(code => regions[code]).map(code => vector(...regions[code]))
-    const checked = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(atlas.observations.date + 'T00:00:00Z'))
-    const note = card.querySelector('[data-pin-date]')
-    note.textContent = 'Pins verified ' + checked
-    note.hidden = false
+    confirmedPins = atlas.observations.countries.filter(code => regions[code]).map(code => ({
+      code, position: vector(...regions[code])
+    }))
     const names = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['en'], { type: 'region' }) : null
     const options = Object.keys(regions).map(code => [code, names?.of(code) || code])
     options.sort((a, b) => a[1].localeCompare(b[1], 'en'))
     for (const [code, name] of options) picker.add(new Option(name + ' · ' + code, code))
-    picker.closest('label').hidden = false
-    motion.hidden = false
+    readPalette()
+    figure.hidden = false
     sync()
   }
 
-  if (!context) { sky.hidden = true; return }
+  if (!context) return
+  new MutationObserver(() => {
+    readPalette()
+    if (visible) draw()
+  }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] })
   motion.addEventListener('click', () => { paused = !paused; sync() })
   picker.addEventListener('change', () => {
     const location = regions[picker.value]
-    selection = location ? vector(...location) : null
+    selection = location ? { code: picker.value, position: vector(...location) } : null
     if (location) {
       latitude = location[0] * rad
       longitude = location[1] * rad
@@ -153,12 +214,12 @@
     visible = inView
     if (visible && !requested) {
       requested = true
-      loadGlobe().catch(() => { sky.hidden = true })
+      loadGlobe().catch(() => { figure.hidden = true })
     }
     sync()
   }
   if ('IntersectionObserver' in window) {
     new IntersectionObserver(entries => show(entries[0].isIntersecting),
-      { rootMargin: '100px' }).observe(sky)
+      { rootMargin: '100px' }).observe(card)
   } else show(true)
 })()
