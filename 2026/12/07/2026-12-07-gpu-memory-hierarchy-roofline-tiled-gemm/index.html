@@ -1,0 +1,1137 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>GPU 内存体系与性能优化：从数据搬运到 Tiled GEMM | Roger-Lv's space</title><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="GPU 的计算单元能否持续工作，既取决于线程如何调度，也取决于数据能否以足够低的代价到达计算单元。理解 GPU 内存体系，就是理解数据存在哪里、由谁管理、怎样被复用，以及搬运成本如何限制性能。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="GPU 内存体系与性能优化：从数据搬运到 Tiled GEMM">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/07/2026-12-07-gpu-memory-hierarchy-roofline-tiled-gemm/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="GPU 的计算单元能否持续工作，既取决于线程如何调度，也取决于数据能否以足够低的代价到达计算单元。理解 GPU 内存体系，就是理解数据存在哪里、由谁管理、怎样被复用，以及搬运成本如何限制性能。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-07T05:34:57.000Z">
+<meta property="article:modified_time" content="2026-12-07T05:34:57.000Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="GPU">
+<meta property="article:tag" content="CUDA">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "GPU 内存体系与性能优化：从数据搬运到 Tiled GEMM",
+  "url": "https://roger-lv.github.io/2026/12/07/2026-12-07-gpu-memory-hierarchy-roofline-tiled-gemm/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-07T05:34:57.000Z",
+  "dateModified": "2026-12-07T05:34:57.000Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/07/2026-12-07-gpu-memory-hierarchy-roofline-tiled-gemm/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results for “${query}”","hits_stats":"Articles found · ${hits}"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'GPU 内存体系与性能优化：从数据搬运到 Tiled GEMM',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=be00c3919f7e"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"></head><body><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/modal-nodes-avatar.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">365</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">534</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> About</span></a></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">GPU 内存体系与性能优化：从数据搬运到 Tiled GEMM</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/about/"><i class="fa-fw fas fa-user"></i><span> About</span></a></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-subject">GPU 内存体系与性能优化<span class="title-stop">：</span></span><span class="title-deck">从数据搬运到 Tiled GEMM</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-07T05:34:57.000Z" title="Published 2026-12-07 13:34:57">2026-12-07</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>GPU 的计算单元能否持续工作，既取决于线程如何调度，也取决于数据能否以足够低的代价到达计算单元。理解 GPU 内存体系，就是理解数据存在哪里、由谁管理、怎样被复用，以及搬运成本如何限制性能。</p>
+</blockquote>
+<p>在理解 Kernel、Block、Warp 和 SM 之后，一个自然的问题是：</p>
+<p><strong>线程真正执行计算时，操作数究竟来自哪里？</strong></p>
+<p>考虑一段简单代码：</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="type">float</span> a = A[idx];</span><br><span class="line"><span class="type">float</span> b = B[idx];</span><br><span class="line"><span class="type">float</span> c = a * b;</span><br><span class="line">C[idx] = c;</span><br></pre></td></tr></table></figure>
+<p>这几行代码包含全局内存读取、寄存器中的计算和结果写回。它们在源码中相邻，执行代价却可能相差很大。</p>
+<p>如果输入已经命中缓存，加载可能很快完成；如果必须等待设备显存，后续依赖这些数据的计算就需要等待。如果同一批数据能够被重复使用，计算效率又会明显不同。</p>
+<p>本文从内存体系出发，解释 Shared Memory、Bank Conflict、Memory Coalescing、Occupancy 和 Roofline，最后用一个完整的 Tiled GEMM 将这些概念连接起来。</p>
+<p>讨论以<strong>离散式 NVIDIA GPU、普通 CUDA C++ Kernel 和 FP32 数据</strong>为主。示例中的硬件容量与算力若未指定型号，均为教学假设；计算结果为模型推导，不代表实际设备跑分。</p>
+<h2 id="1-首先分清：地址空间与硬件存储不是同一个概念">1. 首先分清：地址空间与硬件存储不是同一个概念</h2>
+<p>常见介绍会把以下概念排成一列：</p>
+<ul>
+<li>Registers</li>
+<li>Shared Memory</li>
+<li>L1 Cache</li>
+<li>L2 Cache</li>
+<li>Global Memory</li>
+</ul>
+<p>这种表达容易形成误解：数据必须依次经过五层，才能进入计算单元。</p>
+<p>实际上，这些名称属于不同维度。</p>
+<p><strong>地址空间与访问语义</strong>回答“数据归谁使用、通过什么方式访问”，例如线程私有的 Local Memory、Block 协作使用的 Shared Memory，以及全局可访问的 Global Memory。</p>
+<p><strong>物理资源与缓存层次</strong>回答“数据实际放在哪里、访问如何加速”，例如寄存器文件、片上 SRAM、L1/L2 Cache 和设备 DRAM。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html?utm_source=chatgpt.com">CUDA Programming Guide</a></p>
+<table>
+<thead>
+<tr>
+<th>名称</th>
+<th>主要含义</th>
+<th>常见物理位置</th>
+<th>主要管理者</th>
+<th>典型用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Registers</td>
+<td>线程使用的寄存器资源</td>
+<td>SM 内寄存器文件</td>
+<td>编译器分配</td>
+<td>操作数、索引、中间结果</td>
+</tr>
+<tr>
+<td>Local Memory</td>
+<td>线程私有地址空间</td>
+<td>通常由设备 DRAM 支撑，可经过缓存</td>
+<td>编译器</td>
+<td>较大局部对象、部分溢出数据</td>
+</tr>
+<tr>
+<td>Shared Memory</td>
+<td>普通 Block 内共享的地址空间</td>
+<td>SM 内片上存储</td>
+<td>程序显式组织</td>
+<td>协作加载、复用、数据重排</td>
+</tr>
+<tr>
+<td>L1 Cache</td>
+<td>靠近 SM 的硬件缓存</td>
+<td>SM 内</td>
+<td>硬件及访问策略</td>
+<td>缓存部分 Global/Local 访问</td>
+</tr>
+<tr>
+<td>L2 Cache</td>
+<td>多个 SM 共享的缓存</td>
+<td>GPU 芯片内</td>
+<td>硬件及访问策略</td>
+<td>跨 SM 的缓存复用</td>
+</tr>
+<tr>
+<td>Global Memory</td>
+<td>全局地址空间</td>
+<td>离散 GPU 上通常由 HBM/GDDR 等设备 DRAM 支撑</td>
+<td>程序分配，硬件处理访问</td>
+<td>大规模输入、输出和中间张量</td>
+</tr>
+</tbody>
+</table>
+<p>因此：</p>
+<ul>
+<li><code>A[idx]</code> 是 Global Memory 访问，并不意味着一定访问到了显存，它可能已经命中 L1 或 L2。</li>
+<li>Local Memory 的“Local”描述线程私有的作用域，不表示它位于线程旁边的高速片上存储。</li>
+<li>Shared Memory 通过程序显式读写参与计算，并非每次 Global Load 必经的中间层。</li>
+</ul>
+<p>下面是普通加载的概念示意：</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    Q[&quot;Global &#x2F; Local 加载请求&quot;] --&gt; L1{&quot;L1 命中？&quot;}
+    L1 --&gt;|&quot;命中&quot;|R[&quot;线程寄存器&quot;]
+    L1 --&gt;|&quot;未命中&quot;|L2{&quot;L2 命中？&quot;}
+    Q -.-&gt;|&quot;访问策略绕过 L1&quot;|L2
+    L2 --&gt;|&quot;命中&quot;|R
+    L2 --&gt;|&quot;未命中&quot;|D[&quot;设备 DRAM&quot;]
+    D --&gt;|&quot;返回数据&quot;|R
+    R --&gt;|&quot;显式写入&quot;|S[&quot;Shared Memory&quot;]
+    S --&gt;|&quot;显式读取&quot;|R
+    R --&gt; E[&quot;算术执行单元&quot;]
+    E --&gt;|&quot;计算结果&quot;|R</pre></div>
+<p>图中省略了缓存填充、存储写回和架构细节，只强调两个关系：<strong>缓存命中可以避免继续向下访问；Shared Memory 由程序显式组织。</strong></p>
+<h2 id="2-Registers：让计算反复使用已经拿到的数据">2. Registers：让计算反复使用已经拿到的数据</h2>
+<h3 id="2-1-源码变量不等于物理寄存器">2.1 源码变量不等于物理寄存器</h3>
+<p>对于：</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="type">float</span> a = A[idx];</span><br><span class="line"><span class="type">float</span> b = a * <span class="number">2.0f</span>;</span><br><span class="line"><span class="type">float</span> c = b + <span class="number">1.0f</span>;</span><br></pre></td></tr></table></figure>
+<p>不能根据三个变量就断言使用了三个寄存器。</p>
+<p>编译器可能：</p>
+<ul>
+<li>复用不再同时存活的变量所占的寄存器；</li>
+<li>折叠常量；</li>
+<li>消除中间变量；</li>
+<li>合并运算；</li>
+<li>为较宽的数据类型分配多个寄存器。</li>
+</ul>
+<p>因此，应关注<strong>编译后的寄存器使用量，以及同一时刻需要保留多少数据</strong>，而不是源码中声明了多少变量。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html?utm_source=chatgpt.com">CUDA Programming Guide</a></p>
+<p>寄存器中的数据能直接作为计算指令的操作数，避免重复发出内存加载。但这不意味着指令没有延迟。</p>
+<p>例如：</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">for</span> (<span class="type">int</span> i = <span class="number">0</span>; i &lt; <span class="number">1000</span>; ++i) &#123;</span><br><span class="line">    x = x * a + b;</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>后一次计算依赖前一次计算出的 <code>x</code>。即使操作数都在寄存器中，这条依赖链仍可能限制吞吐量。</p>
+<p>这也说明，“数据已经在寄存器里”和“计算单元已经充分利用”是两个不同判断。</p>
+<h3 id="2-2-寄存器用得越多，为什么可能减少驻留-Warp？">2.2 寄存器用得越多，为什么可能减少驻留 Warp？</h3>
+<p>假设一个 SM 有 <strong>65,536 个 32-bit 寄存器</strong>。</p>
+<p>这里的单位是“个”，对应容量为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mn>65</mn><mo separator="true">,</mo><mn>536</mn><mo>×</mo><mn>4</mn><mo>=</mo><mn>256</mn><mtext> </mtext><mrow><mi mathvariant="normal">K</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">B</mi></mrow></mrow><annotation encoding="application/x-tex">65,536\times4=256\ \mathrm{KiB}</annotation></semantics></math></div>
+<p>如果每线程使用 64 个寄存器，一个 32 线程 Warp 需要：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mn>32</mn><mo>×</mo><mn>64</mn><mo>=</mo><mn>2</mn><mo separator="true">,</mo><mn>048</mn></mrow><annotation encoding="application/x-tex">32\times64=2,048</annotation></semantics></math></div>
+<p>个寄存器。</p>
+<p>仅考虑总容量，最多容纳：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mfrac><mrow><mn>65</mn><mo separator="true">,</mo><mn>536</mn></mrow><mrow><mn>2</mn><mo separator="true">,</mo><mn>048</mn></mrow></mfrac><mo>=</mo><mn>32</mn></mrow><annotation encoding="application/x-tex">\frac{65,536}{2,048}=32</annotation></semantics></math></div>
+<p>个这样的 Warp。</p>
+<p>如果每线程使用 128 个寄存器，该上限变为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mfrac><mrow><mn>65</mn><mo separator="true">,</mo><mn>536</mn></mrow><mrow><mn>32</mn><mo>×</mo><mn>128</mn></mrow></mfrac><mo>=</mo><mn>16</mn></mrow><annotation encoding="application/x-tex">\frac{65,536}{32\times128}=16</annotation></semantics></math></div>
+<p>个 Warp。</p>
+<p>实际驻留数量还受 Block 大小、分配粒度、SM 内资源分区以及其他硬件限制影响。这里的算式只用于展示一种资源关系：</p>
+<p><strong>给每个线程保留更多数据，可能提高单线程的数据复用，却减少同时驻留的线程数量。</strong></p>
+<p>这就是寄存器使用与并行度之间的基本权衡。</p>
+<h3 id="2-3-Local-Memory-与-Register-Spilling">2.3 Local Memory 与 Register Spilling</h3>
+<p>当寄存器需求超过编译器允许使用的数量时，编译器可能生成额外的保存与恢复操作，这称为 <strong>Register Spilling</strong>。</p>
+<p>在常规编译路径中，溢出数据通常进入 Local Memory。Local 访问可能命中缓存，但仍然增加了访存指令、依赖和存储系统压力。</p>
+<p>Local Memory 也不只来自 spilling。较大的局部数组、不能有效静态索引的数组等，同样可能被放入 Local Memory。</p>
+<p>因此：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mtext>Local Memory 使用量</mtext><mo mathvariant="normal">≠</mo><mtext>寄存器溢出量</mtext></mrow><annotation encoding="application/x-tex">\text{Local Memory 使用量}
+\neq
+\text{寄存器溢出量}</annotation></semantics></math></div>
+<p>此外，通常是编译器先决定寄存器需求，硬件再据此限制驻留数量。不能理解成“运行时多塞进一个 Warp，把其他 Warp 的寄存器挤到显存里”。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html?utm_source=chatgpt.com">CUDA Programming Guide</a></p>
+<blockquote>
+<p>**版本补充：**CUDA 13.0 引入需要显式启用的 Shared Memory Register Spilling，可先利用 Shared Memory 保存部分溢出数据。因此，“所有 spilling 都必然进入 Local Memory”并不是无条件成立的说法。<a target="_blank" rel="noopener" href="https://developer.nvidia.com/blog/how-to-improve-cuda-kernel-performance-with-shared-memory-register-spilling?utm_source=chatgpt.com">NVIDIA Technical Blog</a></p>
+</blockquote>
+<h2 id="3-Shared-Memory：让一个-Block-合作管理数据">3. Shared Memory：让一个 Block 合作管理数据</h2>
+<p>L1 Cache 由硬件管理；Shared Memory 允许程序明确安排：</p>
+<ul>
+<li>加载哪些数据；</li>
+<li>放在哪里；</li>
+<li>由哪些线程使用；</li>
+<li>在什么时刻覆盖。</li>
+</ul>
+<p>典型使用过程是：</p>
+<ol>
+<li>Block 内线程分工，从 Global Memory 读取一批数据。</li>
+<li>将数据写入该 Block 的 Shared Memory。</li>
+<li>同步，确保需要的数据已经准备好。</li>
+<li>多个线程复用这批数据。</li>
+<li>确认本轮读取结束后，覆盖为下一批数据。</li>
+</ol>
+<p>这不仅能够减少重复读取，还能完成<strong>数据重排</strong>：先按有利于 Global Memory 的方式加载，再按有利于计算的方式读取。<a target="_blank" rel="noopener" href="https://developer.nvidia.com/blog/using-shared-memory-cuda-cc/?utm_source=chatgpt.com">NVIDIA Technical Blog</a></p>
+<h3 id="3-1-Shared-Memory-按-Block-分配">3.1 Shared Memory 按 Block 分配</h3>
+<p>例如：</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">__shared__ <span class="type">float</span> tile[<span class="number">16</span>][<span class="number">16</span>];</span><br></pre></td></tr></table></figure>
+<p>该数组占用：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mn>16</mn><mo>×</mo><mn>16</mn><mo>×</mo><mn>4</mn><mo>=</mo><mn>1</mn><mo separator="true">,</mo><mn>024</mn><mtext> </mtext><mrow><mi mathvariant="normal">B</mi><mi mathvariant="normal">y</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">s</mi></mrow></mrow><annotation encoding="application/x-tex">16\times16\times4
+=
+1,024\ \mathrm{Bytes}</annotation></semantics></math></div>
+<p>每个 Block 都拥有自己的独立实例。两个 Block 即使驻留在同一个 SM，也不会因为变量名字相同而共享同一个数组。</p>
+<p>本文讨论普通 Block。支持 Thread Block Cluster 的架构还提供 Distributed Shared Memory，但它有专门的访问和同步规则，不能套用普通 Block 的默认模型。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html?utm_source=chatgpt.com">CUDA Programming Guide</a></p>
+<h3 id="3-2-两次同步分别保护什么？">3.2 两次同步分别保护什么？</h3>
+<p>循环处理多个 Tile 时，经常会看到两次 <code>__syncthreads()</code>：</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 协作填充本轮 Shared Memory</span></span><br><span class="line"><span class="built_in">load_tile</span>();</span><br><span class="line">__syncthreads();</span><br><span class="line"></span><br><span class="line"><span class="comment">// 消费本轮数据</span></span><br><span class="line"><span class="built_in">compute_tile</span>();</span><br><span class="line">__syncthreads();</span><br></pre></td></tr></table></figure>
+<p>这里是流程伪代码。</p>
+<p>第一次同步保护<strong>生产完成</strong>：某个线程需要读取其他线程加载的数据，必须等它们写完。</p>
+<p>第二次同步保护<strong>消费完成</strong>：较快的线程不能提前覆盖 Shared Memory，否则较慢的线程可能仍在读取上一轮 Tile。</p>
+<p>因此，对这种整 Block 协作的算法，边界线程通常也必须参加加载与同步。</p>
+<p>常见的正确写法是：</p>
+<ul>
+<li>越界加载补零；</li>
+<li>所有线程参与同步；</li>
+<li>最终输出有条件写回。</li>
+</ul>
+<p>不能简单地在循环前根据输出坐标提前 <code>return</code>。那些不负责有效输出的线程，仍可能承担其他线程需要的数据加载任务。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/advanced-kernel-programming.html?utm_source=chatgpt.com">CUDA Programming Guide</a></p>
+<h2 id="4-Bank-Conflict：Shared-Memory-也有并行访问约束">4. Bank Conflict：Shared Memory 也有并行访问约束</h2>
+<p>Shared Memory 是片上存储，但并不是任意访问模式都能获得同样的吞吐量。</p>
+<p>为了并行服务请求，Shared Memory 被划分为多个 <strong>Bank</strong>。</p>
+<p>理解 Bank Conflict 时，可以先限定为常见的简单模型：</p>
+<ul>
+<li>32 个 Bank；</li>
+<li>连续的 32-bit 字映射到连续 Bank；</li>
+<li>Warp 中每个线程执行一次标量 FP32 访问。</li>
+</ul>
+<p>在这个模型下，若 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>i</mi></mrow><annotation encoding="application/x-tex">i</annotation></semantics></math> 为相对某个 Bank 对齐起点的 32-bit 字索引：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>b</mi><mi>a</mi><mi>n</mi><mi>k</mi><mo stretchy="false">(</mo><mi>i</mi><mo stretchy="false">)</mo><mo>=</mo><mi>i</mi><mtext> </mtext><mo lspace="0.22em" rspace="0.22em"><mrow><mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi></mrow></mo><mtext> </mtext><mn>32</mn></mrow><annotation encoding="application/x-tex">bank(i)=i\bmod32</annotation></semantics></math></div>
+<h3 id="4-1-为什么读取一列可能产生严重冲突？">4.1 为什么读取一列可能产生严重冲突？</h3>
+<p>设数组按 C/C++ 行优先排列：</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">__shared__ <span class="type">float</span> tile[<span class="number">32</span>][<span class="number">32</span>];</span><br></pre></td></tr></table></figure>
+<p>让 Warp 内第 <code>lane</code> 个线程读取：</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">tile[lane][<span class="number">0</span>]</span><br></pre></td></tr></table></figure>
+<p>相对数组起点的字偏移为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>o</mi><mi>f</mi><mi>f</mi><mi>s</mi><mi>e</mi><mi>t</mi><mo stretchy="false">(</mo><mi>l</mi><mi>a</mi><mi>n</mi><mi>e</mi><mo stretchy="false">)</mo><mo>=</mo><mn>32</mn><mo>×</mo><mi>l</mi><mi>a</mi><mi>n</mi><mi>e</mi></mrow><annotation encoding="application/x-tex">offset(lane)=32\times lane</annotation></semantics></math></div>
+<p>对应的相对 Bank 编号：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>b</mi><mi>a</mi><mi>n</mi><mi>k</mi><mo stretchy="false">(</mo><mi>l</mi><mi>a</mi><mi>n</mi><mi>e</mi><mo stretchy="false">)</mo><mo>=</mo><mo stretchy="false">(</mo><mn>32</mn><mo>×</mo><mi>l</mi><mi>a</mi><mi>n</mi><mi>e</mi><mo stretchy="false">)</mo><mtext> </mtext><mo lspace="0.22em" rspace="0.22em"><mrow><mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi></mrow></mo><mtext> </mtext><mn>32</mn><mo>=</mo><mn>0</mn></mrow><annotation encoding="application/x-tex">bank(lane)
+=
+(32\times lane)\bmod32
+=
+0</annotation></semantics></math></div>
+<p>于是 32 个线程访问同一个 Bank 的不同位置。在该模型下，这是 <strong>32 路 Bank Conflict</strong>，需要拆成更多次无冲突访问。</p>
+<h3 id="4-2-为什么增加一列就能解决？">4.2 为什么增加一列就能解决？</h3>
+<p>将数组改为：</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">__shared__ <span class="type">float</span> tile[<span class="number">32</span>][<span class="number">33</span>];</span><br></pre></td></tr></table></figure>
+<p>相同列访问对应：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>b</mi><mi>a</mi><mi>n</mi><mi>k</mi><mo stretchy="false">(</mo><mi>l</mi><mi>a</mi><mi>n</mi><mi>e</mi><mo stretchy="false">)</mo><mo>=</mo><mo stretchy="false">(</mo><mn>33</mn><mo>×</mo><mi>l</mi><mi>a</mi><mi>n</mi><mi>e</mi><mo stretchy="false">)</mo><mtext> </mtext><mo lspace="0.22em" rspace="0.22em"><mrow><mi mathvariant="normal">m</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">d</mi></mrow></mo><mtext> </mtext><mn>32</mn><mo>=</mo><mi>l</mi><mi>a</mi><mi>n</mi><mi>e</mi></mrow><annotation encoding="application/x-tex">bank(lane)
+=
+(33\times lane)\bmod32
+=
+lane</annotation></semantics></math></div>
+<p>于是每个线程落入不同 Bank。</p>
+<table>
+<thead>
+<tr>
+<th style="text-align:right">Lane</th>
+<th style="text-align:right">32 列时的字偏移</th>
+<th style="text-align:right">相对 Bank</th>
+<th style="text-align:right">33 列时的字偏移</th>
+<th style="text-align:right">相对 Bank</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+</tr>
+<tr>
+<td style="text-align:right">1</td>
+<td style="text-align:right">32</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">33</td>
+<td style="text-align:right">1</td>
+</tr>
+<tr>
+<td style="text-align:right">2</td>
+<td style="text-align:right">64</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">66</td>
+<td style="text-align:right">2</td>
+</tr>
+<tr>
+<td style="text-align:right">3</td>
+<td style="text-align:right">96</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">99</td>
+<td style="text-align:right">3</td>
+</tr>
+<tr>
+<td style="text-align:right">31</td>
+<td style="text-align:right">992</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">1,023</td>
+<td style="text-align:right">31</td>
+</tr>
+</tbody>
+</table>
+<p>如果数组起始 Bank 不是 0，所有编号整体平移，结论不变。</p>
+<p>这就是经典矩阵转置代码使用 <code>tile[32][33]</code> 的原因：<strong>Padding 改变的是地址到 Bank 的映射。</strong><a target="_blank" rel="noopener" href="https://developer.nvidia.com/blog/efficient-matrix-transpose-cuda-cc/?utm_source=chatgpt.com">NVIDIA Technical Blog</a></p>
+<p>还需要区分两种访问：</p>
+<ul>
+<li>多线程读取<strong>同一个字</strong>，可以通过广播服务。</li>
+<li>多线程访问<strong>同一个 Bank 的不同字</strong>，可能产生冲突。</li>
+</ul>
+<p>多个线程无同步地写同一位置，则涉及数据竞争，不能拿读广播来解释。</p>
+<p>上述公式也不应直接套到所有 64/128-bit 访问或矩阵加载指令上，还需要考虑实际指令如何拆分请求。</p>
+<h2 id="5-L1、L2-与-Global-Memory：缓存怎样减少显存访问">5. L1、L2 与 Global Memory：缓存怎样减少显存访问</h2>
+<h3 id="5-1-L1-与-Shared-Memory-是不同的管理方式">5.1 L1 与 Shared Memory 是不同的管理方式</h3>
+<p>L1 Cache 根据访问自动缓存数据，Shared Memory 则由程序显式组织。它们可以服务于相似的局部性需求，但接口和使用方式不同。</p>
+<p>在采用统一片上资源的 NVIDIA 架构中，L1 与 Shared Memory 还会共享部分物理容量。增大 Shared Memory 配置，可能改变可供 L1 使用的容量。</p>
+<p>因此，Shared Memory 大小、缓存行为和驻留 Block 数量并非完全独立。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/ampere-tuning-guide/index.html?utm_source=chatgpt.com">Ampere Tuning Guide 13.5 documentation</a></p>
+<p>这也意味着，“数据放入 Shared Memory 就一定更快”并不成立。</p>
+<p>如果数据只读一次，额外的 Shared Memory 写入、读取和同步可能得不偿失；如果已有缓存复用很好，显式搬运的收益也可能很小。</p>
+<h3 id="5-2-L2-可以服务多个-SM-的复用">5.2 L2 可以服务多个 SM 的复用</h3>
+<p>L2 是多个 SM 共享的缓存。一个 SM 请求的数据，如果仍在 L2 中，另一个 SM 后续访问就可能避免到达设备 DRAM。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html?utm_source=chatgpt.com">CUDA Programming Guide</a></p>
+<p>因此，评估一个 Kernel 的显存流量时，不能把源码中每次 Global Load 都当成一次 DRAM 读取。</p>
+<h3 id="5-3-普通搬运与异步搬运">5.3 普通搬运与异步搬运</h3>
+<p>普通代码：</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">shared_tile[local_idx] = global_data[global_idx];</span><br></pre></td></tr></table></figure>
+<p>可以概念化为：</p>
+<ol>
+<li>从 Global Memory 加载到临时寄存器。</li>
+<li>把寄存器中的值写入 Shared Memory。</li>
+</ol>
+<p>但这不是所有硬件路径的必要步骤。</p>
+<p>支持硬件加速的 Global-to-Shared 异步复制，可以避免中间寄存器，并允许数据搬运与其他工作重叠。Ampere 是提供这种能力的典型架构。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/ampere-tuning-guide/index.html?utm_source=chatgpt.com">Ampere Tuning Guide 13.5 documentation</a></p>
+<p>这也解释了高性能 GEMM 为什么经常使用多级缓冲：在计算当前 Tile 时，提前搬运下一组输入。</p>
+<h2 id="6-Memory-Coalescing：搬回的数据究竟用了多少？">6. Memory Coalescing：搬回的数据究竟用了多少？</h2>
+<p>Bank Conflict 讨论 Shared Memory 的 Bank 分布；Memory Coalescing 讨论一个 Warp 的 Global Memory 访问如何合并。</p>
+<p>以 Compute Capability 6.0 及之后架构常用的 <strong>32-byte 访问段模型</strong>为例，考虑同一个 Warp 的一条加载指令。</p>
+<p>32 个线程各读取一个 FP32 元素，有效数据共：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mn>32</mn><mo>×</mo><mn>4</mn><mo>=</mo><mn>128</mn><mtext> </mtext><mrow><mi mathvariant="normal">B</mi><mi mathvariant="normal">y</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">s</mi></mrow></mrow><annotation encoding="application/x-tex">32\times4=128\ \mathrm{Bytes}</annotation></semantics></math></div>
+<p>若起始地址按 32 Bytes 对齐，且地址连续，就覆盖 4 个 32-byte 段。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/?utm_source=chatgpt.com">docs.nvidia.com</a></p>
+<p>对比两种模式：</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 连续访问，lane 范围为 0..31</span></span><br><span class="line"><span class="type">float</span> x = data[base + lane];</span><br><span class="line"></span><br><span class="line"><span class="comment">// 大跨度访问</span></span><br><span class="line"><span class="type">float</span> y = data[base + lane * <span class="number">32</span>];</span><br></pre></td></tr></table></figure>
+<p>在基址对齐的假设下：</p>
+<table>
+<thead>
+<tr>
+<th>模式</th>
+<th style="text-align:right">有效数据</th>
+<th style="text-align:right">覆盖的 32-byte 段数</th>
+<th style="text-align:right">段总字节数</th>
+<th style="text-align:right">有效字节占比</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>连续读取 32 个 float</td>
+<td style="text-align:right">128 B</td>
+<td style="text-align:right">4</td>
+<td style="text-align:right">128 B</td>
+<td style="text-align:right">100%</td>
+</tr>
+<tr>
+<td>相邻线程相隔 32 个 float</td>
+<td style="text-align:right">128 B</td>
+<td style="text-align:right">32</td>
+<td style="text-align:right">1,024 B</td>
+<td style="text-align:right">12.5%</td>
+</tr>
+</tbody>
+</table>
+<p>这说明，读取相同数量的有效元素，也可能给内存系统造成明显不同的压力。</p>
+<p>但这里的“访问段”不能直接等同于最终的 HBM/GDDR 事务。缓存命中、下层合并和其他请求的复用，会改变实际 DRAM 流量。</p>
+<p>另外，合并访问不要求 Lane 编号严格对应递增地址。如果地址顺序被打乱，但仍然覆盖相同的四个访问段，也可以保持良好合并。</p>
+<p><strong>真正重要的是这条 Warp 访存指令覆盖了多少访问段，以及搬回的数据有多少被使用。</strong></p>
+<h2 id="7-带宽与延迟：两种不同的内存瓶颈">7. 带宽与延迟：两种不同的内存瓶颈</h2>
+<p>“Kernel 在等待内存”至少可能对应两种不同情况。</p>
+<table>
+<thead>
+<tr>
+<th>情况</th>
+<th>主要问题</th>
+<th>常见优化方向</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>带宽受限</td>
+<td>单位时间需要搬运的数据过多</td>
+<td>减少流量、改善合并、提高复用</td>
+</tr>
+<tr>
+<td>延迟隐藏不足</td>
+<td>单次等待没有足够独立工作覆盖</td>
+<td>增加可执行 Warp、提高指令并行度、流水化</td>
+</tr>
+</tbody>
+</table>
+<p>一个 SM 可以驻留多个 Warp。某个 Warp 等待数据时，调度器可以发射其他就绪 Warp 的指令。</p>
+<p>但是，如果所有驻留 Warp 都在等待依赖或同步，驻留数量再高，也不代表有足够的指令可发射。</p>
+<p>因此要区分：</p>
+<ul>
+<li><strong>Resident / Active Warps</strong>：已经占用驻留资源。</li>
+<li><strong>Eligible Warps</strong>：当前具备发射条件。</li>
+<li><strong>Issued Warps</strong>：调度器实际选择并发射了指令。</li>
+</ul>
+<p>分析延迟隐藏时，应把这几个层次结合起来看。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html?utm_source=chatgpt.com">NsightCompute</a></p>
+<p>反过来，如果内存带宽已经充分利用，增加更多请求并不能突破带宽上限。此时应该重点考虑减少每单位有效计算需要搬运的字节数。</p>
+<h2 id="8-Roofline：从数据搬运量推导性能上界">8. Roofline：从数据搬运量推导性能上界</h2>
+<h3 id="8-1-算术强度必须说明统计层级">8.1 算术强度必须说明统计层级</h3>
+<p>Arithmetic Intensity，简称 <strong>AI</strong>，表示每搬运一个 Byte，完成多少浮点运算：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>A</mi><mi>I</mi><mo>=</mo><mfrac><mrow><mi>F</mi><mi>L</mi><mi>O</mi><mi>P</mi><mi>s</mi></mrow><mrow><mi>B</mi><mi>y</mi><mi>t</mi><mi>e</mi><mi>s</mi></mrow></mfrac></mrow><annotation encoding="application/x-tex">AI=\frac{FLOPs}{Bytes}</annotation></semantics></math></div>
+<p>这里：</p>
+<ul>
+<li>FLOPs 表示运算次数。</li>
+<li>FLOP/s 表示运算速度。</li>
+</ul>
+<p>更严谨地，对于某一存储层级 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi mathvariant="normal">ℓ</mi></mrow><annotation encoding="application/x-tex">\ell</annotation></semantics></math>：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>A</mi><msub><mi>I</mi><mi mathvariant="normal">ℓ</mi></msub><mo>=</mo><mfrac><mi>F</mi><msub><mi>Q</mi><mi mathvariant="normal">ℓ</mi></msub></mfrac></mrow><annotation encoding="application/x-tex">AI_{\ell}=\frac{F}{Q_{\ell}}</annotation></semantics></math></div>
+<p>其中：</p>
+<ul>
+<li><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>F</mi></mrow><annotation encoding="application/x-tex">F</annotation></semantics></math>：运算量。</li>
+<li><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>Q</mi><mi mathvariant="normal">ℓ</mi></msub></mrow><annotation encoding="application/x-tex">Q_{\ell}</annotation></semantics></math>：穿过该存储层级的数据量。</li>
+</ul>
+<p>例如分析设备 DRAM 带宽时，应使用 DRAM 流量，不能直接使用源码中的加载字节总和。<a target="_blank" rel="noopener" href="https://developer.nvidia.com/blog/accelerating-hpc-applications-with-nsight-compute-roofline-analysis/?utm_source=chatgpt.com">NVIDIA Technical Blog</a></p>
+<h3 id="8-2-从向量加法理解低算术强度">8.2 从向量加法理解低算术强度</h3>
+<p>对 FP32 向量加法：</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">C[i] = A[i] + B[i];</span><br></pre></td></tr></table></figure>
+<p>每个输出元素对应：</p>
+<ul>
+<li>读取 A：4 Bytes；</li>
+<li>读取 B：4 Bytes；</li>
+<li>写入 C：4 Bytes；</li>
+<li>执行 1 次加法。</li>
+</ul>
+<p>因此逻辑算术强度为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>A</mi><msub><mi>I</mi><mrow><mi mathvariant="normal">l</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">g</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">c</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">l</mi></mrow></msub><mo>=</mo><mfrac><mn>1</mn><mn>12</mn></mfrac><mo>≈</mo><mn>0.0833</mn><mtext> </mtext><mrow><mi mathvariant="normal">F</mi><mi mathvariant="normal">L</mi><mi mathvariant="normal">O</mi><mi mathvariant="normal">P</mi><mi mathvariant="normal">/</mi><mi mathvariant="normal">B</mi><mi mathvariant="normal">y</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">e</mi></mrow></mrow><annotation encoding="application/x-tex">AI_{\mathrm{logical}}
+=
+\frac{1}{12}
+\approx0.0833\ \mathrm{FLOP/Byte}</annotation></semantics></math></div>
+<p>这个值说明，每完成很少的计算，就需要读取和写入一批数据。</p>
+<p>只有进一步假定没有相关缓存复用、访问高效且额外流量可忽略时，才可以用这 12 Bytes 近似 DRAM 流量。</p>
+<h3 id="8-3-Roofline-是上界，不是实际性能等式">8.3 Roofline 是上界，不是实际性能等式</h3>
+<p>设：</p>
+<ul>
+<li>计算峰值为 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>P</mi><mrow><mi mathvariant="normal">p</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">k</mi></mrow></msub></mrow><annotation encoding="application/x-tex">P_{\mathrm{peak}}</annotation></semantics></math>；</li>
+<li>分析层级的带宽上限为 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>B</mi><msub><mi>W</mi><mi mathvariant="normal">ℓ</mi></msub></mrow><annotation encoding="application/x-tex">BW_{\ell}</annotation></semantics></math>；</li>
+<li>执行时间为 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>t</mi></mrow><annotation encoding="application/x-tex">t</annotation></semantics></math>。</li>
+</ul>
+<p>至少需要满足：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>t</mi><mo>≥</mo><mi>max</mi><mo>⁡</mo><mrow><mo fence="true">(</mo><mfrac><mi>F</mi><msub><mi>P</mi><mrow><mi mathvariant="normal">p</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">k</mi></mrow></msub></mfrac><mo separator="true">,</mo><mfrac><msub><mi>Q</mi><mi mathvariant="normal">ℓ</mi></msub><mrow><mi>B</mi><msub><mi>W</mi><mi mathvariant="normal">ℓ</mi></msub></mrow></mfrac><mo fence="true">)</mo></mrow></mrow><annotation encoding="application/x-tex">t\ge
+\max\left(
+\frac{F}{P_{\mathrm{peak}}},
+\frac{Q_{\ell}}{BW_{\ell}}
+\right)</annotation></semantics></math></div>
+<p>因此：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>P</mi><mrow><mi mathvariant="normal">a</mi><mi mathvariant="normal">c</mi><mi mathvariant="normal">h</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">v</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">d</mi></mrow></msub><mo>=</mo><mfrac><mi>F</mi><mi>t</mi></mfrac><mo>≤</mo><mi>min</mi><mo>⁡</mo><mrow><mo fence="true">(</mo><msub><mi>P</mi><mrow><mi mathvariant="normal">p</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">k</mi></mrow></msub><mo separator="true">,</mo><mi>B</mi><msub><mi>W</mi><mi mathvariant="normal">ℓ</mi></msub><mo>×</mo><mi>A</mi><msub><mi>I</mi><mi mathvariant="normal">ℓ</mi></msub><mo fence="true">)</mo></mrow></mrow><annotation encoding="application/x-tex">P_{\mathrm{achieved}}
+=
+\frac{F}{t}
+\le
+\min\left(
+P_{\mathrm{peak}},
+BW_{\ell}\times AI_{\ell}
+\right)</annotation></semantics></math></div>
+<p>斜线上界来自带宽，水平上界来自计算能力。这就是 Roofline 的基本含义。<a target="_blank" rel="noopener" href="https://developer.nvidia.com/blog/accelerating-hpc-applications-with-nsight-compute-roofline-analysis/?utm_source=chatgpt.com">NVIDIA Technical Blog</a></p>
+<p>假设某设备对应计算路径的峰值为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mn>60</mn><mtext> </mtext><mrow><mi mathvariant="normal">T</mi><mi mathvariant="normal">F</mi><mi mathvariant="normal">L</mi><mi mathvariant="normal">O</mi><mi mathvariant="normal">P</mi><mi mathvariant="normal">/</mi><mi mathvariant="normal">s</mi></mrow></mrow><annotation encoding="application/x-tex">60\ \mathrm{TFLOP/s}</annotation></semantics></math></div>
+<p>设备 DRAM 带宽为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mn>1.5</mn><mtext> </mtext><mrow><mi mathvariant="normal">T</mi><mi mathvariant="normal">B</mi><mi mathvariant="normal">/</mi><mi mathvariant="normal">s</mi></mrow></mrow><annotation encoding="application/x-tex">1.5\ \mathrm{TB/s}</annotation></semantics></math></div>
+<p>那么转折点为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>A</mi><msub><mi>I</mi><mrow><mi mathvariant="normal">r</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">d</mi><mi mathvariant="normal">g</mi><mi mathvariant="normal">e</mi></mrow></msub><mo>=</mo><mfrac><mn>60</mn><mn>1.5</mn></mfrac><mo>=</mo><mn>40</mn><mtext> </mtext><mrow><mi mathvariant="normal">F</mi><mi mathvariant="normal">L</mi><mi mathvariant="normal">O</mi><mi mathvariant="normal">P</mi><mi mathvariant="normal">/</mi><mi mathvariant="normal">B</mi><mi mathvariant="normal">y</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">e</mi></mrow></mrow><annotation encoding="application/x-tex">AI_{\mathrm{ridge}}
+=
+\frac{60}{1.5}
+=
+40\ \mathrm{FLOP/Byte}</annotation></semantics></math></div>
+<table>
+<thead>
+<tr>
+<th style="text-align:right">DRAM 算术强度</th>
+<th style="text-align:right">带宽上界</th>
+<th style="text-align:right">计算峰值</th>
+<th style="text-align:right">简化 Roofline 上界</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:right">1/12 FLOP/B</td>
+<td style="text-align:right">0.125 TFLOP/s</td>
+<td style="text-align:right">60 TFLOP/s</td>
+<td style="text-align:right">0.125 TFLOP/s</td>
+</tr>
+<tr>
+<td style="text-align:right">4 FLOP/B</td>
+<td style="text-align:right">6 TFLOP/s</td>
+<td style="text-align:right">60 TFLOP/s</td>
+<td style="text-align:right">6 TFLOP/s</td>
+</tr>
+<tr>
+<td style="text-align:right">16 FLOP/B</td>
+<td style="text-align:right">24 TFLOP/s</td>
+<td style="text-align:right">60 TFLOP/s</td>
+<td style="text-align:right">24 TFLOP/s</td>
+</tr>
+<tr>
+<td style="text-align:right">40 FLOP/B</td>
+<td style="text-align:right">60 TFLOP/s</td>
+<td style="text-align:right">60 TFLOP/s</td>
+<td style="text-align:right">60 TFLOP/s</td>
+</tr>
+<tr>
+<td style="text-align:right">80 FLOP/B</td>
+<td style="text-align:right">120 TFLOP/s</td>
+<td style="text-align:right">60 TFLOP/s</td>
+<td style="text-align:right">60 TFLOP/s</td>
+</tr>
+</tbody>
+</table>
+<p>这些数值是指定假设下的上界。实测性能可能远低于它们，原因包括依赖链、同步、指令发射、低并行度或其他存储层级的瓶颈。</p>
+<p>因此，<strong>AI 低于转折点，不等于实测 Kernel 已经跑满显存带宽。</strong></p>
+<p>使用 Roofline 时，至少保持两种口径一致：</p>
+<ol>
+<li><strong>带宽和流量属于同一存储层级。</strong></li>
+<li><strong>峰值算力和 Kernel 使用相同的数据类型与计算路径。</strong></li>
+</ol>
+<p>不能拿低精度 Tensor Core 峰值，评价一个普通 FP32 标量运算 Kernel 的利用率。</p>
+<h2 id="9-Tiled-GEMM：把内存体系变成具体代码">9. Tiled GEMM：把内存体系变成具体代码</h2>
+<p>考虑行优先存储的矩阵：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>A</mi><mo>∈</mo><msup><mi mathvariant="double-struck">R</mi><mrow><mi>M</mi><mo>×</mo><mi>K</mi></mrow></msup></mrow><annotation encoding="application/x-tex">A\in\mathbb{R}^{M\times K}</annotation></semantics></math></div>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>B</mi><mo>∈</mo><msup><mi mathvariant="double-struck">R</mi><mrow><mi>K</mi><mo>×</mo><mi>N</mi></mrow></msup></mrow><annotation encoding="application/x-tex">B\in\mathbb{R}^{K\times N}</annotation></semantics></math></div>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>C</mi><mo>∈</mo><msup><mi mathvariant="double-struck">R</mi><mrow><mi>M</mi><mo>×</mo><mi>N</mi></mrow></msup></mrow><annotation encoding="application/x-tex">C\in\mathbb{R}^{M\times N}</annotation></semantics></math></div>
+<p>计算：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>C</mi><mo>=</mo><mi>A</mi><mi>B</mi></mrow><annotation encoding="application/x-tex">C=AB</annotation></semantics></math></div>
+<p>其中：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>C</mi><mrow><mi>i</mi><mi>j</mi></mrow></msub><mo>=</mo><munderover><mo>∑</mo><mrow><mi>k</mi><mo>=</mo><mn>0</mn></mrow><mrow><mi>K</mi><mo>−</mo><mn>1</mn></mrow></munderover><msub><mi>A</mi><mrow><mi>i</mi><mi>k</mi></mrow></msub><msub><mi>B</mi><mrow><mi>k</mi><mi>j</mi></mrow></msub></mrow><annotation encoding="application/x-tex">C_{ij}
+=
+\sum_{k=0}^{K-1}A_{ik}B_{kj}</annotation></semantics></math></div>
+<p>本文实现采用 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>16</mn><mo>×</mo><mn>16</mn></mrow><annotation encoding="application/x-tex">16\times16</annotation></semantics></math> 的输出 Tile：一个 Block 有 256 个线程，每线程负责一个输出元素。</p>
+<h3 id="9-1-输入-Tile-与输出-Tile-的关系">9.1 输入 Tile 与输出 Tile 的关系</h3>
+<p>一个 Block 固定负责 C 中的一块区域，再沿 K 方向分阶段累加：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>C</mi><mrow><mi mathvariant="normal">t</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">l</mi><mi mathvariant="normal">e</mi></mrow></msub><mo>=</mo><munder><mo>∑</mo><mi>p</mi></munder><msub><mi>A</mi><mrow><mrow><mi mathvariant="normal">t</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">l</mi><mi mathvariant="normal">e</mi></mrow><mo separator="true">,</mo><mi>p</mi></mrow></msub><msub><mi>B</mi><mrow><mi>p</mi><mo separator="true">,</mo><mrow><mi mathvariant="normal">t</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">l</mi><mi mathvariant="normal">e</mi></mrow></mrow></msub></mrow><annotation encoding="application/x-tex">C_{\mathrm{tile}}
+=
+\sum_p
+A_{\mathrm{tile},p}
+B_{p,\mathrm{tile}}</annotation></semantics></math></div>
+<p>每个阶段协作加载一个 A Tile 和一个 B Tile：</p>
+<ul>
+<li>A 中的元素被多个输出列使用。</li>
+<li>B 中的元素被多个输出行使用。</li>
+</ul>
+<p>这就是 Shared Memory 数据复用的来源。</p>
+<p>这里的 Tile 是数据和计算的分块，Block 是线程集合。当前示例把二者建立对应关系，但并不要求所有实现都“一线程一个输出”。</p>
+<h3 id="9-2-完整-Kernel-与启动函数">9.2 完整 Kernel 与启动函数</h3>
+<p>下面代码计算 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>C</mi><mo>=</mo><mi>A</mi><mi>B</mi></mrow><annotation encoding="application/x-tex">C=AB</annotation></semantics></math>，不读取 C 的旧值，包含边界补零。</p>
+<p>假定数组位于有效设备内存，尺寸在设备支持范围内，输出 C 不与输入 A/B 重叠。</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br><span class="line">23</span><br><span class="line">24</span><br><span class="line">25</span><br><span class="line">26</span><br><span class="line">27</span><br><span class="line">28</span><br><span class="line">29</span><br><span class="line">30</span><br><span class="line">31</span><br><span class="line">32</span><br><span class="line">33</span><br><span class="line">34</span><br><span class="line">35</span><br><span class="line">36</span><br><span class="line">37</span><br><span class="line">38</span><br><span class="line">39</span><br><span class="line">40</span><br><span class="line">41</span><br><span class="line">42</span><br><span class="line">43</span><br><span class="line">44</span><br><span class="line">45</span><br><span class="line">46</span><br><span class="line">47</span><br><span class="line">48</span><br><span class="line">49</span><br><span class="line">50</span><br><span class="line">51</span><br><span class="line">52</span><br><span class="line">53</span><br><span class="line">54</span><br><span class="line">55</span><br><span class="line">56</span><br><span class="line">57</span><br><span class="line">58</span><br><span class="line">59</span><br><span class="line">60</span><br><span class="line">61</span><br><span class="line">62</span><br><span class="line">63</span><br><span class="line">64</span><br><span class="line">65</span><br><span class="line">66</span><br><span class="line">67</span><br><span class="line">68</span><br><span class="line">69</span><br><span class="line">70</span><br><span class="line">71</span><br><span class="line">72</span><br><span class="line">73</span><br><span class="line">74</span><br><span class="line">75</span><br></pre></td><td class="code"><pre><span class="line"><span class="meta">#<span class="keyword">include</span> <span class="string">&lt;cuda_runtime.h&gt;</span></span></span><br><span class="line"><span class="meta">#<span class="keyword">include</span> <span class="string">&lt;cstddef&gt;</span></span></span><br><span class="line"></span><br><span class="line"><span class="keyword">constexpr</span> <span class="type">int</span> TILE = <span class="number">16</span>;</span><br><span class="line"></span><br><span class="line"><span class="function">__global__ <span class="type">void</span> <span class="title">tiled_gemm</span><span class="params">(</span></span></span><br><span class="line"><span class="params"><span class="function">    <span class="type">const</span> <span class="type">float</span>* A,</span></span></span><br><span class="line"><span class="params"><span class="function">    <span class="type">const</span> <span class="type">float</span>* B,</span></span></span><br><span class="line"><span class="params"><span class="function">    <span class="type">float</span>* C,</span></span></span><br><span class="line"><span class="params"><span class="function">    <span class="type">int</span> M,</span></span></span><br><span class="line"><span class="params"><span class="function">    <span class="type">int</span> N,</span></span></span><br><span class="line"><span class="params"><span class="function">    <span class="type">int</span> K</span></span></span><br><span class="line"><span class="params"><span class="function">)</span> </span>&#123;</span><br><span class="line">    __shared__ <span class="type">float</span> As[TILE][TILE];</span><br><span class="line">    __shared__ <span class="type">float</span> Bs[TILE][TILE];</span><br><span class="line"></span><br><span class="line">    <span class="type">const</span> <span class="type">int</span> tx = threadIdx.x;</span><br><span class="line">    <span class="type">const</span> <span class="type">int</span> ty = threadIdx.y;</span><br><span class="line">    <span class="type">const</span> <span class="type">int</span> row = blockIdx.y * TILE + ty;</span><br><span class="line">    <span class="type">const</span> <span class="type">int</span> col = blockIdx.x * TILE + tx;</span><br><span class="line"></span><br><span class="line">    <span class="type">float</span> acc = <span class="number">0.0f</span>;</span><br><span class="line">    <span class="type">const</span> <span class="type">int</span> stages = K / TILE + (K % TILE != <span class="number">0</span>);</span><br><span class="line"></span><br><span class="line">    <span class="keyword">for</span> (<span class="type">int</span> stage = <span class="number">0</span>; stage &lt; stages; ++stage) &#123;</span><br><span class="line">        <span class="type">const</span> <span class="type">int</span> base = stage * TILE;</span><br><span class="line">        <span class="type">const</span> <span class="type">int</span> a_col = base + tx;</span><br><span class="line">        <span class="type">const</span> <span class="type">int</span> b_row = base + ty;</span><br><span class="line"></span><br><span class="line">        As[ty][tx] = (row &lt; M &amp;&amp; a_col &lt; K)</span><br><span class="line">            ? A[<span class="built_in">static_cast</span>&lt;std::<span class="type">size_t</span>&gt;(row) * K + a_col]</span><br><span class="line">            : <span class="number">0.0f</span>;</span><br><span class="line"></span><br><span class="line">        Bs[ty][tx] = (b_row &lt; K &amp;&amp; col &lt; N)</span><br><span class="line">            ? B[<span class="built_in">static_cast</span>&lt;std::<span class="type">size_t</span>&gt;(b_row) * N + col]</span><br><span class="line">            : <span class="number">0.0f</span>;</span><br><span class="line"></span><br><span class="line">        <span class="comment">// 等待本轮输入准备完成</span></span><br><span class="line">        __syncthreads();</span><br><span class="line"></span><br><span class="line">        <span class="keyword">for</span> (<span class="type">int</span> k = <span class="number">0</span>; k &lt; TILE; ++k) &#123;</span><br><span class="line">            acc += As[ty][k] * Bs[k][tx];</span><br><span class="line">        &#125;</span><br><span class="line"></span><br><span class="line">        <span class="comment">// 等待所有线程读完，之后才能覆盖缓冲区</span></span><br><span class="line">        __syncthreads();</span><br><span class="line">    &#125;</span><br><span class="line"></span><br><span class="line">    <span class="keyword">if</span> (row &lt; M &amp;&amp; col &lt; N) &#123;</span><br><span class="line">        C[<span class="built_in">static_cast</span>&lt;std::<span class="type">size_t</span>&gt;(row) * N + col] = acc;</span><br><span class="line">    &#125;</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line"><span class="function">cudaError_t <span class="title">launch_tiled_gemm</span><span class="params">(</span></span></span><br><span class="line"><span class="params"><span class="function">    <span class="type">const</span> <span class="type">float</span>* A,</span></span></span><br><span class="line"><span class="params"><span class="function">    <span class="type">const</span> <span class="type">float</span>* B,</span></span></span><br><span class="line"><span class="params"><span class="function">    <span class="type">float</span>* C,</span></span></span><br><span class="line"><span class="params"><span class="function">    <span class="type">int</span> M,</span></span></span><br><span class="line"><span class="params"><span class="function">    <span class="type">int</span> N,</span></span></span><br><span class="line"><span class="params"><span class="function">    <span class="type">int</span> K,</span></span></span><br><span class="line"><span class="params"><span class="function">    cudaStream_t stream = <span class="literal">nullptr</span></span></span></span><br><span class="line"><span class="params"><span class="function">)</span> </span>&#123;</span><br><span class="line">    <span class="keyword">if</span> (M &lt; <span class="number">0</span> || N &lt; <span class="number">0</span> || K &lt; <span class="number">0</span>) &#123;</span><br><span class="line">        <span class="keyword">return</span> cudaErrorInvalidValue;</span><br><span class="line">    &#125;</span><br><span class="line">    <span class="keyword">if</span> (M == <span class="number">0</span> || N == <span class="number">0</span>) &#123;</span><br><span class="line">        <span class="keyword">return</span> cudaSuccess;</span><br><span class="line">    &#125;</span><br><span class="line"></span><br><span class="line">    <span class="function"><span class="type">const</span> dim3 <span class="title">block</span><span class="params">(TILE, TILE)</span></span>;</span><br><span class="line">    <span class="function"><span class="type">const</span> dim3 <span class="title">grid</span><span class="params">(<span class="number">1</span> + (N - <span class="number">1</span>) / TILE, <span class="number">1</span> + (M - <span class="number">1</span>) / TILE)</span></span>;</span><br><span class="line"></span><br><span class="line">    tiled_gemm&lt;&lt;&lt;grid, block, <span class="number">0</span>, stream&gt;&gt;&gt;(A, B, C, M, N, K);</span><br><span class="line">    <span class="keyword">return</span> <span class="built_in">cudaGetLastError</span>();</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>启动函数返回的是启动阶段的错误状态，不表示异步执行已经完成；调用者还需在同步或读取结果时检查执行错误。</p>
+<p>该文件没有 <code>main</code>，可以编译为目标文件，后面会给出命令。</p>
+<h3 id="9-3-各种内存在哪里发挥作用？">9.3 各种内存在哪里发挥作用？</h3>
+<table>
+<thead>
+<tr>
+<th>代码或资源</th>
+<th>承担的工作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A、B、C 指向的数组</td>
+<td>Global Memory 中的输入输出</td>
+</tr>
+<tr>
+<td><code>As</code>、<code>Bs</code></td>
+<td>Block 内共享、每阶段复用的输入 Tile</td>
+</tr>
+<tr>
+<td><code>acc</code></td>
+<td>线程私有累加值，通常由编译器保存在寄存器中</td>
+</tr>
+<tr>
+<td>L1/L2</td>
+<td>缓存 Global 访问，具体效果由实际访问决定</td>
+</tr>
+<tr>
+<td>两次 <code>__syncthreads()</code></td>
+<td>保护输入准备完成与缓冲区复用</td>
+</tr>
+<tr>
+<td>Block 内 8 个 Warp</td>
+<td>被 SM 调度，执行加载、计算和写回</td>
+</tr>
+</tbody>
+</table>
+<p>两个共享数组共占：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mn>2</mn><mo>×</mo><mn>16</mn><mo>×</mo><mn>16</mn><mo>×</mo><mn>4</mn><mo>=</mo><mn>2</mn><mo separator="true">,</mo><mn>048</mn><mtext> </mtext><mrow><mi mathvariant="normal">B</mi><mi mathvariant="normal">y</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">s</mi></mrow><mo>=</mo><mn>2</mn><mtext> </mtext><mrow><mi mathvariant="normal">K</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">B</mi></mrow></mrow><annotation encoding="application/x-tex">2\times16\times16\times4
+=
+2,048\ \mathrm{Bytes}
+=
+2\ \mathrm{KiB}</annotation></semantics></math></div>
+<p>这个实现使用普通线程级 FP32 运算，没有调用 Tensor Core 的矩阵运算接口。</p>
+<h3 id="9-4-一个-Warp-在二维-Block-中怎样分布？">9.4 一个 Warp 在二维 Block 中怎样分布？</h3>
+<p>线程的线性编号为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>t</mi><mi>i</mi><mi>d</mi><mo>=</mo><mi>t</mi><mi>h</mi><mi>r</mi><mi>e</mi><mi>a</mi><mi>d</mi><mi>I</mi><mi>d</mi><mi>x</mi><mi mathvariant="normal">.</mi><mi>y</mi><mo>×</mo><mi>b</mi><mi>l</mi><mi>o</mi><mi>c</mi><mi>k</mi><mi>D</mi><mi>i</mi><mi>m</mi><mi mathvariant="normal">.</mi><mi>x</mi><mo>+</mo><mi>t</mi><mi>h</mi><mi>r</mi><mi>e</mi><mi>a</mi><mi>d</mi><mi>I</mi><mi>d</mi><mi>x</mi><mi mathvariant="normal">.</mi><mi>x</mi></mrow><annotation encoding="application/x-tex">tid
+=
+threadIdx.y\times blockDim.x
++
+threadIdx.x</annotation></semantics></math></div>
+<p>当 <code>blockDim.x=16</code> 时，一个 Warp 覆盖两行：</p>
+<ul>
+<li>前 16 个 Lane 对应一行。</li>
+<li>后 16 个 Lane 对应下一行。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html?utm_source=chatgpt.com">CUDA Programming Guide</a></li>
+</ul>
+<p>因此，一个 Warp 的 Global 访问不一定是一整段连续的 128 Bytes。</p>
+<p>这里通常是两个连续的 64-byte 行片段；在两个行片段的起点满足对齐条件时，它们仍可以高效利用四个 32-byte 段。</p>
+<p>Shared Memory 的内层计算也能用前面的规则解释：</p>
+<ul>
+<li><code>As[ty][k]</code>：同一半 Warp 读取同一个字；两半 Warp 读取不同 Bank 的字。</li>
+<li><code>Bs[k][tx]</code>：两半 Warp 对应的线程读取同一组 16 个字，可以使用读广播。</li>
+</ul>
+<p>在本文限定的标量 FP32、32 Bank 模型下，这两种读取不会因为“多个线程读取同一位置”而产生 Bank Conflict。</p>
+<h2 id="10-Tiling-究竟节省了多少数据搬运？">10. Tiling 究竟节省了多少数据搬运？</h2>
+<p>为了明确计数，以下推导假设完整 Tile、K 能整除分块长度，并按一次乘加等于 2 FLOPs 计数。</p>
+<h3 id="10-1-单个阶段的输入流量模型">10.1 单个阶段的输入流量模型</h3>
+<p>设输出 Tile 为 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>T</mi><mo>×</mo><mi>T</mi></mrow><annotation encoding="application/x-tex">T\times T</annotation></semantics></math>，K 方向阶段长度也为 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>T</mi></mrow><annotation encoding="application/x-tex">T</annotation></semantics></math>。</p>
+<p>一阶段执行：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>F</mi><mo>=</mo><mn>2</mn><msup><mi>T</mi><mn>3</mn></msup></mrow><annotation encoding="application/x-tex">F=2T^3</annotation></semantics></math></div>
+<p>次浮点运算。</p>
+<p>只统计 A/B 的 FP32 输入有效载荷，需要：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>Q</mi><mrow><mi mathvariant="normal">i</mi><mi mathvariant="normal">n</mi><mi mathvariant="normal">p</mi><mi mathvariant="normal">u</mi><mi mathvariant="normal">t</mi></mrow></msub><mo>=</mo><mn>2</mn><msup><mi>T</mi><mn>2</mn></msup><mo>×</mo><mn>4</mn><mo>=</mo><mn>8</mn><msup><mi>T</mi><mn>2</mn></msup><mtext> </mtext><mrow><mi mathvariant="normal">B</mi><mi mathvariant="normal">y</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">s</mi></mrow></mrow><annotation encoding="application/x-tex">Q_{\mathrm{input}}
+=
+2T^2\times4
+=
+8T^2\ \mathrm{Bytes}</annotation></semantics></math></div>
+<p>因此：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>A</mi><msub><mi>I</mi><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">g</mi><mi mathvariant="normal">e</mi></mrow></msub><mo>=</mo><mfrac><mrow><mn>2</mn><msup><mi>T</mi><mn>3</mn></msup></mrow><mrow><mn>8</mn><msup><mi>T</mi><mn>2</mn></msup></mrow></mfrac><mo>=</mo><mfrac><mi>T</mi><mn>4</mn></mfrac></mrow><annotation encoding="application/x-tex">AI_{\mathrm{stage}}
+=
+\frac{2T^3}{8T^2}
+=
+\frac{T}{4}</annotation></semantics></math></div>
+<table>
+<thead>
+<tr>
+<th style="text-align:right">T</th>
+<th style="text-align:right">阶段 A/B 输入字节</th>
+<th style="text-align:right">运算量</th>
+<th style="text-align:right">输入流量算术强度</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:right">16</td>
+<td style="text-align:right">2,048 B</td>
+<td style="text-align:right">8,192 FLOPs</td>
+<td style="text-align:right">4 FLOP/B</td>
+</tr>
+<tr>
+<td style="text-align:right">32</td>
+<td style="text-align:right">8,192 B</td>
+<td style="text-align:right">65,536 FLOPs</td>
+<td style="text-align:right">8 FLOP/B</td>
+</tr>
+<tr>
+<td style="text-align:right">64</td>
+<td style="text-align:right">32,768 B</td>
+<td style="text-align:right">524,288 FLOPs</td>
+<td style="text-align:right">16 FLOP/B</td>
+</tr>
+</tbody>
+</table>
+<p>在这一理想模型中：</p>
+<ul>
+<li>输入规模按 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>T</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">T^2</annotation></semantics></math> 增长。</li>
+<li>计算量按 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>T</mi><mn>3</mn></msup></mrow><annotation encoding="application/x-tex">T^3</annotation></semantics></math> 增长。</li>
+</ul>
+<p>所以增大 Tile 可以提高复用收益。</p>
+<p>但这里仅统计输入有效载荷，没有包含输出写回、Shared Memory 流量或额外事务。</p>
+<h3 id="10-2-加上完整-K-维累加与输出写回">10.2 加上完整 K 维累加与输出写回</h3>
+<p>一个 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>T</mi><mo>×</mo><mi>T</mi></mrow><annotation encoding="application/x-tex">T\times T</annotation></semantics></math> 输出 Tile 计算完整 K 维：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>F</mi><mo>=</mo><mn>2</mn><msup><mi>T</mi><mn>2</mn></msup><mi>K</mi></mrow><annotation encoding="application/x-tex">F=2T^2K</annotation></semantics></math></div>
+<p>输入逻辑流量：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>Q</mi><mrow><mi>A</mi><mi>B</mi></mrow></msub><mo>=</mo><mn>8</mn><mi>T</mi><mi>K</mi></mrow><annotation encoding="application/x-tex">Q_{AB}=8TK</annotation></semantics></math></div>
+<p>最后写回 C：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>Q</mi><mi>C</mi></msub><mo>=</mo><mn>4</mn><msup><mi>T</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">Q_C=4T^2</annotation></semantics></math></div>
+<p>于是：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>A</mi><msub><mi>I</mi><mrow><mi mathvariant="normal">t</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">l</mi><mi mathvariant="normal">e</mi></mrow></msub><mo>=</mo><mfrac><mrow><mn>2</mn><msup><mi>T</mi><mn>2</mn></msup><mi>K</mi></mrow><mrow><mn>8</mn><mi>T</mi><mi>K</mi><mo>+</mo><mn>4</mn><msup><mi>T</mi><mn>2</mn></msup></mrow></mfrac><mo>=</mo><mfrac><mrow><mi>T</mi><mi>K</mi></mrow><mrow><mn>4</mn><mi>K</mi><mo>+</mo><mn>2</mn><mi>T</mi></mrow></mfrac></mrow><annotation encoding="application/x-tex">AI_{\mathrm{tile}}
+=
+\frac{2T^2K}{8TK+4T^2}
+=
+\frac{TK}{4K+2T}</annotation></semantics></math></div>
+<p>只有在：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>K</mi><mo>≫</mo><mi>T</mi></mrow><annotation encoding="application/x-tex">K\gg T</annotation></semantics></math></div>
+<p>时，这个值才趋近 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>T</mi><mi mathvariant="normal">/</mi><mn>4</mn></mrow><annotation encoding="application/x-tex">T/4</annotation></semantics></math>。</p>
+<p>例如，<math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>T</mi><mo>=</mo><mn>16</mn><mo separator="true">,</mo><mi>K</mi><mo>=</mo><mn>16</mn></mrow><annotation encoding="application/x-tex">T=16,K=16</annotation></semantics></math> 时，计入输出后：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>A</mi><msub><mi>I</mi><mrow><mi mathvariant="normal">t</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">l</mi><mi mathvariant="normal">e</mi></mrow></msub><mo>=</mo><mfrac><mn>8192</mn><mrow><mn>2048</mn><mo>+</mo><mn>1024</mn></mrow></mfrac><mo>≈</mo><mn>2.67</mn><mtext> </mtext><mrow><mi mathvariant="normal">F</mi><mi mathvariant="normal">L</mi><mi mathvariant="normal">O</mi><mi mathvariant="normal">P</mi><mi mathvariant="normal">/</mi><mi mathvariant="normal">B</mi><mi mathvariant="normal">y</mi><mi mathvariant="normal">t</mi><mi mathvariant="normal">e</mi></mrow></mrow><annotation encoding="application/x-tex">AI_{\mathrm{tile}}
+=
+\frac{8192}{2048+1024}
+\approx
+2.67\ \mathrm{FLOP/Byte}</annotation></semantics></math></div>
+<p>而不是 4。</p>
+<p>这些都属于<strong>逻辑流量模型</strong>。实际 DRAM 流量还受缓存复用、访问合并和边界处理影响，不能直接把该结果当成 profiler 测得的 DRAM 算术强度。</p>
+<h3 id="10-3-为什么不能无限增大-Tile？">10.3 为什么不能无限增大 Tile？</h3>
+<p>更大的 Tile 需要更多片上资源，也可能减少输出 Block 的数量。</p>
+<p>当矩阵尺寸较小时，Block 数过少，会使部分 SM 缺少工作；边界不足一个 Tile 时，还会增加无效计算。高性能 GEMM 因此需要同时考虑复用、资源消耗、矩阵形状和并行度。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cutlass/latest/media/docs/cpp/efficient_gemm.html?utm_source=chatgpt.com">NVIDIA CUTLASS Documentation</a></p>
+<p>本文的一线程一输出实现，若把 <code>TILE</code> 直接改为 64，就需要：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mn>64</mn><mo>×</mo><mn>64</mn><mo>=</mo><mn>4</mn><mo separator="true">,</mo><mn>096</mn></mrow><annotation encoding="application/x-tex">64\times64=4,096</annotation></semantics></math></div>
+<p>个线程，超过通常的单 Block 线程上限。</p>
+<p>因此，表中的 <math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>T</mi><mo>=</mo><mn>64</mn></mrow><annotation encoding="application/x-tex">T=64</annotation></semantics></math> 是复用模型，并不表示当前启动方式可以直接支持。</p>
+<p>高性能 GEMM 会让一个线程计算多个输出元素，并把计算划分为：</p>
+<ul>
+<li>Block Tile；</li>
+<li>Warp Tile；</li>
+<li>Thread Tile。</li>
+</ul>
+<p>这样，数据块大小就可以与线程数量解耦。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cutlass/latest/media/docs/cpp/efficient_gemm.html?utm_source=chatgpt.com">NVIDIA CUTLASS Documentation</a></p>
+<h2 id="11-Tile、Registers-与-Occupancy-的共同约束">11. Tile、Registers 与 Occupancy 的共同约束</h2>
+<p>假设一个 SM 具有下列教学配置：</p>
+<table>
+<thead>
+<tr>
+<th>资源</th>
+<th style="text-align:right">假设容量</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>32-bit 寄存器</td>
+<td style="text-align:right">65,536 个</td>
+</tr>
+<tr>
+<td>当前可用 Shared Memory</td>
+<td style="text-align:right">64 KiB</td>
+</tr>
+<tr>
+<td>最大驻留 Warp</td>
+<td style="text-align:right">64</td>
+</tr>
+<tr>
+<td>最大驻留线程</td>
+<td style="text-align:right">2,048</td>
+</tr>
+</tbody>
+</table>
+<p>另有某个 Kernel：</p>
+<ul>
+<li>每 Block 256 线程；</li>
+<li>每线程 64 个寄存器；</li>
+<li>每 Block 使用 24 KiB Shared Memory。</li>
+</ul>
+<p>这个配置独立于前面的教学 GEMM，不是其编译结果。</p>
+<p>忽略分配粒度，并假设其他限制不更紧，寄存器允许的 Block 数量为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>B</mi><mi>R</mi></msub><mo>=</mo><mrow><mo fence="true">⌊</mo><mfrac><mrow><mn>65</mn><mo separator="true">,</mo><mn>536</mn></mrow><mrow><mn>256</mn><mo>×</mo><mn>64</mn></mrow></mfrac><mo fence="true">⌋</mo></mrow><mo>=</mo><mn>4</mn></mrow><annotation encoding="application/x-tex">B_R
+=
+\left\lfloor
+\frac{65,536}{256\times64}
+\right\rfloor
+=
+4</annotation></semantics></math></div>
+<p>Shared Memory 允许：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>B</mi><mi>S</mi></msub><mo>=</mo><mrow><mo fence="true">⌊</mo><mfrac><mn>64</mn><mn>24</mn></mfrac><mo fence="true">⌋</mo></mrow><mo>=</mo><mn>2</mn></mrow><annotation encoding="application/x-tex">B_S
+=
+\left\lfloor
+\frac{64}{24}
+\right\rfloor
+=
+2</annotation></semantics></math></div>
+<p>线程数量允许：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>B</mi><mi>T</mi></msub><mo>=</mo><mrow><mo fence="true">⌊</mo><mfrac><mrow><mn>2</mn><mo separator="true">,</mo><mn>048</mn></mrow><mn>256</mn></mfrac><mo fence="true">⌋</mo></mrow><mo>=</mo><mn>8</mn></mrow><annotation encoding="application/x-tex">B_T
+=
+\left\lfloor
+\frac{2,048}{256}
+\right\rfloor
+=
+8</annotation></semantics></math></div>
+<p>最终最多驻留：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>B</mi><mrow><mi mathvariant="normal">r</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">s</mi><mi mathvariant="normal">i</mi><mi mathvariant="normal">d</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">n</mi><mi mathvariant="normal">t</mi></mrow></msub><mo>=</mo><mi>min</mi><mo>⁡</mo><mo stretchy="false">(</mo><mn>4</mn><mo separator="true">,</mo><mn>2</mn><mo separator="true">,</mo><mn>8</mn><mo stretchy="false">)</mo><mo>=</mo><mn>2</mn></mrow><annotation encoding="application/x-tex">B_{\mathrm{resident}}
+=
+\min(4,2,8)
+=
+2</annotation></semantics></math></div>
+<p>个 Block，共：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mn>2</mn><mo>×</mo><mfrac><mn>256</mn><mn>32</mn></mfrac><mo>=</mo><mn>16</mn><mtext> </mtext><mrow><mi mathvariant="normal">W</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">r</mi><mi mathvariant="normal">p</mi><mi mathvariant="normal">s</mi></mrow></mrow><annotation encoding="application/x-tex">2\times\frac{256}{32}
+=
+16\ \mathrm{Warps}</annotation></semantics></math></div>
+<p>理论 Occupancy 为：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mfrac><mn>16</mn><mn>64</mn></mfrac><mo>=</mo><mn>25</mn><mi mathvariant="normal">%</mi></mrow><annotation encoding="application/x-tex">\frac{16}{64}
+=
+25\%</annotation></semantics></math></div>
+<p>但 <strong>25% 不能单独说明性能差</strong>。</p>
+<p>较大的寄存器或 Shared Memory 分配，也可能换来更多复用、更少加载和更好的流水化。</p>
+<p>反过来，强制降低寄存器上限虽然可能增加驻留 Warp，却也可能增加 spilling 或重复计算。优化时必须比较实际耗时，不能把 Occupancy 当成最终目标。<a target="_blank" rel="noopener" href="https://developer.nvidia.com/blog/cuda-pro-tip-occupancy-api-simplifies-launch-configuration/?utm_source=chatgpt.com">NVIDIA Technical Blog</a></p>
+<p>还要区分：</p>
+<ul>
+<li><strong>理论 Occupancy</strong>：资源允许的驻留上限。</li>
+<li><strong>实测 Occupancy</strong>：运行期间实际达到的平均驻留水平。</li>
+</ul>
+<p>Grid 大小、任务尾部和负载不均，都可能让实测值低于理论上限。需要精确分析时，可以使用 Occupancy API 或 Nsight Compute。</p>
+<h2 id="12-用编译器与-Profiler-建立证据">12. 用编译器与 Profiler 建立证据</h2>
+<h3 id="12-1-先检查资源需求">12.1 先检查资源需求</h3>
+<p>把前面的 Kernel 和启动函数保存为 <code>tiled_gemm.cu</code>，可以编译为目标文件：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">nvcc -O3 -lineinfo -Xptxas=-v -c tiled_gemm.cu -o tiled_gemm.o</span><br></pre></td></tr></table></figure>
+<p>其中：</p>
+<ul>
+<li><code>-c</code>：只编译，不要求文件包含 <code>main</code>。</li>
+<li><code>-lineinfo</code>：生成用于性能分析的行号信息。</li>
+<li><code>-Xptxas=-v</code>：显示底层编译资源信息。</li>
+</ul>
+<p>实际使用时，还应根据目标 GPU 配置 <code>-arch</code> 或 <code>-gencode</code>。</p>
+<p>编译结果中的寄存器、Shared Memory、spill loads/stores 和 stack/local 信息，是资源分析的起点。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html?utm_source=chatgpt.com">NVIDIA CUDA Compiler Driver 13.5 documentation</a></p>
+<p>但编译器给出的静态信息不能替代运行时流量测量。例如，相同的一条 spill load 位于不同循环中，动态执行次数可能完全不同。</p>
+<h3 id="12-2-再检查运行时行为">12.2 再检查运行时行为</h3>
+<p>将 Kernel 与负责分配数据、启动计算、校验结果的主机程序链接为 <code>gemm_demo</code> 后，可以分析其中一次目标 Kernel 启动：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line">ncu --kernel-name regex:tiled_gemm \</span><br><span class="line">    --launch-count 1 \</span><br><span class="line">    --<span class="built_in">set</span> full \</span><br><span class="line">    -o gemm_profile \</span><br><span class="line">    ./gemm_demo</span><br></pre></td></tr></table></figure>
+<p>这是一条采集命令示例，<code>gemm_demo</code> 需要补充主机驱动程序生成。</p>
+<p><code>full</code> 可能进行多轮重放；日常定位也可以先查看较少的 section。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/nsight-compute/NsightComputeCli/index.html?utm_source=chatgpt.com">NsightCompute</a></p>
+<table>
+<thead>
+<tr>
+<th>观察内容</th>
+<th>要回答的问题</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Kernel Duration</td>
+<td>改动是否真正缩短运行时间？</td>
+</tr>
+<tr>
+<td>Registers / Shared Memory</td>
+<td>哪种资源限制了驻留数量？</td>
+</tr>
+<tr>
+<td>Theoretical / Achieved Occupancy</td>
+<td>资源上限与实际驻留之间有多大差距？</td>
+</tr>
+<tr>
+<td>Eligible Warps / Issue Activity</td>
+<td>调度器是否经常找不到可发射的工作？</td>
+</tr>
+<tr>
+<td>DRAM 吞吐与流量</td>
+<td>显存带宽是否饱和？实际搬了多少数据？</td>
+</tr>
+<tr>
+<td>L1/L2 行为</td>
+<td>缓存复用是否有效？</td>
+</tr>
+<tr>
+<td>Shared Memory 冲突指标</td>
+<td>Bank 映射是否造成额外串行化？</td>
+</tr>
+<tr>
+<td>Warp Stall Reasons</td>
+<td>依赖、同步或执行资源在哪里阻塞？</td>
+</tr>
+</tbody>
+</table>
+<p>例如，<code>long scoreboard</code> 较高，通常提示某些内存操作的结果尚未就绪，但不能仅据此判断 DRAM 带宽已经饱和。还应检查带宽利用率、Eligible Warps 和发射活动。</p>
+<p>同样，某些 Warp 在等待，并不意味着整个 SM 都在空转。只有结合调度器是否还能持续发射指令，才能判断这些等待是否形成关键瓶颈。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html?utm_source=chatgpt.com">NsightCompute</a></p>
+<h3 id="12-3-一次只验证一个明确假设">12.3 一次只验证一个明确假设</h3>
+<p>可以按以下流程进行优化：</p>
+<ol>
+<li><strong>校验正确性</strong>，包括非整 Tile 尺寸、边界和浮点误差。</li>
+<li><strong>预热后测量基线</strong>，单独记录 Kernel 时间与端到端时间。</li>
+<li><strong>根据 profiler 提出假设</strong>，例如 Global 访问分散或 Shared Memory 冲突。</li>
+<li><strong>修改一个有针对性的因素</strong>。</li>
+<li><strong>比较耗时和对应指标</strong>，再决定是否保留。</li>
+</ol>
+<p>性能结论应来自同一设备、相近条件下的比较。</p>
+<p>理论 AI 提高、Occupancy 提高或缓存命中率提高，本身都不能替代“任务是否更快”这个判断。</p>
+<h2 id="13-从-GEMM-到-FlashAttention：共同的主题是数据复用">13. 从 GEMM 到 FlashAttention：共同的主题是数据复用</h2>
+<p>高性能 GEMM 会继续引入 Register Tiling、Warp 级协作和流水化。</p>
+<p>例如，一个线程可以负责一个小型输出子块，让加载到寄存器中的输入参与多次运算；多级缓冲则允许下一批输入的搬运与当前计算重叠。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cutlass/latest/media/docs/cpp/efficient_gemm.html?utm_source=chatgpt.com">NVIDIA CUTLASS Documentation</a></p>
+<p>FlashAttention 将类似的思路应用到：</p>
+<div><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>O</mi><mo>=</mo><mi mathvariant="normal">softmax</mi><mo>⁡</mo><mrow><mo fence="true">(</mo><mfrac><mrow><mi>Q</mi><msup><mi>K</mi><mi mathvariant="normal">⊤</mi></msup></mrow><msqrt><mi>d</mi></msqrt></mfrac><mo fence="true">)</mo></mrow><mi>V</mi></mrow><annotation encoding="application/x-tex">O=
+\operatorname{softmax}
+\left(
+\frac{QK^\top}{\sqrt d}
+\right)V</annotation></semantics></math></div>
+<p>通过分块计算和在线维护 Softmax 所需的统计量，它避免把完整的注意力分数或概率矩阵作为中间结果写入设备 DRAM。</p>
+<p>其核心收益来自减少 HBM 与片上存储之间的读写；标准稠密注意力的主要计算量仍具有二次序列长度依赖。<a target="_blank" rel="noopener" href="https://arxiv.org/abs/2205.14135?utm_source=chatgpt.com">arxiv.org</a></p>
+<p>这也解释了为什么理解 CUDA 算子时，不能只看数学公式或线程数量，还要追踪每一批数据的生命周期：</p>
+<ul>
+<li>它从哪里加载？</li>
+<li>在哪个层级被复用？</li>
+<li>需要保留多久？</li>
+<li>哪些线程合作使用它？</li>
+<li>为此占用了多少寄存器和 Shared Memory？</li>
+<li>数据搬运与计算能否重叠？</li>
+</ul>
+<h2 id="结语">结语</h2>
+<p>GPU 内存优化涉及一组相互制约的选择。</p>
+<p>缓存尽量把重复访问留在片上；Shared Memory 让线程显式协作；寄存器让计算反复使用已经拿到的数据。合并访问减少无效搬运，合理的 Bank 映射提高片上访问效率，而多个就绪 Warp 和流水化用来覆盖不可避免的等待。</p>
+<p>这些优化最终都应落实到可测量的结果：<strong>完成同样的有效计算，搬运更少的数据，或让计算与搬运更好地重叠。</strong></p>
+<p>从这个角度阅读一个 GEMM 或 Attention Kernel，Tile 大小、线程组织、寄存器数量、两次同步乃至一列 Padding，就不再是零散的实现技巧，而是围绕数据流动做出的具体设计。</p>
+<h2 id="参考资料">参考资料</h2>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html">CUDA Programming Guide — Programming Model</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/writing-cuda-kernels.html">CUDA Programming Guide — Writing SIMT Kernels</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/">CUDA C++ Best Practices Guide</a></li>
+<li><a target="_blank" rel="noopener" href="https://developer.nvidia.com/blog/using-shared-memory-cuda-cc/">Using Shared Memory in CUDA C/C++</a></li>
+<li><a target="_blank" rel="noopener" href="https://developer.nvidia.com/blog/efficient-matrix-transpose-cuda-cc/">An Efficient Matrix Transpose in CUDA C/C++</a></li>
+<li><a target="_blank" rel="noopener" href="https://developer.nvidia.com/blog/how-to-improve-cuda-kernel-performance-with-shared-memory-register-spilling/">Shared Memory Register Spilling</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/ampere-tuning-guide/index.html">NVIDIA Ampere GPU Architecture Tuning Guide</a></li>
+<li><a target="_blank" rel="noopener" href="https://developer.nvidia.com/blog/accelerating-hpc-applications-with-nsight-compute-roofline-analysis/">Nsight Compute Roofline Analysis</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html">Nsight Compute Profiling Guide</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/cutlass/latest/media/docs/cpp/efficient_gemm.html">CUTLASS — Efficient GEMM in CUDA</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-compiler-driver-nvcc/index.html">NVIDIA CUDA Compiler Driver NVCC</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/nsight-compute/NsightComputeCli/index.html">Nsight Compute CLI</a></li>
+<li><a target="_blank" rel="noopener" href="https://arxiv.org/abs/2205.14135">FlashAttention: Fast and Memory-Efficient Exact Attention with IO-Awareness</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/advanced-kernel-programming.html">CUDA Programming Guide — Advanced Kernel Programming</a></li>
+</ol>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/07/2026-12-07-gpu-memory-hierarchy-roofline-tiled-gemm/">https://roger-lv.github.io/2026/12/07/2026-12-07-gpu-memory-hierarchy-roofline-tiled-gemm/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://Roger-Lv.github.io" target="_blank">Roger-Lv's space</a>！</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/GPU/">GPU</a><a class="post-meta__tags" href="/tags/CUDA/">CUDA</a></div><details class="post-share"><summary>分享文章</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="前后篇文章"><a class="post-index-row" href="/2026/12/07/2026-12-07-gpu-warp-tile-cuda/" rel="next"><span class="post-index-label">下一篇</span><span class="post-index-title">从 Warp 到 Tile：深入理解 GPU 并行执行模型与 CUDA 性能优化</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">相关推荐</h2><ul><li><a class="post-index-row" href="/2026/07/20/2026-07-20-GPU-Kernel-Stream-%E8%9E%8D%E5%90%88/"><time class="post-index-label" datetime="2026-07-19T16:00:00.000Z">2026-07-20</time><span class="post-index-title">GPU Kernel、异步 Launch、Stream 与融合 Kernel 全解</span></a></li><li><a class="post-index-row" href="/2026/11/04/2026-11-04-GPU%E5%BE%AE%E6%9E%B6%E6%9E%84%E4%BB%8E%E6%99%B6%E4%BD%93%E7%AE%A1%E5%88%B0%E4%B8%80%E6%AC%A1GEMM%E7%9A%84%E5%AE%8C%E6%95%B4%E6%95%B0%E6%8D%AE%E6%B5%81/"><time class="post-index-label" datetime="2026-11-03T16:00:00.000Z">2026-11-04</time><span class="post-index-title">GPU 微架构：从晶体管到一次 GEMM 的完整数据流</span></a></li><li><a class="post-index-row" href="/2026/12/07/2026-12-07-gpu-warp-tile-cuda/"><time class="post-index-label" datetime="2026-12-07T03:26:44.000Z">2026-12-07</time><span class="post-index-title">从 Warp 到 Tile：深入理解 GPU 并行执行模型与 CUDA 性能优化</span></a></li><li><a class="post-index-row" href="/2024/09/28/2024-09-28-GPU-%E5%AE%B9%E5%99%A8%E5%BA%95%E5%B1%82%E5%AE%9E%E7%8E%B0/"><time class="post-index-label" datetime="2024-09-27T16:00:00.000Z">2024-09-28</time><span class="post-index-title">GPU 容器底层实现</span></a></li><li><a class="post-index-row" href="/2024/09/28/2024-09-28-GPU-%E5%AE%B9%E5%99%A8%E7%9B%B8%E5%85%B3%E6%A6%82%E5%BF%B5/"><time class="post-index-label" datetime="2024-09-27T16:00:00.000Z">2024-09-28</time><span class="post-index-title">GPU容器相关概念</span></a></li><li><a class="post-index-row" href="/2024/09/28/2024-09-28-NVIDIA-device-plugin-for-Kubernetes%E5%8E%9F%E7%90%86%E5%88%86%E6%9E%90/"><time class="post-index-label" datetime="2024-09-27T16:00:00.000Z">2024-09-28</time><span class="post-index-title">NVIDIA device plugin for Kubernetes原理分析</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E9%A6%96%E5%85%88%E5%88%86%E6%B8%85%EF%BC%9A%E5%9C%B0%E5%9D%80%E7%A9%BA%E9%97%B4%E4%B8%8E%E7%A1%AC%E4%BB%B6%E5%AD%98%E5%82%A8%E4%B8%8D%E6%98%AF%E5%90%8C%E4%B8%80%E4%B8%AA%E6%A6%82%E5%BF%B5"><span class="toc-text">1. 首先分清：地址空间与硬件存储不是同一个概念</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-Registers%EF%BC%9A%E8%AE%A9%E8%AE%A1%E7%AE%97%E5%8F%8D%E5%A4%8D%E4%BD%BF%E7%94%A8%E5%B7%B2%E7%BB%8F%E6%8B%BF%E5%88%B0%E7%9A%84%E6%95%B0%E6%8D%AE"><span class="toc-text">2. Registers：让计算反复使用已经拿到的数据</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E6%BA%90%E7%A0%81%E5%8F%98%E9%87%8F%E4%B8%8D%E7%AD%89%E4%BA%8E%E7%89%A9%E7%90%86%E5%AF%84%E5%AD%98%E5%99%A8"><span class="toc-text">2.1 源码变量不等于物理寄存器</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E5%AF%84%E5%AD%98%E5%99%A8%E7%94%A8%E5%BE%97%E8%B6%8A%E5%A4%9A%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E5%8F%AF%E8%83%BD%E5%87%8F%E5%B0%91%E9%A9%BB%E7%95%99-Warp%EF%BC%9F"><span class="toc-text">2.2 寄存器用得越多，为什么可能减少驻留 Warp？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-3-Local-Memory-%E4%B8%8E-Register-Spilling"><span class="toc-text">2.3 Local Memory 与 Register Spilling</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-Shared-Memory%EF%BC%9A%E8%AE%A9%E4%B8%80%E4%B8%AA-Block-%E5%90%88%E4%BD%9C%E7%AE%A1%E7%90%86%E6%95%B0%E6%8D%AE"><span class="toc-text">3. Shared Memory：让一个 Block 合作管理数据</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-Shared-Memory-%E6%8C%89-Block-%E5%88%86%E9%85%8D"><span class="toc-text">3.1 Shared Memory 按 Block 分配</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-%E4%B8%A4%E6%AC%A1%E5%90%8C%E6%AD%A5%E5%88%86%E5%88%AB%E4%BF%9D%E6%8A%A4%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">3.2 两次同步分别保护什么？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-Bank-Conflict%EF%BC%9AShared-Memory-%E4%B9%9F%E6%9C%89%E5%B9%B6%E8%A1%8C%E8%AE%BF%E9%97%AE%E7%BA%A6%E6%9D%9F"><span class="toc-text">4. Bank Conflict：Shared Memory 也有并行访问约束</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E4%B8%BA%E4%BB%80%E4%B9%88%E8%AF%BB%E5%8F%96%E4%B8%80%E5%88%97%E5%8F%AF%E8%83%BD%E4%BA%A7%E7%94%9F%E4%B8%A5%E9%87%8D%E5%86%B2%E7%AA%81%EF%BC%9F"><span class="toc-text">4.1 为什么读取一列可能产生严重冲突？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%A2%9E%E5%8A%A0%E4%B8%80%E5%88%97%E5%B0%B1%E8%83%BD%E8%A7%A3%E5%86%B3%EF%BC%9F"><span class="toc-text">4.2 为什么增加一列就能解决？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-L1%E3%80%81L2-%E4%B8%8E-Global-Memory%EF%BC%9A%E7%BC%93%E5%AD%98%E6%80%8E%E6%A0%B7%E5%87%8F%E5%B0%91%E6%98%BE%E5%AD%98%E8%AE%BF%E9%97%AE"><span class="toc-text">5. L1、L2 与 Global Memory：缓存怎样减少显存访问</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-L1-%E4%B8%8E-Shared-Memory-%E6%98%AF%E4%B8%8D%E5%90%8C%E7%9A%84%E7%AE%A1%E7%90%86%E6%96%B9%E5%BC%8F"><span class="toc-text">5.1 L1 与 Shared Memory 是不同的管理方式</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-L2-%E5%8F%AF%E4%BB%A5%E6%9C%8D%E5%8A%A1%E5%A4%9A%E4%B8%AA-SM-%E7%9A%84%E5%A4%8D%E7%94%A8"><span class="toc-text">5.2 L2 可以服务多个 SM 的复用</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-3-%E6%99%AE%E9%80%9A%E6%90%AC%E8%BF%90%E4%B8%8E%E5%BC%82%E6%AD%A5%E6%90%AC%E8%BF%90"><span class="toc-text">5.3 普通搬运与异步搬运</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-Memory-Coalescing%EF%BC%9A%E6%90%AC%E5%9B%9E%E7%9A%84%E6%95%B0%E6%8D%AE%E7%A9%B6%E7%AB%9F%E7%94%A8%E4%BA%86%E5%A4%9A%E5%B0%91%EF%BC%9F"><span class="toc-text">6. Memory Coalescing：搬回的数据究竟用了多少？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E5%B8%A6%E5%AE%BD%E4%B8%8E%E5%BB%B6%E8%BF%9F%EF%BC%9A%E4%B8%A4%E7%A7%8D%E4%B8%8D%E5%90%8C%E7%9A%84%E5%86%85%E5%AD%98%E7%93%B6%E9%A2%88"><span class="toc-text">7. 带宽与延迟：两种不同的内存瓶颈</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-Roofline%EF%BC%9A%E4%BB%8E%E6%95%B0%E6%8D%AE%E6%90%AC%E8%BF%90%E9%87%8F%E6%8E%A8%E5%AF%BC%E6%80%A7%E8%83%BD%E4%B8%8A%E7%95%8C"><span class="toc-text">8. Roofline：从数据搬运量推导性能上界</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#8-1-%E7%AE%97%E6%9C%AF%E5%BC%BA%E5%BA%A6%E5%BF%85%E9%A1%BB%E8%AF%B4%E6%98%8E%E7%BB%9F%E8%AE%A1%E5%B1%82%E7%BA%A7"><span class="toc-text">8.1 算术强度必须说明统计层级</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#8-2-%E4%BB%8E%E5%90%91%E9%87%8F%E5%8A%A0%E6%B3%95%E7%90%86%E8%A7%A3%E4%BD%8E%E7%AE%97%E6%9C%AF%E5%BC%BA%E5%BA%A6"><span class="toc-text">8.2 从向量加法理解低算术强度</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#8-3-Roofline-%E6%98%AF%E4%B8%8A%E7%95%8C%EF%BC%8C%E4%B8%8D%E6%98%AF%E5%AE%9E%E9%99%85%E6%80%A7%E8%83%BD%E7%AD%89%E5%BC%8F"><span class="toc-text">8.3 Roofline 是上界，不是实际性能等式</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#9-Tiled-GEMM%EF%BC%9A%E6%8A%8A%E5%86%85%E5%AD%98%E4%BD%93%E7%B3%BB%E5%8F%98%E6%88%90%E5%85%B7%E4%BD%93%E4%BB%A3%E7%A0%81"><span class="toc-text">9. Tiled GEMM：把内存体系变成具体代码</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#9-1-%E8%BE%93%E5%85%A5-Tile-%E4%B8%8E%E8%BE%93%E5%87%BA-Tile-%E7%9A%84%E5%85%B3%E7%B3%BB"><span class="toc-text">9.1 输入 Tile 与输出 Tile 的关系</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#9-2-%E5%AE%8C%E6%95%B4-Kernel-%E4%B8%8E%E5%90%AF%E5%8A%A8%E5%87%BD%E6%95%B0"><span class="toc-text">9.2 完整 Kernel 与启动函数</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#9-3-%E5%90%84%E7%A7%8D%E5%86%85%E5%AD%98%E5%9C%A8%E5%93%AA%E9%87%8C%E5%8F%91%E6%8C%A5%E4%BD%9C%E7%94%A8%EF%BC%9F"><span class="toc-text">9.3 各种内存在哪里发挥作用？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#9-4-%E4%B8%80%E4%B8%AA-Warp-%E5%9C%A8%E4%BA%8C%E7%BB%B4-Block-%E4%B8%AD%E6%80%8E%E6%A0%B7%E5%88%86%E5%B8%83%EF%BC%9F"><span class="toc-text">9.4 一个 Warp 在二维 Block 中怎样分布？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#10-Tiling-%E7%A9%B6%E7%AB%9F%E8%8A%82%E7%9C%81%E4%BA%86%E5%A4%9A%E5%B0%91%E6%95%B0%E6%8D%AE%E6%90%AC%E8%BF%90%EF%BC%9F"><span class="toc-text">10. Tiling 究竟节省了多少数据搬运？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#10-1-%E5%8D%95%E4%B8%AA%E9%98%B6%E6%AE%B5%E7%9A%84%E8%BE%93%E5%85%A5%E6%B5%81%E9%87%8F%E6%A8%A1%E5%9E%8B"><span class="toc-text">10.1 单个阶段的输入流量模型</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#10-2-%E5%8A%A0%E4%B8%8A%E5%AE%8C%E6%95%B4-K-%E7%BB%B4%E7%B4%AF%E5%8A%A0%E4%B8%8E%E8%BE%93%E5%87%BA%E5%86%99%E5%9B%9E"><span class="toc-text">10.2 加上完整 K 维累加与输出写回</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#10-3-%E4%B8%BA%E4%BB%80%E4%B9%88%E4%B8%8D%E8%83%BD%E6%97%A0%E9%99%90%E5%A2%9E%E5%A4%A7-Tile%EF%BC%9F"><span class="toc-text">10.3 为什么不能无限增大 Tile？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#11-Tile%E3%80%81Registers-%E4%B8%8E-Occupancy-%E7%9A%84%E5%85%B1%E5%90%8C%E7%BA%A6%E6%9D%9F"><span class="toc-text">11. Tile、Registers 与 Occupancy 的共同约束</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#12-%E7%94%A8%E7%BC%96%E8%AF%91%E5%99%A8%E4%B8%8E-Profiler-%E5%BB%BA%E7%AB%8B%E8%AF%81%E6%8D%AE"><span class="toc-text">12. 用编译器与 Profiler 建立证据</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#12-1-%E5%85%88%E6%A3%80%E6%9F%A5%E8%B5%84%E6%BA%90%E9%9C%80%E6%B1%82"><span class="toc-text">12.1 先检查资源需求</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#12-2-%E5%86%8D%E6%A3%80%E6%9F%A5%E8%BF%90%E8%A1%8C%E6%97%B6%E8%A1%8C%E4%B8%BA"><span class="toc-text">12.2 再检查运行时行为</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#12-3-%E4%B8%80%E6%AC%A1%E5%8F%AA%E9%AA%8C%E8%AF%81%E4%B8%80%E4%B8%AA%E6%98%8E%E7%A1%AE%E5%81%87%E8%AE%BE"><span class="toc-text">12.3 一次只验证一个明确假设</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#13-%E4%BB%8E-GEMM-%E5%88%B0-FlashAttention%EF%BC%9A%E5%85%B1%E5%90%8C%E7%9A%84%E4%B8%BB%E9%A2%98%E6%98%AF%E6%95%B0%E6%8D%AE%E5%A4%8D%E7%94%A8"><span class="toc-text">13. 从 GEMM 到 FlashAttention：共同的主题是数据复用</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E7%BB%93%E8%AF%AD"><span class="toc-text">结语</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8F%82%E8%80%83%E8%B5%84%E6%96%99"><span class="toc-text">参考资料</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="切换明暗主题">切换主题</button><a href="#body-wrap">返回顶部 ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="阅读模式"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="目录"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=20261127-reading"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload@19.1.3/dist/lazyload.iife.min.js"></script><div class="js-pjax"><script>(() => {
+  const runMermaid = ele => {
+    window.loadMermaid = true
+    const theme = document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'default'
+
+    ele.forEach((item, index) => {
+      const mermaidSrc = item.firstElementChild
+      const mermaidThemeConfig = `%%{init:{ 'theme':'${theme}'}}%%\n`
+      const mermaidID = `mermaid-${index}`
+      const mermaidDefinition = mermaidThemeConfig + mermaidSrc.textContent
+
+      const renderFn = mermaid.render(mermaidID, mermaidDefinition)
+      const renderMermaid = svg => {
+        mermaidSrc.insertAdjacentHTML('afterend', svg)
+      }
+
+      // mermaid v9 and v10 compatibility
+      typeof renderFn === 'string' ? renderMermaid(renderFn) : renderFn.then(({ svg }) => renderMermaid(svg))
+    })
+  }
+
+  const codeToMermaid = () => {
+    const codeMermaidEle = document.querySelectorAll('pre > code.mermaid')
+    if (codeMermaidEle.length === 0) return
+
+    codeMermaidEle.forEach(ele => {
+      const preEle = document.createElement('pre')
+      preEle.className = 'mermaid-src'
+      preEle.hidden = true
+      preEle.textContent = ele.textContent
+      const newEle = document.createElement('div')
+      newEle.className = 'mermaid-wrap'
+      newEle.appendChild(preEle)
+      ele.parentNode.replaceWith(newEle)
+    })
+  }
+
+  const loadMermaid = () => {
+    if (true) codeToMermaid()
+    const $mermaid = document.querySelectorAll('#article-container .mermaid-wrap')
+    if ($mermaid.length === 0) return
+
+    const runMermaidFn = () => runMermaid($mermaid)
+    btf.addGlobalFn('themeChange', runMermaidFn, 'mermaid')
+    window.loadMermaid ? runMermaidFn() : btf.getScript('https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js').then(runMermaidFn)
+  }
+
+  btf.addGlobalFn('encrypt', loadMermaid, 'mermaid')
+  window.pjax ? loadMermaid() : document.addEventListener('DOMContentLoaded', loadMermaid)
+})()</script><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading the search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=dd41c805f0fa"></script></body></html>
