@@ -13,6 +13,7 @@
   let longitude = 92 * rad
   let latitude = 24 * rad
   let points, regions, selection, drag
+  let confirmedPins = []
   let visible = false, paused = reducedMotion.matches, frame = 0, previous = 0
 
   function vector(lat, lon) {
@@ -68,6 +69,7 @@
       context.fillRect(px, py, size * (.55 + .45 * depth), size)
     }
     for (const point of points) project(point, false)
+    for (const pin of confirmedPins) project(pin, true)
     if (selection) project(selection, true)
     context.globalAlpha = 1
   }
@@ -92,12 +94,18 @@
   }
 
   async function loadGlobe() {
-    const response = await fetch('/visitor-map/atlas.json')
+    const response = await fetch('/visitor-map/atlas.json?v=2')
     if (!response.ok) throw new Error('Atlas unavailable')
     const atlas = await response.json()
     points = atlas.rows.flatMap(([lat, count, columns]) =>
       columns.map(col => vector(lat, (col + .5) * 360 / count - 180)))
     regions = atlas.regions
+    // Only mark countries verified in this profile’s own live counter.
+    confirmedPins = atlas.observations.countries.filter(code => regions[code]).map(code => vector(...regions[code]))
+    const checked = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(atlas.observations.date + 'T00:00:00Z'))
+    const note = card.querySelector('[data-pin-date]')
+    note.textContent = 'Pins verified ' + checked
+    note.hidden = false
     const names = typeof Intl.DisplayNames === 'function' ? new Intl.DisplayNames(['en'], { type: 'region' }) : null
     const options = Object.keys(regions).map(code => [code, names?.of(code) || code])
     options.sort((a, b) => a[1].localeCompare(b[1], 'en'))
