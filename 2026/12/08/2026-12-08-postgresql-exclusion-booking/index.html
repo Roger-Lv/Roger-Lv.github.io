@@ -1,0 +1,314 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>同一间会议室，为什么能订两次？用 PostgreSQL 排斥约束处理时段冲突 | Roger-Lv's space</title><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="两个请求都查到 301 会议室空闲，为什么放进事务仍然会重复预约？用 PostgreSQL 双连接实验，追踪重叠、回滚、相邻时段与取消预约的结果。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="同一间会议室，为什么能订两次？用 PostgreSQL 排斥约束处理时段冲突">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/08/2026-12-08-postgresql-exclusion-booking/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="两个请求都查到 301 会议室空闲，为什么放进事务仍然会重复预约？用 PostgreSQL 双连接实验，追踪重叠、回滚、相邻时段与取消预约的结果。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-08T06:02:00.000Z">
+<meta property="article:modified_time" content="2026-12-08T06:18:20.005Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="SQL">
+<meta property="article:tag" content="数据库">
+<meta property="article:tag" content="架构设计">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "同一间会议室，为什么能订两次？用 PostgreSQL 排斥约束处理时段冲突",
+  "url": "https://roger-lv.github.io/2026/12/08/2026-12-08-postgresql-exclusion-booking/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-08T06:02:00.000Z",
+  "dateModified": "2026-12-08T06:18:20.005Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/08/2026-12-08-postgresql-exclusion-booking/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results for “${query}”","hits_stats":"Articles found · ${hits}"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '同一间会议室，为什么能订两次？用 PostgreSQL 排斥约束处理时段冲突',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=be00c3919f7e"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"></head><body><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/modal-nodes-avatar.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">369</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">534</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">同一间会议室，为什么能订两次？用 PostgreSQL 排斥约束处理时段冲突</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">同一间会议室，为什么能订两次？用 PostgreSQL 排斥约束处理时段冲突</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-08T06:02:00.000Z" title="Published 2026-12-08 14:02:00">2026-12-08</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%90%8E%E7%AB%AF/">后端</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>从两个人同时预约 301 会议室开始，看数据库怎样在写入时判断两个时间段能否共存。</p>
+</blockquote>
+<p>周五下午，甲想订 301 会议室的 14:00 到 15:00，乙想订 14:30 到 15:30。两个人几乎同时打开日历，都看到了空档。几秒钟后，两个人又各自收到了一封预约成功的邮件。到了 14:30，门口出现了两拨人。</p>
+<p>查日志能找到两次空闲检查，也能找到两个成功提交的事务。服务没有漏掉任何一步。它漏掉的是一条写入规则：<strong>同一间会议室的两条生效预约，只要时间重叠，最多只能提交一条。</strong> 在 PostgreSQL 里，可以用排斥约束把这条规则交给数据库。</p>
+<span id="more"></span>
+<h2 id="1-两个事务为什么都能查到空闲？">1. 两个事务为什么都能查到空闲？</h2>
+<p>先把时间边界说清楚。甲到 15:00 交还会议室，下一场可以在 15:00 准时开始。我们把甲的时段写成 <code>[14:00, 15:00)</code>，包含开始，不包含结束。</p>
+<p>给定这个约定，查冲突只要两个条件：旧预约在新预约结束前已经开始，而且在新预约开始时尚未结束。服务最容易写成这样：</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> id</span><br><span class="line"><span class="keyword">FROM</span> booking</span><br><span class="line"><span class="keyword">WHERE</span> room_id <span class="operator">=</span> $<span class="number">1</span></span><br><span class="line">  <span class="keyword">AND</span> cancelled_at <span class="keyword">IS</span> <span class="keyword">NULL</span></span><br><span class="line">  <span class="keyword">AND</span> starts_at <span class="operator">&lt;</span> $<span class="number">3</span>    <span class="comment">-- 新预约的结束时间</span></span><br><span class="line">  <span class="keyword">AND</span> ends_at <span class="operator">&gt;</span> $<span class="number">2</span>;     <span class="comment">-- 新预约的开始时间</span></span><br></pre></td></tr></table></figure>
+<p>如果查询返回零行，服务就插入预约。把查询和插入包进同一个事务，在 PostgreSQL 默认的 Read Committed（读已提交）隔离级别下，仍允许下面这个顺序发生。</p>
+<table>
+<thead>
+<tr>
+<th>顺序</th>
+<th>甲的事务</th>
+<th>乙的事务</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>①</td>
+<td>查 14:00–15:00，返回零行</td>
+<td></td>
+</tr>
+<tr>
+<td>②</td>
+<td></td>
+<td>查 14:30–15:30，也返回零行</td>
+</tr>
+<tr>
+<td>③</td>
+<td>插入甲的预约</td>
+<td>插入乙的预约</td>
+</tr>
+<tr>
+<td>④</td>
+<td>提交成功</td>
+<td>提交成功</td>
+</tr>
+</tbody>
+</table>
+<p>甲和乙要创建的是两条全新的记录。给查询加上 <code>FOR UPDATE</code>，在这个例子里也锁不到任何预约行。给 <code>(room_id, starts_at)</code> 加唯一约束同样挡不住：14:00 和 14:30 是两个不同的值。这个问题和两个人编辑同一条商品记录不同，预约服务需要比较的是<strong>两条记录覆盖的时间</strong>。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/transaction-iso.html">PostgreSQL 的事务隔离</a> · <a href="/2026/12/06/2026-12-06-http-if-match-postgres-conditional-write/">前文：两个人同时改价，谁的保存该成功？</a></p>
+<h2 id="2-把「同一间，而且有重叠」写进表里">2. 把「同一间，而且有重叠」写进表里</h2>
+<p>PostgreSQL 用 <code>tstzrange</code> 表示两个带时区时间点之间的范围，用 <code>&amp;&amp;</code> 判断两个范围是否重叠。排斥约束（exclusion constraint）检查一对记录。下面给它两个条件：房间号相等，预约时间重叠。<strong>两个条件同时成立，数据库就拒绝让这两条生效记录共存。</strong></p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">CREATE</span> EXTENSION IF <span class="keyword">NOT</span> <span class="keyword">EXISTS</span> btree_gist;</span><br><span class="line"></span><br><span class="line"><span class="keyword">CREATE TABLE</span> booking (</span><br><span class="line">    id <span class="type">bigint</span> GENERATED ALWAYS <span class="keyword">AS</span> <span class="keyword">IDENTITY</span> <span class="keyword">PRIMARY KEY</span>,</span><br><span class="line">    room_id <span class="type">integer</span> <span class="keyword">NOT NULL</span>,</span><br><span class="line">    starts_at timestamptz <span class="keyword">NOT NULL</span>,</span><br><span class="line">    ends_at timestamptz <span class="keyword">NOT NULL</span>,</span><br><span class="line">    cancelled_at timestamptz,</span><br><span class="line">    <span class="keyword">CHECK</span> (starts_at <span class="operator">&lt;</span> ends_at),</span><br><span class="line">    <span class="keyword">CONSTRAINT</span> booking_room_slot EXCLUDE <span class="keyword">USING</span> gist (</span><br><span class="line">        room_id <span class="keyword">WITH</span> <span class="operator">=</span>,</span><br><span class="line">        tstzrange(starts_at, ends_at, <span class="string">&#x27;[)&#x27;</span>) <span class="keyword">WITH</span> <span class="operator">&amp;&amp;</span></span><br><span class="line">    ) <span class="keyword">WHERE</span> (cancelled_at <span class="keyword">IS</span> <span class="keyword">NULL</span>)</span><br><span class="line">);</span><br></pre></td></tr></table></figure>
+<p><code>GiST</code> 是 PostgreSQL 为这条约束建立的索引类型。<code>btree_gist</code> 扩展让整数房间号的相等比较也能放进这棵索引。开始、结束时间都必须填写，且结束要晚于开始，避免空时段被当作有效预约。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/rangetypes.html#RANGETYPES-CONSTRAINT">范围类型与排斥约束</a> · <a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/btree-gist.html">btree_gist 扩展</a></p>
+<p>现在可以逐项读这张表。假设甲已经订下 301 的 14:00–15:00：</p>
+<table>
+<thead>
+<tr>
+<th>乙想订什么</th>
+<th>能否提交</th>
+<th>决定结果的条件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>301，14:30–15:30</td>
+<td>冲突</td>
+<td>同一房间，重叠半小时</td>
+</tr>
+<tr>
+<td>301，15:00–16:00</td>
+<td>可以</td>
+<td>两段只在端点相接</td>
+</tr>
+<tr>
+<td>302，14:30–15:30</td>
+<td>可以</td>
+<td>两个房间可以同时使用</td>
+</tr>
+</tbody>
+</table>
+<p>最后那句 <code>WHERE (cancelled_at IS NULL)</code> 让取消过的预约保留在表里，同时释放对应时段。客服改时间、恢复旧预约，或批量导入新预约，只要写进同一张表，都要经过相同的检查。</p>
+<h2 id="3-甲还没提交，乙会立刻收到冲突吗？">3. 甲还没提交，乙会立刻收到冲突吗？</h2>
+<p>这时给乙返回冲突还太早。甲可能回滚。下面的双连接实验只改变一步：甲最后执行 <code>COMMIT</code> 还是 <code>ROLLBACK</code>。</p>
+<p>在同一个测试库建好上一节的表，打开两个 SQL 会话。会话 A 先写入甲的预约，保持事务开启：</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">BEGIN</span>;</span><br><span class="line"><span class="keyword">INSERT INTO</span> booking (room_id, starts_at, ends_at)</span><br><span class="line"><span class="keyword">VALUES</span> (<span class="number">301</span>, <span class="string">&#x27;2026-12-11 14:00+08&#x27;</span>, <span class="string">&#x27;2026-12-11 15:00+08&#x27;</span>);</span><br></pre></td></tr></table></figure>
+<p>在会话 B 执行乙的请求。这里让 B 使用自动提交：</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">INSERT INTO</span> booking (room_id, starts_at, ends_at)</span><br><span class="line"><span class="keyword">VALUES</span> (<span class="number">301</span>, <span class="string">&#x27;2026-12-11 14:30+08&#x27;</span>, <span class="string">&#x27;2026-12-11 15:30+08&#x27;</span>);</span><br></pre></td></tr></table></figure>
+<p>B 会停在这条语句上。回到 A 执行 <code>COMMIT</code>，观察 B 的结果。然后清空<strong>实验表</strong>，重复这两步，把 A 的最后一条指令改成 <code>ROLLBACK</code>。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;甲写入，事务尚未结束&quot;] --&gt; B[&quot;乙写入重叠时段，等待甲&quot;]
+    B --&gt; C[&quot;甲提交&quot;]
+    B --&gt; D[&quot;甲回滚&quot;]
+    C --&gt; E[&quot;乙收到 23P01，保留甲的预约&quot;]
+    D --&gt; F[&quot;乙提交成功，保留乙的预约&quot;]</pre></div>
+<p>我在本地 PostgreSQL 18.3 上用了两个写连接，再用第三个连接调用 <code>pg_blocking_pids</code>，确认 B 确实在等待 A 后，才结束 A 的事务。去掉排斥约束时，两次预查都返回空闲，最终表里有两行。加回约束，两轮实验都只留下一行：甲提交时留下 14:00 那行，甲回滚时留下 14:30 那行。前者中，B 收到的错误码是 <code>23P01</code>，约束名是 <code>booking_room_slot</code>。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/errcodes-appendix.html">PostgreSQL 错误码</a></p>
+<h2 id="4-数据库守住了时段，接口该告诉用户什么？">4. 数据库守住了时段，接口该告诉用户什么？</h2>
+<p>日历仍然可以做空闲预查，帮助用户挑时间。点击「确认预约」后，接口以写事务的结果为准。</p>
+<ul>
+<li><strong>提交成功。</strong> 返回预约编号，再向用户展示成功。需要可靠投递确认邮件时，可以把待发送事件一起写进这个事务。<a href="/2026/12/04/2026-12-04-transactional-outbox/">前文：Transactional Outbox</a></li>
+<li><strong>命中时段冲突。</strong> 按数据库返回的错误码 <code>23P01</code> 和约束名 <code>booking_room_slot</code> 识别这个业务分支。显式事务先回滚，接口可返回 HTTP 409，告诉用户「这个时段刚被订走，请重新选择」。反复提交相同的时段只会增加等待。</li>
+<li><strong>等待超时。</strong> 甲可能还没决定提交或回滚。单独记录超时并提示稍后重新查询，把它当作「已被订走」会误报。若客户端在提交后丢了响应，还需要请求标识来查回原预约；时段约束本身无法辨认一次请求的重试。</li>
+</ul>
+<p>上线前，我会把第一节的两次并发请求、两种事务结局和 15:00 整点交接都放进回归用例。上线后分开看<strong>时段冲突次数</strong>和<strong>预约写入等待时长</strong>。前者集中在一间热门会议室，说明很多人在争同一时段；后者在许多房间一起拉长，就值得先检查是否有事务写完预约后仍在等待网络调用，迟迟没有提交。</p>
+<p>这条规则适用于一次只能接待一场会议的房间。如果业务改成「同一时段最多容纳三组」，就得把三个可分配名额建模出来，或者在事务里核算容量。直接放宽时间比较，会连第四组也放进去。</p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查</span>甲取消了 14:00 到 15:00 的预约。乙随后订走同一间会议室的 14:15 到 14:45。客服现在能直接恢复甲的预约吗？</legend><div class="quiz-option"><input type="radio" id="quiz-reinstate-0" name="quiz-reinstate"><label for="quiz-reinstate-0">可以，甲的预约编号更早</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>编号只标识记录。两条生效预约能否共存，取决于会议室和实际占用时段。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-reinstate-1" name="quiz-reinstate"><label for="quiz-reinstate-1">恢复会失败，乙的预约仍然有效</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>清空甲的取消时间会让旧记录重新参与约束检查。两段时间重叠，数据库拒绝这次更新。</p></div></div></fieldset>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/08/2026-12-08-postgresql-exclusion-booking/">https://roger-lv.github.io/2026/12/08/2026-12-08-postgresql-exclusion-booking/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://Roger-Lv.github.io" target="_blank">Roger-Lv's space</a>！</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/SQL/">SQL</a><a class="post-meta__tags" href="/tags/%E6%95%B0%E6%8D%AE%E5%BA%93/">数据库</a><a class="post-meta__tags" href="/tags/%E6%9E%B6%E6%9E%84%E8%AE%BE%E8%AE%A1/">架构设计</a></div><details class="post-share"><summary>分享文章</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="前后篇文章"><a class="post-index-row" href="/2026/12/08/2026-12-08-pytorch-iterable-worker-sharding/" rel="next"><span class="post-index-label">下一篇</span><span class="post-index-title">8 条样本，DataLoader 为什么读出了 16 条？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">相关推荐</h2><ul><li><a class="post-index-row" href="/2026/12/06/2026-12-06-http-if-match-postgres-conditional-write/"><time class="post-index-label" datetime="2026-12-06T06:03:00.000Z">2026-12-06</time><span class="post-index-title">两个人同时改价，谁的保存该成功？从 HTTP If-Match 到数据库条件更新</span></a></li><li><a class="post-index-row" href="/2026/07/17/2026-07-17-SQL%E8%AF%AD%E5%8F%A5%E5%AD%A6%E4%B9%A0%E6%89%8B%E5%86%8C/"><time class="post-index-label" datetime="2026-07-16T16:00:00.000Z">2026-07-17</time><span class="post-index-title">SQL 语句学习手册——从入门到面试通关</span></a></li><li><a class="post-index-row" href="/2026/12/05/2026-12-05-postgresql-keyset-pagination/"><time class="post-index-label" datetime="2026-12-05T06:30:00.000Z">2026-12-05</time><span class="post-index-title">订单 104 为什么出现了两次？PostgreSQL 游标分页的边界</span></a></li><li><a class="post-index-row" href="/2024/07/30/2024-07-30-SQL%E5%88%B7%E9%A2%98/"><time class="post-index-label" datetime="2024-07-29T16:00:00.000Z">2024-07-30</time><span class="post-index-title">SQL刷题</span></a></li><li><a class="post-index-row" href="/2024/08/14/2024-08-14-MySQL%E5%88%86%E9%A1%B5%E6%9F%A5%E8%AF%A2%E6%80%BB%E7%BB%93/"><time class="post-index-label" datetime="2024-08-13T16:00:00.000Z">2024-08-14</time><span class="post-index-title">MySQL分页查询总结</span></a></li><li><a class="post-index-row" href="/2026/07/31/2026-07-31-Speculator-as-a-Service%E5%A4%A7%E6%A8%A1%E5%9E%8B%E6%8E%A8%E7%90%86%E6%9E%B6%E6%9E%84%E7%9A%84%E8%A7%A3%E8%80%A6%E6%BC%94%E8%BF%9B/"><time class="post-index-label" datetime="2026-07-30T16:00:00.000Z">2026-07-31</time><span class="post-index-title">Speculator as a Service：大模型推理架构的一次“解耦”演进</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%B8%A4%E4%B8%AA%E4%BA%8B%E5%8A%A1%E4%B8%BA%E4%BB%80%E4%B9%88%E9%83%BD%E8%83%BD%E6%9F%A5%E5%88%B0%E7%A9%BA%E9%97%B2%EF%BC%9F"><span class="toc-text">1. 两个事务为什么都能查到空闲？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E6%8A%8A%E3%80%8C%E5%90%8C%E4%B8%80%E9%97%B4%EF%BC%8C%E8%80%8C%E4%B8%94%E6%9C%89%E9%87%8D%E5%8F%A0%E3%80%8D%E5%86%99%E8%BF%9B%E8%A1%A8%E9%87%8C"><span class="toc-text">2. 把「同一间，而且有重叠」写进表里</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E7%94%B2%E8%BF%98%E6%B2%A1%E6%8F%90%E4%BA%A4%EF%BC%8C%E4%B9%99%E4%BC%9A%E7%AB%8B%E5%88%BB%E6%94%B6%E5%88%B0%E5%86%B2%E7%AA%81%E5%90%97%EF%BC%9F"><span class="toc-text">3. 甲还没提交，乙会立刻收到冲突吗？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E6%95%B0%E6%8D%AE%E5%BA%93%E5%AE%88%E4%BD%8F%E4%BA%86%E6%97%B6%E6%AE%B5%EF%BC%8C%E6%8E%A5%E5%8F%A3%E8%AF%A5%E5%91%8A%E8%AF%89%E7%94%A8%E6%88%B7%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">4. 数据库守住了时段，接口该告诉用户什么？</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="切换明暗主题">切换主题</button><a href="#body-wrap">返回顶部 ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="阅读模式"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="目录"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=20261127-reading"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload@19.1.3/dist/lazyload.iife.min.js"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading the search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=dd41c805f0fa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=af6c354a4f48"></script></body></html>
