@@ -55,12 +55,15 @@ hexo.extend.filter.register('before_post_render', post => {
 
   // Match whole fences first so a formula written inside an example stays literal.
   post.content = post.content.replace(
-    /^(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\n\1[ \t]*$|^\\\[\n([\s\S]*?)\n\\\][ \t]*$/gm,
-    (block, fence, language, code, formula) => {
+    /^(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\n\1[ \t]*$|^\\\[\n([\s\S]*?)\n\\\][ \t]*$|^\$\$\n([\s\S]*?)\n\$\$[ \t]*$/gm,
+    (block, fence, language, code, formula, dollars) => {
       if (fence) {
         if (language.trim() !== 'text') return block
         const diagram = highlight(code, { lang: 'plaintext', stripIndent: false, gutter: false })
         return '<hexoPostRenderCodeBlock>' + diagram + '</hexoPostRenderCodeBlock>'
+      }
+      if (dollars !== undefined) {
+        return '<div class="katex-display">' + mathMarkup(dollars, true) + '</div>'
       }
       return '<div>' + mathMarkup(formula, true) + '</div>'
     }
