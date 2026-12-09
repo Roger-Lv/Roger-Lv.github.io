@@ -50,6 +50,10 @@ hexo.extend.filter.register('before_post_render', post => {
   }
   verbatimPaths.add(file)
 
+  if (post.manuscript_reference_list) {
+    post.content = require('../lib/manuscript-references')(post.content)
+  }
+
   if (post.pandoc_tables) {
     post.content = require('../lib/manuscript-tables')(post.content)
   }
