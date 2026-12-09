@@ -50,6 +50,10 @@ hexo.extend.filter.register('before_post_render', post => {
   }
   verbatimPaths.add(file)
 
+  if (post.pandoc_tables) {
+    post.content = require('../lib/manuscript-tables')(post.content)
+  }
+
   const heading = '# ' + post.title + '\n'
   if (post.content.startsWith(heading)) post.content = post.content.slice(heading.length)
 
