@@ -1,0 +1,1037 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>DLRover 进程管理机制深度解析：从 fork、spawn 到 PContext 与共享内存 | Roger-Lv's space</title><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="从 fork、spawn 到 PyTorch Elastic 的 PContext 与 DLRover 共享内存，附本地进程退出和快照中断的对照实验。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="DLRover 进程管理机制深度解析：从 fork、spawn 到 PContext 与共享内存">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/09/2026-12-09-dlrover-process-management-shared-memory/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="从 fork、spawn 到 PyTorch Elastic 的 PContext 与 DLRover 共享内存，附本地进程退出和快照中断的对照实验。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-09T03:38:55.000Z">
+<meta property="article:modified_time" content="2026-12-09T03:38:55.499Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="分布式训练">
+<meta property="article:tag" content="容错">
+<meta property="article:tag" content="PyTorch">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "DLRover 进程管理机制深度解析：从 fork、spawn 到 PContext 与共享内存",
+  "url": "https://roger-lv.github.io/2026/12/09/2026-12-09-dlrover-process-management-shared-memory/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-09T03:38:55.000Z",
+  "dateModified": "2026-12-09T03:38:55.499Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/09/2026-12-09-dlrover-process-management-shared-memory/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results for “${query}”","hits_stats":"Articles found · ${hits}"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'DLRover 进程管理机制深度解析：从 fork、spawn 到 PContext 与共享内存',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=be00c3919f7e"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"></head><body><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/modal-nodes-avatar.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">371</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">534</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">DLRover 进程管理机制深度解析：从 fork、spawn 到 PContext 与共享内存</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-subject">DLRover 进程管理机制深度解析<span class="title-stop">：</span></span><span class="title-deck">从 fork、spawn 到 PContext 与共享内存</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-09T03:38:55.000Z" title="Published 2026-12-09 11:38:55">2026-12-09</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><h2 id="一、引言">一、引言</h2>
+<p>分布式大模型训练通常由多个独立进程组成。以 PyTorch DDP 为例，每张 GPU<br>
+通常对应一个训练进程（Rank），多个 Rank<br>
+共同构成一个训练任务。当某个训练进程异常时，训练基础设施需要识别故障、停止其他进程、清理遗留进程、重新创建<br>
+Worker、重建通信环境，并尽可能恢复训练状态。</p>
+<p>DLRover 的 <code>ElasticTrainingAgent</code><br>
+是训练进程的管理者，而不是实际执行模型计算的 Worker。它基于 PyTorch<br>
+Elastic 的 <code>LocalElasticAgent</code> 扩展，负责本地 WorkerGroup<br>
+的启动、监控、停止和重启。</p>
+<p>本文从 Linux 进程模型出发，依次介绍<br>
+fork/exec/spawn、multiprocessing/subprocess、PContext、poll/wait/join、孤儿进程与僵尸进程，以及<br>
+DLRover Flash Checkpoint 使用共享内存的原理。</p>
+<hr>
+<h2 id="二、Linux-进程模型">二、Linux 进程模型</h2>
+<h3 id="2-1-进程、PID、PPID-和-PGID">2.1 进程、PID、PPID 和 PGID</h3>
+<p>进程（Process）是操作系统进行资源分配和程序执行管理的基本单位。每个进程有自己的<br>
+PID、PPID、PGID、虚拟地址空间、文件描述符和运行状态。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">PID 1000：ElasticTrainingAgent</span><br><span class="line">    |</span><br><span class="line">    +---- PID 1001：Rank 0</span><br><span class="line">    +---- PID 1002：Rank 1</span><br><span class="line">    +---- PID 1003：Rank 2</span><br><span class="line">    +---- PID 1004：Rank 3</span><br></pre></td></tr></table></figure>
+<ul>
+<li>PID（Process ID）：当前进程编号。</li>
+<li>PPID（Parent Process ID）：父进程编号。</li>
+<li>PGID（Process Group ID）：进程组编号，可用于对一组进程发送信号。</li>
+</ul>
+<p>查看进程树：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">ps -eo pid,ppid,pgid,<span class="built_in">stat</span>,cmd --forest</span><br></pre></td></tr></table></figure>
+<p>训练 Worker 可能继续创建 DataLoader Worker 等子进程，因此只终止 Rank<br>
+主进程不一定能清理全部后代进程。必要时可以针对指定进程组发送信号：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">pkill -9 -g &lt;PGID&gt;</span><br></pre></td></tr></table></figure>
+<p>使用前必须确认 PGID 的归属，避免误杀无关进程。</p>
+<h2 id="2-2-fork：复制当前进程">2.2 fork：复制当前进程</h2>
+<p><code>fork()</code> 是 Unix/Linux 的进程创建系统调用。它基于当前进程创建子进程：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">import</span> os</span><br><span class="line"></span><br><span class="line">pid = os.fork()</span><br><span class="line"><span class="keyword">if</span> pid == <span class="number">0</span>:</span><br><span class="line">    <span class="built_in">print</span>(<span class="string">&quot;Child Process&quot;</span>)</span><br><span class="line"><span class="keyword">else</span>:</span><br><span class="line">    <span class="built_in">print</span>(<span class="string">&quot;Parent Process&quot;</span>)</span><br></pre></td></tr></table></figure>
+<p>父进程获得子进程 PID，子进程获得返回值 0，两个进程从 fork<br>
+调用之后的位置分别继续执行。</p>
+<h3 id="Copy-on-Write">Copy-on-Write</h3>
+<p>fork 不会立即复制父进程的全部物理内存。Linux 通常使用<br>
+Copy-on-Write（COW，写时复制）：父子进程最初可以共享物理页面；某个进程修改页面时，操作系统再为其创建独立副本。</p>
+<h3 id="fork-的风险">fork 的风险</h3>
+<p><strong>多线程锁继承问题：</strong> 如果父进程中的线程 A 持有 Mutex，线程 B 调用<br>
+fork，子进程只保留调用 fork<br>
+的线程，但锁状态可能仍显示为已被持有。子进程再尝试获取该锁，就可能永久阻塞，因为原来持锁的线程没有在子进程中运行，也无法释放锁。</p>
+<p><strong>CUDA Poison Fork：</strong> CUDA Runtime 和 GPU Driver 内部维护 CUDA<br>
+Context、内部线程、锁、Driver 连接和 GPU 资源句柄。如果父进程已经初始化<br>
+CUDA，再 fork 子进程，子进程可能继承不完整的运行时状态，导致 CUDA<br>
+初始化失败、死锁、GPU 访问异常或 NCCL 初始化异常。因此 CUDA<br>
+多进程场景通常推荐使用 <code>spawn</code> 或 <code>forkserver</code>，避免在 CUDA 初始化后直接<br>
+fork。</p>
+<p><strong>COW 内存开销：</strong> fork<br>
+初期共享页面，但父子进程分别修改大量页面后，物理内存占用仍可能显著增长。</p>
+<p>参考：<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/stable/notes/multiprocessing.html">PyTorch Multiprocessing Best<br>
+Practices</a>。</p>
+<h2 id="2-3-exec：执行另一个程序">2.3 exec：执行另一个程序</h2>
+<p>fork 创建子进程，exec 让当前进程执行另一个程序：</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">execlp(<span class="string">&quot;python&quot;</span>, <span class="string">&quot;python&quot;</span>, <span class="string">&quot;train.py&quot;</span>, <span class="literal">NULL</span>);</span><br></pre></td></tr></table></figure>
+<p>exec 会替换当前进程的程序映像。二者经常组合：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Parent -&gt; fork() -&gt; Child -&gt; exec() -&gt; python train.py</span><br></pre></td></tr></table></figure>
+<ul>
+<li>fork：创建新进程。</li>
+<li>exec：替换当前进程执行的程序。</li>
+</ul>
+<h2 id="2-4-spawn：启动新的-Python-解释器">2.4 spawn：启动新的 Python 解释器</h2>
+<p>Python multiprocessing 提供 spawn 启动方式：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">import</span> multiprocessing <span class="keyword">as</span> mp</span><br><span class="line"></span><br><span class="line">ctx = mp.get_context(<span class="string">&quot;spawn&quot;</span>)</span><br><span class="line">p = ctx.Process(target=worker)</span><br><span class="line">p.start()</span><br><span class="line">p.join()</span><br></pre></td></tr></table></figure>
+<p>spawn 会启动新的 Python 解释器并初始化运行环境，不是简单复制父进程当前的<br>
+Python 对象和 CUDA Runtime 状态。</p>
+<p>其特点是隔离性较好，适合复杂多线程程序和 CUDA<br>
+多进程场景，但启动成本通常高于<br>
+fork。入口函数需要能够被子进程导入，参数通常需要支持序列化。由于 spawn<br>
+会重新导入主模块，通常需要使用：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">if</span> __name__ == <span class="string">&quot;__main__&quot;</span>:</span><br><span class="line">    ...</span><br></pre></td></tr></table></figure>
+<table>
+<thead>
+<tr>
+<th>维度</th>
+<th>fork</th>
+<th>spawn</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>创建方式</td>
+<td>复制当前进程</td>
+<td>新建 Python 解释器</td>
+</tr>
+<tr>
+<td>内存</td>
+<td>初始使用 COW</td>
+<td>不继承父进程普通对象</td>
+</tr>
+<tr>
+<td>多线程安全性</td>
+<td>风险较高</td>
+<td>相对更安全</td>
+</tr>
+<tr>
+<td>CUDA 场景</td>
+<td>不推荐在初始化后使用</td>
+<td>推荐</td>
+</tr>
+<tr>
+<td>启动成本</td>
+<td>通常较低</td>
+<td>通常较高</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="三、multiprocessing-与-subprocess">三、multiprocessing 与 subprocess</h2>
+<p>二者都能创建和管理子进程，但定位不同：</p>
+<ul>
+<li><code>multiprocessing</code>：在 Python 程序内部创建多个进程，让它们并行执行<br>
+Python 函数。</li>
+<li><code>subprocess</code>：从 Python 程序中启动和管理外部程序，例如 Python<br>
+脚本、Shell 命令或 C++ 可执行文件。</li>
+</ul>
+<h3 id="3-1-multiprocessing">3.1 multiprocessing</h3>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">from</span> multiprocessing <span class="keyword">import</span> Process</span><br><span class="line"></span><br><span class="line"><span class="keyword">def</span> <span class="title function_">worker</span>(<span class="params">rank</span>):</span><br><span class="line">    <span class="built_in">print</span>(<span class="string">f&quot;Worker <span class="subst">&#123;rank&#125;</span> started&quot;</span>)</span><br><span class="line"></span><br><span class="line"><span class="keyword">if</span> __name__ == <span class="string">&quot;__main__&quot;</span>:</span><br><span class="line">    processes = []</span><br><span class="line">    <span class="keyword">for</span> rank <span class="keyword">in</span> <span class="built_in">range</span>(<span class="number">4</span>):</span><br><span class="line">        p = Process(target=worker, args=(rank,))</span><br><span class="line">        p.start()</span><br><span class="line">        processes.append(p)</span><br><span class="line"></span><br><span class="line">    <span class="keyword">for</span> p <span class="keyword">in</span> processes:</span><br><span class="line">        p.join()</span><br></pre></td></tr></table></figure>
+<p>主要操作：</p>
+<table>
+<thead>
+<tr>
+<th>方法</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Process()</code></td>
+<td>创建进程管理对象，尚未启动</td>
+</tr>
+<tr>
+<td><code>start()</code></td>
+<td>真正启动子进程</td>
+</tr>
+<tr>
+<td><code>join()</code></td>
+<td>等待子进程结束</td>
+</tr>
+</tbody>
+</table>
+<p>multiprocessing 提供 Queue、Pipe、Event、Lock、Semaphore 和 Shared<br>
+Memory 等 IPC 机制。</p>
+<h3 id="3-2-subprocess">3.2 subprocess</h3>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">import</span> subprocess</span><br><span class="line"></span><br><span class="line">p = subprocess.Popen([<span class="string">&quot;python&quot;</span>, <span class="string">&quot;train.py&quot;</span>])</span><br><span class="line"><span class="built_in">print</span>(<span class="string">&quot;Worker PID:&quot;</span>, p.pid)</span><br><span class="line">p.wait()</span><br></pre></td></tr></table></figure>
+<p><code>Popen</code> 是启动和管理外部程序的核心接口。</p>
+<table>
+<thead>
+<tr>
+<th>接口</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Popen()</code></td>
+<td>创建并启动外部进程</td>
+</tr>
+<tr>
+<td><code>pid</code></td>
+<td>获取子进程 PID</td>
+</tr>
+<tr>
+<td><code>poll()</code></td>
+<td>非阻塞检查进程是否退出</td>
+</tr>
+<tr>
+<td><code>wait()</code></td>
+<td>等待进程结束</td>
+</tr>
+<tr>
+<td><code>terminate()</code></td>
+<td>发送终止信号</td>
+</tr>
+<tr>
+<td><code>kill()</code></td>
+<td>强制终止</td>
+</tr>
+<tr>
+<td><code>communicate()</code></td>
+<td>处理输入输出并等待进程结束</td>
+</tr>
+</tbody>
+</table>
+<p>也可以传递环境变量：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">import</span> subprocess</span><br><span class="line"><span class="keyword">import</span> os</span><br><span class="line"></span><br><span class="line">env = os.environ.copy()</span><br><span class="line">env[<span class="string">&quot;RANK&quot;</span>] = <span class="string">&quot;0&quot;</span></span><br><span class="line">env[<span class="string">&quot;WORLD_SIZE&quot;</span>] = <span class="string">&quot;4&quot;</span></span><br><span class="line">env[<span class="string">&quot;LOCAL_RANK&quot;</span>] = <span class="string">&quot;0&quot;</span></span><br><span class="line"></span><br><span class="line">p = subprocess.Popen([<span class="string">&quot;python&quot;</span>, <span class="string">&quot;train.py&quot;</span>], env=env)</span><br></pre></td></tr></table></figure>
+<h3 id="3-3-对比">3.3 对比</h3>
+<table>
+<thead>
+<tr>
+<th>维度</th>
+<th>multiprocessing</th>
+<th>subprocess</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>核心用途</td>
+<td>Python 函数并行执行</td>
+<td>启动外部程序</td>
+</tr>
+<tr>
+<td>入口</td>
+<td>Python Callable</td>
+<td>脚本或二进制</td>
+</tr>
+<tr>
+<td>进程对象</td>
+<td>Process</td>
+<td>Popen</td>
+</tr>
+<tr>
+<td>启动方式</td>
+<td>fork / spawn / forkserver</td>
+<td>Popen 底层进程创建机制</td>
+</tr>
+<tr>
+<td>等待</td>
+<td>join</td>
+<td>wait</td>
+</tr>
+<tr>
+<td>状态检查</td>
+<td>is_alive / exitcode</td>
+<td>poll</td>
+</tr>
+<tr>
+<td>IPC</td>
+<td>Queue / Pipe / SharedMemory</td>
+<td>stdin / stdout / stderr / 管道等</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="四、PyTorch-Elastic-的-PContext-抽象">四、PyTorch Elastic 的 PContext 抽象</h2>
+<p>DLRover 的 <code>ElasticTrainingAgent</code> 继承 PyTorch 的<br>
+<code>LocalElasticAgent</code>，复用 PyTorch Elastic 的进程管理机制。</p>
+<p>核心调用：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="variable language_">self</span>._pcontext = start_processes(</span><br><span class="line">    name=spec.role,</span><br><span class="line">    entrypoint=spec.entrypoint,</span><br><span class="line">    args=args,</span><br><span class="line">    envs=envs,</span><br><span class="line">    start_method=<span class="variable language_">self</span>._start_method,</span><br><span class="line">)</span><br></pre></td></tr></table></figure>
+<h3 id="4-1-PContext-是什么？">4.1 PContext 是什么？</h3>
+<p>PContext 是 PyTorch Elastic 提供的进程管理抽象，用于屏蔽 multiprocessing<br>
+和 subprocess 的差异，提供统一的进程生命周期管理接口。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">PContext</span><br><span class="line">   |</span><br><span class="line">   +---- MultiprocessContext</span><br><span class="line">   |</span><br><span class="line">   +---- SubprocessContext</span><br></pre></td></tr></table></figure>
+<ul>
+<li><code>MultiprocessContext</code>：管理 Python 函数进程。</li>
+<li><code>SubprocessContext</code>：管理脚本和外部可执行程序。</li>
+</ul>
+<p>如果入口是 Python 函数，通常走：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">ElasticTrainingAgent</span><br><span class="line">  -&gt; start_processes()</span><br><span class="line">  -&gt; MultiprocessContext</span><br><span class="line">  -&gt; multiprocessing</span><br><span class="line">  -&gt; Python Worker</span><br></pre></td></tr></table></figure>
+<p>如果入口是训练脚本路径，通常走：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">ElasticTrainingAgent</span><br><span class="line">  -&gt; start_processes()</span><br><span class="line">  -&gt; SubprocessContext</span><br><span class="line">  -&gt; subprocess.Popen()</span><br><span class="line">  -&gt; python train.py</span><br><span class="line">  -&gt; Python Worker</span><br></pre></td></tr></table></figure>
+<p>因此，不能仅仅因为 DLRover 的 <code>start_method</code> 默认是<br>
+<code>&quot;spawn&quot;</code>，就认为所有训练 Worker 都通过 multiprocessing spawn<br>
+创建。字符串形式的脚本入口通常进入 SubprocessContext 路径。</p>
+<h3 id="4-2-PContext-的主要能力">4.2 PContext 的主要能力</h3>
+<table>
+<thead>
+<tr>
+<th>方法</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>start()</code></td>
+<td>启动底层进程</td>
+</tr>
+<tr>
+<td><code>pids()</code></td>
+<td>获取 Worker PID</td>
+</tr>
+<tr>
+<td><code>wait()</code></td>
+<td>等待进程执行结果</td>
+</tr>
+<tr>
+<td><code>close()</code></td>
+<td>关闭进程</td>
+</tr>
+<tr>
+<td><code>_poll()</code></td>
+<td>内部检查进程状态</td>
+</tr>
+</tbody>
+</table>
+<p>不同 PyTorch 版本的具体实现可能存在差异，尤其需要区分 PContext<br>
+的公共接口和子类内部的 <code>_poll()</code>。</p>
+<hr>
+<h2 id="五、poll、wait、join：进程监控与回收">五、poll、wait、join：进程监控与回收</h2>
+<h3 id="5-1-poll：非阻塞检查">5.1 poll：非阻塞检查</h3>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">p = subprocess.Popen([<span class="string">&quot;python&quot;</span>, <span class="string">&quot;train.py&quot;</span>])</span><br><span class="line">exit_code = p.poll()</span><br></pre></td></tr></table></figure>
+<p>返回：</p>
+<ul>
+<li><code>None</code>：进程还在运行。</li>
+<li><code>0</code>：进程正常退出。</li>
+<li>非零整数：异常退出或被信号终止。</li>
+</ul>
+<p>poll 不会一直等待进程结束，适合 Agent 周期性检查多个 Worker。</p>
+<h3 id="5-2-wait：等待-subprocess-结束">5.2 wait：等待 subprocess 结束</h3>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">p = subprocess.Popen([<span class="string">&quot;python&quot;</span>, <span class="string">&quot;train.py&quot;</span>])</span><br><span class="line">exit_code = p.wait()</span><br></pre></td></tr></table></figure>
+<p>wait<br>
+会阻塞当前线程，直到子进程退出，然后返回退出码，并完成底层子进程退出状态的回收。</p>
+<h3 id="5-3-join：等待-multiprocessing-子进程">5.3 join：等待 multiprocessing 子进程</h3>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">from</span> multiprocessing <span class="keyword">import</span> Process</span><br><span class="line"></span><br><span class="line">p = Process(target=worker)</span><br><span class="line">p.start()</span><br><span class="line">p.join()</span><br></pre></td></tr></table></figure>
+<p>join 的主要作用是等待 multiprocessing 子进程结束。也可以设置超时：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">p.join(timeout=<span class="number">5</span>)</span><br></pre></td></tr></table></figure>
+<p><code>join(timeout=5)</code> 超时并不代表子进程自动退出，只是父进程停止等待。</p>
+<h3 id="5-4-对比">5.4 对比</h3>
+<table>
+<thead>
+<tr>
+<th>方法</th>
+<th>所属接口</th>
+<th>是否阻塞</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>poll</td>
+<td>Popen</td>
+<td>否</td>
+<td>检查进程状态</td>
+</tr>
+<tr>
+<td>wait</td>
+<td>Popen</td>
+<td>是</td>
+<td>等待并回收进程状态</td>
+</tr>
+<tr>
+<td>join</td>
+<td>multiprocessing.Process</td>
+<td>是</td>
+<td>等待子进程结束</td>
+</tr>
+</tbody>
+</table>
+<p>在 PyTorch Elastic 中，SubprocessContext 内部会调用各个 Popen 对象的<br>
+<code>poll()</code> 检查进程；MultiprocessContext 会使用 multiprocessing<br>
+的进程管理机制。</p>
+<hr>
+<h2 id="六、DLRover-如何利用-PContext-管理-Worker？">六、DLRover 如何利用 PContext 管理 Worker？</h2>
+<p>假设一个节点使用 4 张 GPU：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">ElasticTrainingAgent</span><br><span class="line">    |</span><br><span class="line">    +---- Rank 0</span><br><span class="line">    +---- Rank 1</span><br><span class="line">    +---- Rank 2</span><br><span class="line">    +---- Rank 3</span><br></pre></td></tr></table></figure>
+<h3 id="6-1-创建-Worker">6.1 创建 Worker</h3>
+<p>DLRover 调用 <code>start_processes()</code>，返回 PContext。</p>
+<h3 id="6-2-获取-PID">6.2 获取 PID</h3>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="variable language_">self</span>._pcontext.pids()</span><br></pre></td></tr></table></figure>
+<p>例如：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line">&#123;</span><br><span class="line">    <span class="number">0</span>: <span class="number">1001</span>,</span><br><span class="line">    <span class="number">1</span>: <span class="number">1002</span>,</span><br><span class="line">    <span class="number">2</span>: <span class="number">1003</span>,</span><br><span class="line">    <span class="number">3</span>: <span class="number">1004</span>,</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>建立 Local Rank 和操作系统 PID 的映射关系。</p>
+<h3 id="6-3-监控-Worker">6.3 监控 Worker</h3>
+<p>DLRover 的 <code>_invoke_run()</code> 中会周期性调用：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">run_result = <span class="variable language_">self</span>._monitor_workers(<span class="variable language_">self</span>._worker_group)</span><br></pre></td></tr></table></figure>
+<p>对于 SubprocessContext，底层通过各个 Popen 对象的 <code>poll()</code><br>
+检查进程退出状态。</p>
+<p>例如：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Rank 0：None</span><br><span class="line">Rank 1：None</span><br><span class="line">Rank 2：-9</span><br><span class="line">Rank 3：None</span><br></pre></td></tr></table></figure>
+<p>SubprocessContext 发现 Rank 2<br>
+异常退出后，会关闭仍在运行的其他本地进程，并汇总失败信息，返回<br>
+RunProcsResult。</p>
+<p>Agent 根据运行结果更新 WorkerGroup 状态，进入后续故障诊断和恢复逻辑。</p>
+<h3 id="6-4-停止-Worker">6.4 停止 Worker</h3>
+<p>DLRover 的 <code>_stop_workers()</code> 会调用父类进程管理逻辑，并进一步清理孤儿<br>
+Worker。典型过程：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">发送 SIGTERM</span><br><span class="line">      |</span><br><span class="line">      v</span><br><span class="line">等待进程退出</span><br><span class="line">      |</span><br><span class="line">      v</span><br><span class="line">是否超时？</span><br><span class="line">   /      \\</span><br><span class="line">  否       是</span><br><span class="line">  |         |</span><br><span class="line">  v         v</span><br><span class="line">正常结束  发送 SIGKILL</span><br><span class="line">              |</span><br><span class="line">              v</span><br><span class="line">          等待退出</span><br></pre></td></tr></table></figure>
+<hr>
+<h2 id="七、孤儿进程、僵尸进程与-PID-1">七、孤儿进程、僵尸进程与 PID 1</h2>
+<h3 id="7-1-孤儿进程-Orphan-Process">7.1 孤儿进程 Orphan Process</h3>
+<p>假设：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Agent</span><br><span class="line">   |</span><br><span class="line">   +---- Rank 0</span><br><span class="line">           |</span><br><span class="line">           +---- DataLoader Worker</span><br></pre></td></tr></table></figure>
+<p>如果 Agent 或 Rank 0 意外退出，但 DataLoader Worker<br>
+仍然存活，它可能成为孤儿进程。</p>
+<p>Linux 会将孤儿进程重新托管给当前 PID Namespace 中的 PID 1，或者最近的<br>
+Child Subreaper。孤儿进程仍然可以继续执行。</p>
+<h3 id="7-2-僵尸进程-Zombie-Process">7.2 僵尸进程 Zombie Process</h3>
+<p>如果 Rank 0 已经退出，但 Agent 尚未调用 wait/waitpid<br>
+回收它的退出状态，这时 Rank 0 可能处于 Zombie 状态。</p>
+<table>
+<thead>
+<tr>
+<th>维度</th>
+<th>Orphan</th>
+<th>Zombie</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>是否仍在运行</td>
+<td>是</td>
+<td>否</td>
+</tr>
+<tr>
+<td>是否消耗 CPU 执行</td>
+<td>可能</td>
+<td>不会</td>
+</tr>
+<tr>
+<td>主要问题</td>
+<td>原父进程消失</td>
+<td>退出状态未回收</td>
+</tr>
+<tr>
+<td>处理方式</td>
+<td>终止或接管</td>
+<td>wait / waitpid</td>
+</tr>
+</tbody>
+</table>
+<h3 id="7-3-PID-1">7.3 PID 1</h3>
+<p>PID 1 是当前 PID Namespace 中的第一个进程。普通主机上通常是<br>
+systemd；Kubernetes 容器中可能是 Python Agent、Shell、tini<br>
+或其他容器入口程序。</p>
+<p>不能默认 Agent 一定是 PID 1。</p>
+<h3 id="7-4-Child-Subreaper">7.4 Child Subreaper</h3>
+<p>Linux 提供：</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">prctl(PR_SET_CHILD_SUBREAPER, <span class="number">1</span>);</span><br></pre></td></tr></table></figure>
+<p>允许普通进程接管其后代中变成孤儿的进程。</p>
+<p>Subreaper<br>
+只改变孤儿进程的重新托管关系，不会自动杀死子进程。接管后仍然需要通过<br>
+waitpid 回收已经退出的子进程。</p>
+<h3 id="7-5-DLRover-的孤儿进程清理">7.5 DLRover 的孤儿进程清理</h3>
+<p>DLRover 的 <code>training.py</code> 中有类似逻辑：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">def</span> <span class="title function_">_stop_orphan_workers</span>(<span class="params">self, wg</span>):</span><br><span class="line">    <span class="keyword">for</span> p <span class="keyword">in</span> psutil.process_iter():</span><br><span class="line">        <span class="keyword">if</span> (</span><br><span class="line">            p.ppid() == <span class="number">1</span></span><br><span class="line">            <span class="keyword">and</span> env_utils.is_worker_process(p.pid)</span><br><span class="line">        ):</span><br><span class="line">            os.kill(p.pid, signal.SIGKILL)</span><br></pre></td></tr></table></figure>
+<p>它主要做两件事：</p>
+<ol>
+<li>检查 PPID 是否为 1。</li>
+<li>判断进程是否属于 DLRover Worker。</li>
+</ol>
+<p>匹配后使用 SIGKILL 清理遗留进程。</p>
+<p>需要注意，PPID=1 是这段实现使用的筛选条件，不是 Linux<br>
+判断所有孤儿进程的通用规则。如果孤儿进程被 Subreaper 接管，PPID<br>
+可能是其他值。</p>
+<h3 id="7-6-DLRover-的停止超时保护">7.6 DLRover 的停止超时保护</h3>
+<p>DLRover 还实现了 <code>_stop_timeout_handler()</code>。</p>
+<p>其核心逻辑：</p>
+<ol>
+<li>收集子进程 PID。</li>
+<li>获取进程组 PGID。</li>
+<li>尝试通过 <code>pkill -9 -g PGID</code> 清理子进程组。</li>
+<li>如果仍有子进程存活，进一步清理 Agent 所在进程组。</li>
+<li>抛出停止超时异常。</li>
+</ol>
+<p>GPU Driver、网络设备或内核态资源异常可能导致进程进入 D<br>
+State（不可中断睡眠）。即使发送 SIGKILL，也不保证进程立即退出。因此<br>
+DLRover 需要停止超时保护，避免 Agent 永久阻塞。</p>
+<hr>
+<h2 id="八、共享内存：多个进程如何访问同一份数据？">八、共享内存：多个进程如何访问同一份数据？</h2>
+<h3 id="8-1-共享内存的底层原理">8.1 共享内存的底层原理</h3>
+<p>每个进程有独立的虚拟地址空间。</p>
+<p>共享内存的核心思想是：</p>
+<p><strong>操作系统将同一组物理内存页映射到多个进程各自的虚拟地址空间。</strong></p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Process A                 Process B</span><br><span class="line">Virtual Address           Virtual Address</span><br><span class="line"></span><br><span class="line">0x1000                    0x8000</span><br><span class="line">   |                         |</span><br><span class="line">   +------------+------------+</span><br><span class="line">                |</span><br><span class="line">                v</span><br><span class="line">        Same Physical Pages</span><br></pre></td></tr></table></figure>
+<p>两个进程看到的虚拟地址可以不同，但最终访问的是相同的物理内存页面。</p>
+<h3 id="8-2-Linux-mmap">8.2 Linux mmap</h3>
+<p>Linux 提供 <code>mmap()</code>，将文件或共享内存对象映射到进程的虚拟地址空间：</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line"><span class="type">void</span> *ptr = mmap(</span><br><span class="line">    <span class="literal">NULL</span>,</span><br><span class="line">    size,</span><br><span class="line">    PROT_READ | PROT_WRITE,</span><br><span class="line">    MAP_SHARED,</span><br><span class="line">    fd,</span><br><span class="line">    <span class="number">0</span></span><br><span class="line">);</span><br></pre></td></tr></table></figure>
+<p>POSIX Shared Memory 常用 <code>shm_open()</code>、<code>ftruncate()</code>、<code>mmap()</code>。</p>
+<p>Linux 中 <code>/dev/shm</code> 通常基于 tmpfs 实现，可以通过以下命令查看：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">df</span> -h /dev/shm</span><br></pre></td></tr></table></figure>
+<p>共享内存属于宿主机运行内存，而不是 GPU 显存。</p>
+<h3 id="8-3-spawn-为什么也能使用共享内存？">8.3 spawn 为什么也能使用共享内存？</h3>
+<p>共享内存不依赖 fork。即使子进程使用 spawn<br>
+创建，也可以通过共享内存名称重新打开同一个对象。</p>
+<p>父进程：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">from</span> multiprocessing.shared_memory <span class="keyword">import</span> SharedMemory</span><br><span class="line"></span><br><span class="line">shm = SharedMemory(</span><br><span class="line">    name=<span class="string">&quot;training_checkpoint&quot;</span>,</span><br><span class="line">    create=<span class="literal">True</span>,</span><br><span class="line">    size=<span class="number">1024</span> * <span class="number">1024</span>,</span><br><span class="line">)</span><br></pre></td></tr></table></figure>
+<p>子进程：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">shm = SharedMemory(</span><br><span class="line">    name=<span class="string">&quot;training_checkpoint&quot;</span>,</span><br><span class="line">    create=<span class="literal">False</span>,</span><br><span class="line">)</span><br></pre></td></tr></table></figure>
+<p>子进程通过名称找到已有共享内存对象，再映射到自己的虚拟地址空间。</p>
+<ul>
+<li>fork：可以继承已有的内存映射。</li>
+<li>spawn：可以重新打开已有的共享内存对象。</li>
+</ul>
+<h3 id="8-4-共享内存为什么还需要-Lock？">8.4 共享内存为什么还需要 Lock？</h3>
+<p>共享内存只解决数据可见性，并不保证并发访问安全。</p>
+<p>如果一个进程正在写入模型参数，另一个进程同时读取，就可能得到不完整的数据。因此需要<br>
+Mutex、Semaphore、Condition Variable 或 Atomic Operation 等同步机制。</p>
+<p>DLRover Flash Checkpoint 使用共享锁保护检查点共享内存的读写过程。</p>
+<hr>
+<h2 id="九、DLRover-Flash-Checkpoint-如何使用共享内存？">九、DLRover Flash Checkpoint 如何使用共享内存？</h2>
+<p>重点源码：</p>
+<ul>
+<li><code>dlrover/python/elastic_agent/torch/ckpt_saver.py</code></li>
+<li><code>dlrover/trainer/torch/flash_checkpoint/engine.py</code></li>
+</ul>
+<h3 id="9-1-共享内存属于-Host-RAM">9.1 共享内存属于 Host RAM</h3>
+<table>
+<thead>
+<tr>
+<th>内存类型</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GPU VRAM</td>
+<td>模型参数、梯度、CUDA Tensor</td>
+</tr>
+<tr>
+<td>Host RAM</td>
+<td>CPU 内存</td>
+</tr>
+<tr>
+<td>Host Shared Memory</td>
+<td>Host RAM 中供多个进程共享的区域</td>
+</tr>
+</tbody>
+</table>
+<p>典型数据流：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">GPU VRAM</span><br><span class="line">    |</span><br><span class="line">    | GPU → CPU 数据复制</span><br><span class="line">    v</span><br><span class="line">Host Shared Memory</span><br><span class="line">    |</span><br><span class="line">    | Agent 读取</span><br><span class="line">    v</span><br><span class="line">Remote Storage</span><br></pre></td></tr></table></figure>
+<p>GPU 到 CPU<br>
+仍然需要数据复制。共享内存优化的是进程间的数据共享和后续持久化，不代表<br>
+GPU 显存到 CPU 内存零拷贝。</p>
+<h3 id="9-2-DLRover-的角色分工">9.2 DLRover 的角色分工</h3>
+<p>训练进程侧：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="variable language_">self</span>._shm_handler = SharedMemoryHandler(</span><br><span class="line">    <span class="variable language_">self</span>.local_shard_id,</span><br><span class="line">    host=<span class="literal">False</span>,</span><br><span class="line">)</span><br></pre></td></tr></table></figure>
+<p>它连接已有共享内存，然后：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="variable language_">self</span>._shm_handler.save_state_dict(state_dict)</span><br></pre></td></tr></table></figure>
+<p>将训练状态写入共享内存。</p>
+<p>Agent 侧：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="variable language_">self</span>._shm_handlers.append(</span><br><span class="line">    SharedMemoryHandler(i)</span><br><span class="line">)</span><br></pre></td></tr></table></figure>
+<p>创建对应的共享内存管理器，随后通过：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">shm_handler.init_shared_memory(create=<span class="literal">False</span>)</span><br></pre></td></tr></table></figure>
+<p>打开已有的共享内存对象，并将数据持久化到远程存储。</p>
+<h3 id="9-3-为什么需要-TensorMeta？">9.3 为什么需要 TensorMeta？</h3>
+<p>共享内存本质上是一块字节缓冲区，不知道里面存储的是 Float32 Tensor、Int64<br>
+Tensor，还是某个矩阵。</p>
+<p>因此 DLRover 需要记录：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line">TensorMeta(</span><br><span class="line">    shape=value.shape,</span><br><span class="line">    dtype=value.dtype,</span><br><span class="line">    numel=value.numel(),</span><br><span class="line">    offset=...,</span><br><span class="line">)</span><br></pre></td></tr></table></figure>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>shape</td>
+<td>张量形状</td>
+</tr>
+<tr>
+<td>dtype</td>
+<td>数据类型</td>
+</tr>
+<tr>
+<td>numel</td>
+<td>元素数量</td>
+</tr>
+<tr>
+<td>offset</td>
+<td>张量在共享内存中的偏移量</td>
+</tr>
+</tbody>
+</table>
+<p>读取时：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line">torch.frombuffer(</span><br><span class="line">    buffer,</span><br><span class="line">    dtype=meta.dtype,</span><br><span class="line">    count=meta.numel,</span><br><span class="line">    offset=meta.offset,</span><br><span class="line">).reshape(meta.shape)</span><br></pre></td></tr></table></figure>
+<p>就可以把共享内存中的字节重新解释为 Tensor。</p>
+<h3 id="9-4-为什么使用-Queue？">9.4 为什么使用 Queue？</h3>
+<p>DLRover 同时使用 Shared Memory 和 Shared Queue。</p>
+<table>
+<thead>
+<tr>
+<th>组件</th>
+<th>作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Shared Memory</td>
+<td>存储实际模型和优化器 Tensor</td>
+</tr>
+<tr>
+<td>Shared Queue</td>
+<td>传递保存事件和配置</td>
+</tr>
+<tr>
+<td>Shared Lock</td>
+<td>保护并发读写</td>
+</tr>
+<tr>
+<td>AsyncCheckpointSaver</td>
+<td>异步持久化</td>
+</tr>
+</tbody>
+</table>
+<p>例如：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Shared Memory:</span><br><span class="line">    Model Weight: 100 GB</span><br><span class="line">    Optimizer State: 200 GB</span><br><span class="line"></span><br><span class="line">Shared Queue:</span><br><span class="line">    SAVE(step=1000)</span><br></pre></td></tr></table></figure>
+<p>训练进程把数据写入共享内存后，通过队列通知 Agent：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">CheckpointEvent(</span><br><span class="line">    <span class="built_in">type</span>=SAVE,</span><br><span class="line">    step=<span class="number">1000</span>,</span><br><span class="line">)</span><br></pre></td></tr></table></figure>
+<p>Agent 收到事件后读取共享内存。</p>
+<p>队列传递的是通知，共享内存保存的是实际数据。</p>
+<h3 id="9-5-为什么由-Agent-异步保存？">9.5 为什么由 Agent 异步保存？</h3>
+<p>训练进程自己负责远程存储写入时，可能因为存储延迟而阻塞训练。</p>
+<p>DLRover 的设计：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Training Process</span><br><span class="line">      |</span><br><span class="line">      v</span><br><span class="line">Copy to Shared Memory</span><br><span class="line">      |</span><br><span class="line">      +-----------&gt; 继续训练</span><br><span class="line">      |</span><br><span class="line">      v</span><br><span class="line">Notify Agent</span><br><span class="line">      |</span><br><span class="line">      v</span><br><span class="line">AsyncCheckpointSaver</span><br><span class="line">      |</span><br><span class="line">      v</span><br><span class="line">Remote Storage</span><br></pre></td></tr></table></figure>
+<p>训练进程完成共享内存快照后可以继续训练，Agent 在后台负责持久化。</p>
+<p>如果某个训练 Worker 崩溃，只要 Agent<br>
+仍然存活，共享内存对象仍然有效，Agent 就有机会继续保存已有检查点。</p>
+<p>但如果整台机器断电，共享内存也会丢失，因此仍然需要远程持久化存储。</p>
+<hr>
+<h2 id="十、Signal：训练进程退出时如何抢救检查点？">十、Signal：训练进程退出时如何抢救检查点？</h2>
+<p>Linux 提供信号机制：</p>
+<table>
+<thead>
+<tr>
+<th>信号</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SIGTERM</td>
+<td>请求进程正常终止</td>
+</tr>
+<tr>
+<td>SIGKILL</td>
+<td>强制终止，无法捕获</td>
+</tr>
+<tr>
+<td>SIGINT</td>
+<td>中断信号</td>
+</tr>
+</tbody>
+</table>
+<p>DLRover 的 AsyncCheckpointSaver 注册了 SIGTERM Handler。其设计思路：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Worker 收到 SIGTERM</span><br><span class="line">       |</span><br><span class="line">       v</span><br><span class="line">执行 Signal Handler</span><br><span class="line">       |</span><br><span class="line">       v</span><br><span class="line">save_shm_to_storage()</span><br><span class="line">       |</span><br><span class="line">       v</span><br><span class="line">尝试保存共享内存中的检查点</span><br><span class="line">       |</span><br><span class="line">       v</span><br><span class="line">恢复原终止行为</span><br><span class="line">       |</span><br><span class="line">       v</span><br><span class="line">Worker 退出</span><br></pre></td></tr></table></figure>
+<p>如果 Worker 收到 SIGKILL：</p>
+<ul>
+<li>Python Signal Handler 不会执行。</li>
+<li>Agent 可能仍然存活。</li>
+<li>Agent 可以尝试保存已经存在的共享内存快照。</li>
+</ul>
+<p>这是一种抢救机制，不保证每次都成功。如果共享内存状态不完整、锁无法获取、分片不一致或者机器已经断电，都可能无法完成保存。</p>
+<hr>
+<h2 id="十一、DLRover-进程管理与-Checkpoint-完整架构">十一、DLRover 进程管理与 Checkpoint 完整架构</h2>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">                   Kubernetes Pod</span><br><span class="line">                         |</span><br><span class="line">                         v</span><br><span class="line">              ElasticTrainingAgent</span><br><span class="line">                         |</span><br><span class="line">              start_processes()</span><br><span class="line">                         |</span><br><span class="line">              +----------+----------+</span><br><span class="line">              |                     |</span><br><span class="line">              v                     v</span><br><span class="line">      MultiprocessContext     SubprocessContext</span><br><span class="line">              |                     |</span><br><span class="line">              v                     v</span><br><span class="line">       multiprocessing        subprocess.Popen</span><br><span class="line">              |                     |</span><br><span class="line">              +----------+----------+</span><br><span class="line">                         |</span><br><span class="line">                         v</span><br><span class="line">                   PContext</span><br><span class="line">                         |</span><br><span class="line">                         v</span><br><span class="line">                 Worker Processes</span><br><span class="line">                  Rank 0 ... N</span><br><span class="line">                         |</span><br><span class="line">             +-----------+-----------+</span><br><span class="line">             |                       |</span><br><span class="line">             v                       v</span><br><span class="line">       正常训练执行             进程异常退出</span><br><span class="line">             |                       |</span><br><span class="line">             v                       v</span><br><span class="line">       Checkpoint             PContext 监控</span><br><span class="line">             |                       |</span><br><span class="line">             v                       v</span><br><span class="line">      Host Shared Memory      FAILED / UNHEALTHY</span><br><span class="line">             |                       |</span><br><span class="line">             v                       v</span><br><span class="line">     AsyncCheckpointSaver     _stop_workers()</span><br><span class="line">             |                       |</span><br><span class="line">             v                       v</span><br><span class="line">       Remote Storage         SIGTERM / SIGKILL</span><br><span class="line">                                     |</span><br><span class="line">                                     v</span><br><span class="line">                             _stop_orphan_workers()</span><br><span class="line">                                     |</span><br><span class="line">                                     v</span><br><span class="line">                               重新初始化</span><br><span class="line">                                     |</span><br><span class="line">                                     v</span><br><span class="line">                                Rendezvous</span><br><span class="line">                                     |</span><br><span class="line">                                     v</span><br><span class="line">                              新 WorkerGroup</span><br><span class="line">                                     |</span><br><span class="line">                                     v</span><br><span class="line">                             Checkpoint 恢复</span><br><span class="line">                                     |</span><br><span class="line">                                     v</span><br><span class="line">                                继续训练</span><br></pre></td></tr></table></figure>
+<p>完整闭环可以概括为：</p>
+<ol>
+<li>Agent 负责启动和管理 Worker。</li>
+<li>PContext 屏蔽不同进程启动方式的差异。</li>
+<li>poll / wait / join 负责进程状态检查和退出回收。</li>
+<li>SIGTERM / SIGKILL 负责进程终止。</li>
+<li>孤儿进程清理负责处理异常遗留的训练进程。</li>
+<li>Shared Memory 负责跨进程共享 Checkpoint 数据。</li>
+<li>AsyncCheckpointSaver 负责异步持久化。</li>
+<li>Rendezvous 负责重新组织训练集群。</li>
+<li>新 WorkerGroup 恢复训练状态。</li>
+</ol>
+<hr>
+<h2 id="十二、核心源码与参考资料">十二、核心源码与参考资料</h2>
+<p>建议按照以下顺序阅读：</p>
+<table>
+<thead>
+<tr>
+<th>顺序</th>
+<th>项目 / 文件</th>
+<th>重点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>Python multiprocessing</td>
+<td>Process、Queue、SharedMemory</td>
+</tr>
+<tr>
+<td>2</td>
+<td>Python subprocess</td>
+<td>Popen、poll、wait</td>
+</tr>
+<tr>
+<td>3</td>
+<td>PyTorch <code>multiprocessing/api.py</code></td>
+<td>PContext、MultiprocessContext、SubprocessContext</td>
+</tr>
+<tr>
+<td>4</td>
+<td>PyTorch <code>local_elastic_agent.py</code></td>
+<td>Worker 启动、停止、监控</td>
+</tr>
+<tr>
+<td>5</td>
+<td>DLRover <code>elastic_agent/torch/training.py</code></td>
+<td>ElasticTrainingAgent、_invoke_run、_stop_workers</td>
+</tr>
+<tr>
+<td>6</td>
+<td>DLRover <code>elastic_agent/torch/ckpt_saver.py</code></td>
+<td>SharedMemoryHandler、AsyncCheckpointSaver</td>
+</tr>
+<tr>
+<td>7</td>
+<td>DLRover <code>trainer/torch/flash_checkpoint/engine.py</code></td>
+<td>CheckpointEngine、Shared Memory 写入</td>
+</tr>
+</tbody>
+</table>
+<p>官方资料：</p>
+<ul>
+<li><a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/stable/notes/multiprocessing.html">PyTorch Multiprocessing Best<br>
+Practices</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.python.org/3/library/multiprocessing.html">Python<br>
+multiprocessing</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.python.org/3/library/subprocess.html">Python<br>
+subprocess</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/stable/distributed.elastic.html">PyTorch<br>
+Elastic</a></li>
+<li><a target="_blank" rel="noopener" href="https://github.com/intelligent-machine-learning/dlrover">DLRover<br>
+GitHub</a></li>
+</ul>
+<hr>
+<h2 id="十三、总结">十三、总结</h2>
+<p>本文最重要的知识不是记住多少个 Python<br>
+API，而是建立一套完整的运行时模型。</p>
+<p><strong>进程创建：</strong> fork 是复制当前进程，spawn 是启动新的 Python 解释器，exec<br>
+是替换进程执行的程序映像。</p>
+<p><strong>进程管理：</strong> multiprocessing 管理 Python 函数进程，subprocess<br>
+管理外部程序，PContext 统一封装两者。</p>
+<p><strong>进程生命周期：</strong> poll 用于检查，wait 和 join 用于等待，SIGTERM 和<br>
+SIGKILL 用于终止，waitpid 用于回收退出状态。</p>
+<p><strong>异常清理：</strong> 孤儿进程与僵尸进程不同，PID 1 和 Child Subreaper<br>
+负责孤儿进程重新托管，DLRover 通过 PContext 和额外清理逻辑处理遗留<br>
+Worker。</p>
+<p><strong>进程间共享：</strong><br>
+共享内存基于操作系统的内存映射机制，多个进程可以访问同一组物理内存页面。它与<br>
+fork、spawn 是相互独立的机制。</p>
+<p><strong>训练容错：</strong> DLRover<br>
+将进程管理、故障诊断、共享内存和异步检查点结合起来，使训练 Worker<br>
+即使发生异常，也有机会通过重启和 Checkpoint 恢复继续执行。</p>
+<p>最终可以用一句话概括：</p>
+<p><strong>DLRover 的 ElasticTrainingAgent 是训练进程的管理者，PContext<br>
+是它的进程管理抽象，而 Shared Memory 和 AsyncCheckpointSaver<br>
+则为训练进程故障后的状态保护提供了基础设施。</strong></p>
+<h2 id="附录：本地实验与结果">附录：本地实验与结果</h2>
+<p>下面三个实验依次检查子进程能看见什么、哪个接口报告进程失败，以及写入进程退出后哪份快照还能读取。实测日期为 2026-12-09，环境为 macOS 15.7.3（arm64）、CPython 3.11.13、PyTorch 2.8.0 和 DLRover v0.6.1。三个实验均使用本机 CPU，各独立运行三次，断言全部通过。范围限于单机进程和主机共享内存，Linux PID 1、子收割器、GPU 到主机的复制、多机重启和远端存储仍需在相应环境下验证。</p>
+<h3 id="实验一：父进程把变量改成-99，子进程第一次读到几？">实验一：父进程把变量改成 99，子进程第一次读到几？</h3>
+<p>脚本在模块顶层定义普通变量，初始值是 7。父进程把它改成 99，再创建一块有名字的共享内存，把第一个字节设为 17。子进程有两个任务：把自己的普通变量改成 123，并按名称打开共享内存，把那个字节加 1。两轮只更换启动方式。为避免多线程库影响 fork，脚本在导入 PyTorch 前完成这组对照。</p>
+<table>
+<thead>
+<tr>
+<th>子进程启动方式</th>
+<th style="text-align:right">子进程第一次读到的普通变量</th>
+<th style="text-align:right">子进程改完以后，父进程的普通变量</th>
+<th style="text-align:right">父进程等子进程退出后读到的共享字节</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>fork</td>
+<td style="text-align:right">99</td>
+<td style="text-align:right">99</td>
+<td style="text-align:right">18</td>
+</tr>
+<tr>
+<td>spawn</td>
+<td style="text-align:right">7</td>
+<td style="text-align:right">99</td>
+<td style="text-align:right">18</td>
+</tr>
+</tbody>
+</table>
+<p>fork 的子进程从父进程当时的内存状态开始，spawn 的子进程启动新解释器，重新执行模块顶层的初始化。两轮中，子进程赋的 123 都只留在自己的地址空间。共享字节却两次从 17 变成 18，因为父子进程打开了同一个有名字的内存对象。实验只有一个写者，父进程在 <code>join()</code> 后才读；多进程同时修改同一个字节还需要另行同步。<a target="_blank" rel="noopener" href="https://docs.python.org/3.11/library/multiprocessing.shared_memory.html">Python 3.11 共享内存文档</a></p>
+<h3 id="实验二：一个-rank-退出后，谁报告失败，另一个-rank-去了哪里？">实验二：一个 rank 退出后，谁报告失败，另一个 rank 去了哪里？</h3>
+<p>用 PyTorch Elastic 的 <code>start_processes()</code> 启动两个本地 worker。两个进程都先写下自己的 PID，再等父进程放行。父进程核对 <code>ctx.pids()</code> 与两个 worker 自报的 PID，并执行一次 <code>ctx.wait(timeout=0)</code>。此时两个进程都在等，返回值是 <code>None</code>。</p>
+<p>放行后，rank 1 以退出码 17 结束，rank 0 留在等待循环。父进程调用 <code>ctx.wait()</code> 取得整组结果。第二轮仅把启动入口从 Python 函数换成解释器可执行文件。</p>
+<table>
+<thead>
+<tr>
+<th>入口</th>
+<th>实际返回的上下文</th>
+<th>失败结果中的本地 rank 与退出码</th>
+<th style="text-align:right">等待结束后仍存在的原 worker PID</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Python 函数，使用 spawn</td>
+<td><code>MultiprocessContext</code></td>
+<td><code>&#123;1: 17&#125;</code></td>
+<td style="text-align:right">0 / 2</td>
+</tr>
+<tr>
+<td>Python 解释器执行脚本</td>
+<td><code>SubprocessContext</code></td>
+<td><code>&#123;1: 17&#125;</code></td>
+<td style="text-align:right">0 / 2</td>
+</tr>
+</tbody>
+</table>
+<p>这里的 <code>&#123;1: 17&#125;</code> 只有一项。rank 0 原本还在等待，待 <code>wait()</code> 返回，我们逐个检查两个已记录的 PID，系统对两者都返回进程不存在。排查现场时，失败列表可以用来定位触发这次失败的 worker；想知道同组其他进程是否还活着，要结合进程状态来判断。本实验在本地进程组结束处停止，未启动上层 Agent 的重试循环。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/elastic/multiprocessing.html">PyTorch 2.8 Elastic 多进程接口</a></p>
+<h3 id="实验三：同样以-17-退出，为什么只有一次能读回第-42-步？">实验三：同样以 17 退出，为什么只有一次能读回第 42 步？</h3>
+<p>让父进程保留 DLRover 的 <code>SharedMemoryHandler(host=True)</code>，另起独立的 Python 进程，以 <code>host=False</code> 写入快照。两轮都写第 42 步，使用完全相同的两个 CPU 张量。四个 <code>float32</code> 权重 <code>[1, 2, 3, 4]</code> 占前 16 字节，一个 <code>int64</code> 更新次数 <code>[42]</code> 占接下来的 8 字节。完整写入时读到的两个张量偏移分别是 0 和 16。</p>
+<p>两轮各用一份全新的共享内存。第一轮让 <code>save_state_dict()</code> 正常返回，写入进程随即调用 <code>os._exit(17)</code>。第二轮在测试进程中给 DLRover 的张量复制函数加一个故障注入点：先用原函数写完第一个张量，再立即以 17 退出。父进程等写入进程结束后，通过真实的 <code>load_state_dict()</code> 读取。</p>
+<table>
+<thead>
+<tr>
+<th>写入进程退出的位置</th>
+<th style="text-align:right">退出码</th>
+<th>读取端看到的 <code>writing_shm</code></th>
+<th>读取结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>两个张量写完，保存函数已返回</td>
+<td style="text-align:right">17</td>
+<td><code>False</code></td>
+<td>step 42，权重 <code>[1.0, 2.0, 3.0, 4.0]</code>，更新次数 <code>[42]</code></td>
+</tr>
+<tr>
+<td>第一个张量刚写完</td>
+<td style="text-align:right">17</td>
+<td><code>True</code></td>
+<td>空字典 <code>&#123;&#125;</code></td>
+</tr>
+</tbody>
+</table>
+<p>两个退出码相同，恢复结果却不同。v0.6.1 的写入端先发布 <code>writing_shm=True</code>，复制张量，最后才把标志改回 <code>False</code>。中途退出时，共享内存里已经有一部分权重，但读取端检查到写入尚未结束，直接返回空字典。这次测试验证的是留在同一台主机上的单个分片。要确认它已成为可供其他节点恢复的持久化检查点，还要另外核对各分片及持久化结果。<a target="_blank" rel="noopener" href="https://github.com/intelligent-machine-learning/dlrover/blob/75644f4629bd9ab86ac1b5711b4d21117551dce4/dlrover/python/elastic_agent/torch/ckpt_saver.py#L303-L360">DLRover v0.6.1 的写入与读取实现</a></p>
+<h3 id="复现方法">复现方法</h3>
+<p>下载脚本，在支持 fork 和 POSIX 共享内存的环境中，用新的 Python 3.11 虚拟环境运行。脚本会创建专用临时目录、作业标识和本地通信端点，退出前清理本次实验创建的共享内存。每次运行覆盖上述三组对照。<a href="/examples/dlrover-process-shm.py">下载完整实验脚本</a></p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line">python3.11 -m venv .venv</span><br><span class="line">. .venv/bin/activate</span><br><span class="line">python -m pip install <span class="string">&#x27;torch==2.8.0&#x27;</span> <span class="string">&#x27;numpy&lt;3&#x27;</span> <span class="string">&#x27;protobuf&lt;6&#x27;</span> \</span><br><span class="line">  <span class="string">&#x27;dlrover[k8s] @ git+https://github.com/intelligent-machine-learning/dlrover.git@75644f4629bd9ab86ac1b5711b4d21117551dce4&#x27;</span></span><br><span class="line">python dlrover-process-shm.py</span><br></pre></td></tr></table></figure>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/09/2026-12-09-dlrover-process-management-shared-memory/">https://roger-lv.github.io/2026/12/09/2026-12-09-dlrover-process-management-shared-memory/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://Roger-Lv.github.io" target="_blank">Roger-Lv's space</a>！</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83/">分布式训练</a><a class="post-meta__tags" href="/tags/%E5%AE%B9%E9%94%99/">容错</a><a class="post-meta__tags" href="/tags/pytorch-mixed/">PyTorch</a></div><details class="post-share"><summary>分享文章</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="前后篇文章"><a class="post-index-row" href="/2026/12/08/2026-12-08-dlrover-diagnosis-elastic-restart-checkpoint/" rel="next"><span class="post-index-label">下一篇</span><span class="post-index-title">从架构到恢复现场：读懂 DLRover 的故障诊断、弹性重启与 Checkpoint</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">相关推荐</h2><ul><li><a class="post-index-row" href="/2026/12/07/2026-12-07-dlrover-elastic-training-recovery/"><time class="post-index-label" datetime="2026-12-07T06:47:00.000Z">2026-12-07</time><span class="post-index-title">训练进程在第 108 步退出，DLRover 从哪一步恢复？</span></a></li><li><a class="post-index-row" href="/2026/12/08/2026-12-08-dlrover-diagnosis-elastic-restart-checkpoint/"><time class="post-index-label" datetime="2026-12-08T09:18:30.000Z">2026-12-08</time><span class="post-index-title">从架构到恢复现场：读懂 DLRover 的故障诊断、弹性重启与 Checkpoint</span></a></li><li><a class="post-index-row" href="/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/"><time class="post-index-label" datetime="2026-12-01T08:09:00.000Z">2026-12-01</time><span class="post-index-title">Megatron-LM 分布式训练源码：从 Rank 13 的通信组追到 ncclAllReduce</span></a></li><li><a class="post-index-row" href="/2026/12/01/2026-12-01-nccl-work-ring-simple-ll-protocol/"><time class="post-index-label" datetime="2026-12-01T09:22:00.000Z">2026-12-01</time><span class="post-index-title">深入 NCCL 源码：从异步通信、Ring AllReduce 到 GPU 端 Simple / LL Protocol</span></a></li><li><a class="post-index-row" href="/2026/12/05/2026-12-05-pytorch-ddp-uneven-inputs/"><time class="post-index-label" datetime="2026-12-05T01:11:00.000Z">2026-12-05</time><span class="post-index-title">最后一批数据，DDP 在等谁？</span></a></li><li><a class="post-index-row" href="/2026/12/07/2026-12-07-pytorch-gloo-store-and-peers/"><time class="post-index-label" datetime="2026-12-07T02:19:00.000Z">2026-12-07</time><span class="post-index-title">MASTER_PORT 明明能连，为什么两个训练进程还是加不出 1 + 2？</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%80%E3%80%81%E5%BC%95%E8%A8%80"><span class="toc-text">一、引言</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BA%8C%E3%80%81Linux-%E8%BF%9B%E7%A8%8B%E6%A8%A1%E5%9E%8B"><span class="toc-text">二、Linux 进程模型</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E8%BF%9B%E7%A8%8B%E3%80%81PID%E3%80%81PPID-%E5%92%8C-PGID"><span class="toc-text">2.1 进程、PID、PPID 和 PGID</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-2-fork%EF%BC%9A%E5%A4%8D%E5%88%B6%E5%BD%93%E5%89%8D%E8%BF%9B%E7%A8%8B"><span class="toc-text">2.2 fork：复制当前进程</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#Copy-on-Write"><span class="toc-text">Copy-on-Write</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#fork-%E7%9A%84%E9%A3%8E%E9%99%A9"><span class="toc-text">fork 的风险</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-3-exec%EF%BC%9A%E6%89%A7%E8%A1%8C%E5%8F%A6%E4%B8%80%E4%B8%AA%E7%A8%8B%E5%BA%8F"><span class="toc-text">2.3 exec：执行另一个程序</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-4-spawn%EF%BC%9A%E5%90%AF%E5%8A%A8%E6%96%B0%E7%9A%84-Python-%E8%A7%A3%E9%87%8A%E5%99%A8"><span class="toc-text">2.4 spawn：启动新的 Python 解释器</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%89%E3%80%81multiprocessing-%E4%B8%8E-subprocess"><span class="toc-text">三、multiprocessing 与 subprocess</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-multiprocessing"><span class="toc-text">3.1 multiprocessing</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-subprocess"><span class="toc-text">3.2 subprocess</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-3-%E5%AF%B9%E6%AF%94"><span class="toc-text">3.3 对比</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%9B%9B%E3%80%81PyTorch-Elastic-%E7%9A%84-PContext-%E6%8A%BD%E8%B1%A1"><span class="toc-text">四、PyTorch Elastic 的 PContext 抽象</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-PContext-%E6%98%AF%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">4.1 PContext 是什么？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-PContext-%E7%9A%84%E4%B8%BB%E8%A6%81%E8%83%BD%E5%8A%9B"><span class="toc-text">4.2 PContext 的主要能力</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BA%94%E3%80%81poll%E3%80%81wait%E3%80%81join%EF%BC%9A%E8%BF%9B%E7%A8%8B%E7%9B%91%E6%8E%A7%E4%B8%8E%E5%9B%9E%E6%94%B6"><span class="toc-text">五、poll、wait、join：进程监控与回收</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-poll%EF%BC%9A%E9%9D%9E%E9%98%BB%E5%A1%9E%E6%A3%80%E6%9F%A5"><span class="toc-text">5.1 poll：非阻塞检查</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-wait%EF%BC%9A%E7%AD%89%E5%BE%85-subprocess-%E7%BB%93%E6%9D%9F"><span class="toc-text">5.2 wait：等待 subprocess 结束</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-3-join%EF%BC%9A%E7%AD%89%E5%BE%85-multiprocessing-%E5%AD%90%E8%BF%9B%E7%A8%8B"><span class="toc-text">5.3 join：等待 multiprocessing 子进程</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-4-%E5%AF%B9%E6%AF%94"><span class="toc-text">5.4 对比</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%85%AD%E3%80%81DLRover-%E5%A6%82%E4%BD%95%E5%88%A9%E7%94%A8-PContext-%E7%AE%A1%E7%90%86-Worker%EF%BC%9F"><span class="toc-text">六、DLRover 如何利用 PContext 管理 Worker？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-%E5%88%9B%E5%BB%BA-Worker"><span class="toc-text">6.1 创建 Worker</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-%E8%8E%B7%E5%8F%96-PID"><span class="toc-text">6.2 获取 PID</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-3-%E7%9B%91%E6%8E%A7-Worker"><span class="toc-text">6.3 监控 Worker</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-4-%E5%81%9C%E6%AD%A2-Worker"><span class="toc-text">6.4 停止 Worker</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%83%E3%80%81%E5%AD%A4%E5%84%BF%E8%BF%9B%E7%A8%8B%E3%80%81%E5%83%B5%E5%B0%B8%E8%BF%9B%E7%A8%8B%E4%B8%8E-PID-1"><span class="toc-text">七、孤儿进程、僵尸进程与 PID 1</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#7-1-%E5%AD%A4%E5%84%BF%E8%BF%9B%E7%A8%8B-Orphan-Process"><span class="toc-text">7.1 孤儿进程 Orphan Process</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#7-2-%E5%83%B5%E5%B0%B8%E8%BF%9B%E7%A8%8B-Zombie-Process"><span class="toc-text">7.2 僵尸进程 Zombie Process</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#7-3-PID-1"><span class="toc-text">7.3 PID 1</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#7-4-Child-Subreaper"><span class="toc-text">7.4 Child Subreaper</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#7-5-DLRover-%E7%9A%84%E5%AD%A4%E5%84%BF%E8%BF%9B%E7%A8%8B%E6%B8%85%E7%90%86"><span class="toc-text">7.5 DLRover 的孤儿进程清理</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#7-6-DLRover-%E7%9A%84%E5%81%9C%E6%AD%A2%E8%B6%85%E6%97%B6%E4%BF%9D%E6%8A%A4"><span class="toc-text">7.6 DLRover 的停止超时保护</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%85%AB%E3%80%81%E5%85%B1%E4%BA%AB%E5%86%85%E5%AD%98%EF%BC%9A%E5%A4%9A%E4%B8%AA%E8%BF%9B%E7%A8%8B%E5%A6%82%E4%BD%95%E8%AE%BF%E9%97%AE%E5%90%8C%E4%B8%80%E4%BB%BD%E6%95%B0%E6%8D%AE%EF%BC%9F"><span class="toc-text">八、共享内存：多个进程如何访问同一份数据？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#8-1-%E5%85%B1%E4%BA%AB%E5%86%85%E5%AD%98%E7%9A%84%E5%BA%95%E5%B1%82%E5%8E%9F%E7%90%86"><span class="toc-text">8.1 共享内存的底层原理</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#8-2-Linux-mmap"><span class="toc-text">8.2 Linux mmap</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#8-3-spawn-%E4%B8%BA%E4%BB%80%E4%B9%88%E4%B9%9F%E8%83%BD%E4%BD%BF%E7%94%A8%E5%85%B1%E4%BA%AB%E5%86%85%E5%AD%98%EF%BC%9F"><span class="toc-text">8.3 spawn 为什么也能使用共享内存？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#8-4-%E5%85%B1%E4%BA%AB%E5%86%85%E5%AD%98%E4%B8%BA%E4%BB%80%E4%B9%88%E8%BF%98%E9%9C%80%E8%A6%81-Lock%EF%BC%9F"><span class="toc-text">8.4 共享内存为什么还需要 Lock？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B9%9D%E3%80%81DLRover-Flash-Checkpoint-%E5%A6%82%E4%BD%95%E4%BD%BF%E7%94%A8%E5%85%B1%E4%BA%AB%E5%86%85%E5%AD%98%EF%BC%9F"><span class="toc-text">九、DLRover Flash Checkpoint 如何使用共享内存？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#9-1-%E5%85%B1%E4%BA%AB%E5%86%85%E5%AD%98%E5%B1%9E%E4%BA%8E-Host-RAM"><span class="toc-text">9.1 共享内存属于 Host RAM</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#9-2-DLRover-%E7%9A%84%E8%A7%92%E8%89%B2%E5%88%86%E5%B7%A5"><span class="toc-text">9.2 DLRover 的角色分工</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#9-3-%E4%B8%BA%E4%BB%80%E4%B9%88%E9%9C%80%E8%A6%81-TensorMeta%EF%BC%9F"><span class="toc-text">9.3 为什么需要 TensorMeta？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#9-4-%E4%B8%BA%E4%BB%80%E4%B9%88%E4%BD%BF%E7%94%A8-Queue%EF%BC%9F"><span class="toc-text">9.4 为什么使用 Queue？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#9-5-%E4%B8%BA%E4%BB%80%E4%B9%88%E7%94%B1-Agent-%E5%BC%82%E6%AD%A5%E4%BF%9D%E5%AD%98%EF%BC%9F"><span class="toc-text">9.5 为什么由 Agent 异步保存？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8D%81%E3%80%81Signal%EF%BC%9A%E8%AE%AD%E7%BB%83%E8%BF%9B%E7%A8%8B%E9%80%80%E5%87%BA%E6%97%B6%E5%A6%82%E4%BD%95%E6%8A%A2%E6%95%91%E6%A3%80%E6%9F%A5%E7%82%B9%EF%BC%9F"><span class="toc-text">十、Signal：训练进程退出时如何抢救检查点？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8D%81%E4%B8%80%E3%80%81DLRover-%E8%BF%9B%E7%A8%8B%E7%AE%A1%E7%90%86%E4%B8%8E-Checkpoint-%E5%AE%8C%E6%95%B4%E6%9E%B6%E6%9E%84"><span class="toc-text">十一、DLRover 进程管理与 Checkpoint 完整架构</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8D%81%E4%BA%8C%E3%80%81%E6%A0%B8%E5%BF%83%E6%BA%90%E7%A0%81%E4%B8%8E%E5%8F%82%E8%80%83%E8%B5%84%E6%96%99"><span class="toc-text">十二、核心源码与参考资料</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8D%81%E4%B8%89%E3%80%81%E6%80%BB%E7%BB%93"><span class="toc-text">十三、总结</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E9%99%84%E5%BD%95%EF%BC%9A%E6%9C%AC%E5%9C%B0%E5%AE%9E%E9%AA%8C%E4%B8%8E%E7%BB%93%E6%9E%9C"><span class="toc-text">附录：本地实验与结果</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%AE%9E%E9%AA%8C%E4%B8%80%EF%BC%9A%E7%88%B6%E8%BF%9B%E7%A8%8B%E6%8A%8A%E5%8F%98%E9%87%8F%E6%94%B9%E6%88%90-99%EF%BC%8C%E5%AD%90%E8%BF%9B%E7%A8%8B%E7%AC%AC%E4%B8%80%E6%AC%A1%E8%AF%BB%E5%88%B0%E5%87%A0%EF%BC%9F"><span class="toc-text">实验一：父进程把变量改成 99，子进程第一次读到几？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%AE%9E%E9%AA%8C%E4%BA%8C%EF%BC%9A%E4%B8%80%E4%B8%AA-rank-%E9%80%80%E5%87%BA%E5%90%8E%EF%BC%8C%E8%B0%81%E6%8A%A5%E5%91%8A%E5%A4%B1%E8%B4%A5%EF%BC%8C%E5%8F%A6%E4%B8%80%E4%B8%AA-rank-%E5%8E%BB%E4%BA%86%E5%93%AA%E9%87%8C%EF%BC%9F"><span class="toc-text">实验二：一个 rank 退出后，谁报告失败，另一个 rank 去了哪里？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%AE%9E%E9%AA%8C%E4%B8%89%EF%BC%9A%E5%90%8C%E6%A0%B7%E4%BB%A5-17-%E9%80%80%E5%87%BA%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E5%8F%AA%E6%9C%89%E4%B8%80%E6%AC%A1%E8%83%BD%E8%AF%BB%E5%9B%9E%E7%AC%AC-42-%E6%AD%A5%EF%BC%9F"><span class="toc-text">实验三：同样以 17 退出，为什么只有一次能读回第 42 步？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%A4%8D%E7%8E%B0%E6%96%B9%E6%B3%95"><span class="toc-text">复现方法</span></a></li></ol></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="切换明暗主题">切换主题</button><a href="#body-wrap">返回顶部 ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="阅读模式"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="目录"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=20261127-reading"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload@19.1.3/dist/lazyload.iife.min.js"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading the search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=dd41c805f0fa"></script></body></html>
