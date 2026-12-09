@@ -1,0 +1,1211 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>JuiceFS 在 Kubernetes 中的工作原理：从 CSI 挂载到 Linux VFS、FUSE 与对象存储 | Roger-Lv's space</title><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="沿着一次文件读取，理解 JuiceFS 的 CSI 挂载、Linux VFS、FUSE、元数据引擎与对象存储。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="JuiceFS 在 Kubernetes 中的工作原理：从 CSI 挂载到 Linux VFS、FUSE 与对象存储">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/09/2026-12-09-juicefs-kubernetes-architecture-deep-dive/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="沿着一次文件读取，理解 JuiceFS 的 CSI 挂载、Linux VFS、FUSE、元数据引擎与对象存储。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-09T08:35:36.000Z">
+<meta property="article:modified_time" content="2026-12-09T08:37:27.223Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="存储">
+<meta property="article:tag" content="Kubernetes">
+<meta property="article:tag" content="JuiceFS">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "JuiceFS 在 Kubernetes 中的工作原理：从 CSI 挂载到 Linux VFS、FUSE 与对象存储",
+  "url": "https://roger-lv.github.io/2026/12/09/2026-12-09-juicefs-kubernetes-architecture-deep-dive/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-09T08:35:36.000Z",
+  "dateModified": "2026-12-09T08:37:27.223Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/09/2026-12-09-juicefs-kubernetes-architecture-deep-dive/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results for “${query}”","hits_stats":"Articles found · ${hits}"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'JuiceFS 在 Kubernetes 中的工作原理：从 CSI 挂载到 Linux VFS、FUSE 与对象存储',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=be00c3919f7e"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"></head><body><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/modal-nodes-avatar.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">373</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">534</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">JuiceFS 在 Kubernetes 中的工作原理：从 CSI 挂载到 Linux VFS、FUSE 与对象存储</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">JuiceFS 在 Kubernetes 中的工作原理：从 CSI 挂载到 Linux VFS、FUSE 与对象存储</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-09T08:35:36.000Z" title="Published 2026-12-09 16:35:36">2026-12-09</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>一篇面向初学者的技术笔记。本文从 Kubernetes 组件开始，逐步解释 JuiceFS<br>
+如何把分布式存储变成容器中的普通目录，并沿着一次文件读取追踪到元数据引擎和对象存储。</p>
+<p><strong>阅读目标：</strong> 学完后，能够解释 CSI Controller、CSI Node Plugin、Mount<br>
+Pod、Linux Mount Namespace、HostPath、Mount Propagation、Bind<br>
+Mount、VFS、FUSE、Chunk、Slice、Block 之间的关系，并理解训练任务访问<br>
+JuiceFS 时的大致数据路径。</p>
+</blockquote>
+<hr>
+<h2 id="目录">目录</h2>
+<ol>
+<li><a href="#1-%E5%85%88%E5%BB%BA%E7%AB%8B%E6%95%B4%E4%BD%93%E8%AE%A4%E8%AF%86">先建立整体认识</a></li>
+<li><a href="#2-juicefs-%E7%9A%84-kubernetes-%E7%BB%84%E4%BB%B6">JuiceFS 的 Kubernetes 组件</a></li>
+<li><a href="#3-%E4%B8%80%E6%AC%A1-pvc-%E5%88%B0-pod-%E6%8C%82%E8%BD%BD%E7%9A%84%E6%8E%A7%E5%88%B6%E6%B5%81%E7%A8%8B">一次 PVC 到 Pod 挂载的控制流程</a></li>
+<li><a href="#4-mount-podjuicefs-client-%E5%AE%9E%E9%99%85%E8%BF%90%E8%A1%8C%E5%9C%A8%E5%93%AA%E9%87%8C">Mount Pod：JuiceFS Client<br>
+实际运行在哪里</a></li>
+<li><a href="#5-linux-mount-namespace%E4%B8%BA%E4%BB%80%E4%B9%88%E5%AE%B9%E5%99%A8%E7%9C%8B%E4%B8%8D%E5%88%B0%E5%BD%BC%E6%AD%A4%E7%9A%84%E6%8C%82%E8%BD%BD">Linux Mount<br>
+Namespace：为什么容器看不到彼此的挂载</a></li>
+<li><a href="#6-hostpathmount-propagation-%E4%B8%8E-bind-mount">HostPath、Mount Propagation 与 Bind<br>
+Mount</a></li>
+<li><a href="#7-vfslinux-%E5%A6%82%E4%BD%95%E7%BB%9F%E4%B8%80%E4%B8%8D%E5%90%8C%E6%96%87%E4%BB%B6%E7%B3%BB%E7%BB%9F">VFS：Linux 如何统一不同文件系统</a></li>
+<li><a href="#8-fuse%E5%86%85%E6%A0%B8%E5%A6%82%E4%BD%95%E6%8A%8A%E8%AF%B7%E6%B1%82%E4%BA%A4%E7%BB%99%E7%94%A8%E6%88%B7%E6%80%81-juicefs-client">FUSE：内核如何把请求交给用户态 JuiceFS<br>
+Client</a></li>
+<li><a href="#9-%E4%B8%80%E6%AC%A1-read-%E7%9A%84%E5%AE%8C%E6%95%B4%E6%95%B0%E6%8D%AE%E8%B7%AF%E5%BE%84">一次 read() 的完整数据路径</a></li>
+<li><a href="#10-chunksliceblock%E6%96%87%E4%BB%B6%E5%A6%82%E4%BD%95%E6%98%A0%E5%B0%84%E5%88%B0%E5%AF%B9%E8%B1%A1%E5%AD%98%E5%82%A8">Chunk、Slice、Block：文件如何映射到对象存储</a></li>
+<li><a href="#11-%E4%B8%80%E6%AC%A1-write-%E7%9A%84%E5%9F%BA%E6%9C%AC%E8%BF%87%E7%A8%8B">一次 write() 的基本过程</a></li>
+<li><a href="#12-%E7%BC%93%E5%AD%98%E4%BD%93%E7%B3%BB%E4%B8%8E%E6%80%A7%E8%83%BD%E5%BD%B1%E5%93%8D">缓存体系与性能影响</a></li>
+<li><a href="#13-%E6%95%85%E9%9A%9C%E5%9C%BA%E6%99%AFmount-pod-%E5%BC%82%E5%B8%B8%E4%BC%9A%E6%80%8E%E6%A0%B7">故障场景：Mount Pod 异常会怎样</a></li>
+<li><a href="#14-%E9%9D%A2%E5%90%91%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83%E7%9A%84%E6%80%A7%E8%83%BD%E5%88%86%E6%9E%90">面向分布式训练的性能分析</a></li>
+<li><a href="#15-%E6%8E%92%E6%9F%A5%E5%91%BD%E4%BB%A4%E4%B8%8E%E5%AD%A6%E4%B9%A0%E6%BA%90%E7%A0%81%E7%9A%84%E5%BB%BA%E8%AE%AE">排查命令与学习源码的建议</a></li>
+<li><a href="#16-%E6%80%BB%E7%BB%93%E6%8A%8A%E6%89%80%E6%9C%89%E6%A6%82%E5%BF%B5%E4%B8%B2%E8%B5%B7%E6%9D%A5">总结：把所有概念串起来</a></li>
+</ol>
+<hr>
+<h2 id="1-先建立整体认识">1. 先建立整体认识</h2>
+<p>JuiceFS 是一个面向 POSIX<br>
+文件接口的分布式文件系统。应用程序可以通过普通文件操作访问它，例如：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">with</span> <span class="built_in">open</span>(<span class="string">&quot;/data/train.bin&quot;</span>, <span class="string">&quot;rb&quot;</span>) <span class="keyword">as</span> f:</span><br><span class="line">    data = f.read(<span class="number">4096</span>)</span><br></pre></td></tr></table></figure>
+<p>应用程序通常不需要知道文件实际存放在 S3、OSS、MinIO<br>
+等对象存储中，也不需要直接操作 Redis 或 MySQL 等元数据服务。</p>
+<p>JuiceFS 的一个关键设计是<strong>元数据与文件数据分离</strong>：</p>
+<ul>
+<li><strong>元数据引擎</strong>：保存目录、文件名、inode、权限、文件大小以及文件数据布局等信息。</li>
+<li><strong>对象存储</strong>：保存文件的实际数据块。</li>
+<li><strong>JuiceFS<br>
+Client</strong>：实现文件系统逻辑，负责处理文件操作、元数据访问、数据块读写和缓存。</li>
+<li><strong>FUSE</strong>：在 Linux 内核与用户态文件系统进程之间提供接口。</li>
+<li><strong>Kubernetes CSI Driver</strong>：把 JuiceFS 文件系统接入 Kubernetes 的<br>
+PV/PVC 和 Pod Volume 生命周期。</li>
+</ul>
+<p>可以先记住一句话：</p>
+<blockquote>
+<p>Kubernetes/CSI 负责&quot;把存储挂进 Pod&quot;；Linux VFS/FUSE<br>
+负责&quot;让应用像访问普通文件一样访问 JuiceFS&quot;；JuiceFS Client<br>
+负责&quot;把文件操作转换成元数据操作和对象存储读写&quot;。</p>
+</blockquote>
+<h3 id="1-1-整体架构图">1.1 整体架构图</h3>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">                         Kubernetes Cluster</span><br><span class="line">┌─────────────────────────────────────────────────────────────┐</span><br><span class="line">│                                                             │</span><br><span class="line">│  Control Plane                                              │</span><br><span class="line">│  ┌───────────────────────────────────────────────────────┐  │</span><br><span class="line">│  │ API Server / PV Controller                            │  │</span><br><span class="line">│  │                                                       │  │</span><br><span class="line">│  │ PVC、PV、StorageClass 等 Kubernetes 存储资源           │  │</span><br><span class="line">│  └──────────────────────────┬────────────────────────────┘  │</span><br><span class="line">│                             │                               │</span><br><span class="line">│                   CSI Controller / Sidecars                │</span><br><span class="line">│                   Provisioning 等控制操作                   │</span><br><span class="line">│                                                             │</span><br><span class="line">│  Worker Node A                         Worker Node B         │</span><br><span class="line">│  ┌────────────────────────┐           ┌───────────────────┐ │</span><br><span class="line">│  │ CSI Node Plugin        │           │ CSI Node Plugin   │ │</span><br><span class="line">│  │          │             │           │         │         │ │</span><br><span class="line">│  │          ▼             │           │         ▼         │ │</span><br><span class="line">│  │ JuiceFS Mount Pod      │           │ JuiceFS Mount Pod │ │</span><br><span class="line">│  │  └─ JuiceFS Client     │           │  └─ Client        │ │</span><br><span class="line">│  │          │             │           │         │         │ │</span><br><span class="line">│  │       FUSE Mount       │           │      FUSE Mount   │ │</span><br><span class="line">│  │          │             │           │         │         │ │</span><br><span class="line">│  │   ┌──────┴──────┐      │           │    ┌────┴────┐    │ │</span><br><span class="line">│  │   ▼             ▼      │           │    ▼         ▼    │ │</span><br><span class="line">│  │ Train Pod A  Train B   │           │  Train C  Train D │ │</span><br><span class="line">│  └────────────────────────┘           └───────────────────┘ │</span><br><span class="line">└─────────────────────────────────────────────────────────────┘</span><br><span class="line">                 │                              │</span><br><span class="line">                 └──────────────┬───────────────┘</span><br><span class="line">                                ▼</span><br><span class="line">                  ┌────────────────────────┐</span><br><span class="line">                  │ Metadata Engine       │</span><br><span class="line">                  │ Redis / MySQL 等      │</span><br><span class="line">                  └────────────────────────┘</span><br><span class="line">                                │</span><br><span class="line">                  ┌────────────────────────┐</span><br><span class="line">                  │ Object Storage         │</span><br><span class="line">                  │ S3 / OSS / MinIO 等    │</span><br><span class="line">                  └────────────────────────┘</span><br></pre></td></tr></table></figure>
+<p>图中展示的是常见 Mount Pod 模式的概念结构。实际部署中，Controller 和<br>
+Node Pod 内部包含哪些容器、是否启用 Mount Pod、Sidecar<br>
+或其他挂载模式，会受到 JuiceFS CSI Driver 版本和配置影响。</p>
+<hr>
+<h2 id="2-juicefs-的-kubernetes-组件">2. JuiceFS 的 Kubernetes 组件</h2>
+<p>JuiceFS 在 Kubernetes 中通常通过 CSI（Container Storage<br>
+Interface）接入。CSI 是 Kubernetes 与存储系统之间的标准接口规范。</p>
+<p>可以先把 CSI 看成一个&quot;适配层&quot;：Kubernetes 不需要了解 JuiceFS<br>
+内部如何连接 Redis 或对象存储，只需要按照 CSI 规范调用存储插件。</p>
+<h3 id="2-1-CSI-Controller">2.1 CSI Controller</h3>
+<p>CSI Controller 是集群级别的控制组件，主要处理存储卷生命周期相关操作。</p>
+<p>常见职责包括：</p>
+<ul>
+<li>根据 PVC 请求执行动态 Provisioning。</li>
+<li>创建或准备对应的 JuiceFS Volume/子目录。</li>
+<li>删除不再需要的卷资源（具体行为取决于回收策略和驱动实现）。</li>
+<li>配合 CSI Sidecar 处理 Kubernetes 资源变化。</li>
+</ul>
+<p>Controller<br>
+通常不在业务数据读写的热路径上。训练进程读取文件时，不会每读一次就经过<br>
+CSI Controller。</p>
+<h3 id="2-2-CSI-Node-Plugin">2.2 CSI Node Plugin</h3>
+<p>CSI Node Plugin 是节点级组件，通常以 DaemonSet<br>
+形式部署在需要提供存储服务的节点上。</p>
+<p>它的职责主要是：</p>
+<ul>
+<li>向 Kubelet 注册 CSI Driver。</li>
+<li>接收 Kubelet 发来的 Node 级挂载请求。</li>
+<li>执行或协调 Volume 的 Stage、Publish、Unpublish、Unstage 等操作。</li>
+<li>在 Mount Pod 模式下管理相应的 Mount Pod 和宿主机挂载路径。</li>
+<li>清理不再使用的挂载资源。</li>
+</ul>
+<p>它位于 Kubernetes Volume 管理和实际 Linux 挂载之间。</p>
+<h3 id="2-3-CSI-Sidecar-容器">2.3 CSI Sidecar 容器</h3>
+<p>CSI Driver Pod 中经常能看到一些 Kubernetes 社区提供的 Sidecar<br>
+容器。它们不是 JuiceFS 文件系统本身，而是帮助 CSI 插件接入 Kubernetes<br>
+控制流程的辅助组件。</p>
+<table>
+<thead>
+<tr>
+<th>组件</th>
+<th>典型职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>csi-provisioner</code></td>
+<td>监听 PVC/StorageClass，调用 CSI Controller 创建 Volume</td>
+</tr>
+<tr>
+<td><code>csi-attacher</code></td>
+<td>在需要 ControllerPublish/Unpublish 的场景中处理 Attach 流程</td>
+</tr>
+<tr>
+<td><code>node-driver-registrar</code></td>
+<td>将 Node Plugin 注册给 Kubelet</td>
+</tr>
+<tr>
+<td><code>liveness-probe</code></td>
+<td>为 CSI Driver 提供健康检查接口</td>
+</tr>
+</tbody>
+</table>
+<p>不同版本和部署方式的容器组合可能不同，不应仅凭容器数量判断安装是否正确。</p>
+<h3 id="2-4-Controller-与-Node-Plugin-的区别">2.4 Controller 与 Node Plugin 的区别</h3>
+<table>
+<thead>
+<tr>
+<th>维度</th>
+<th>CSI Controller</th>
+<th>CSI Node Plugin</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>主要范围</td>
+<td>集群级控制</td>
+<td>节点级操作</td>
+</tr>
+<tr>
+<td>常见部署方式</td>
+<td>Deployment/StatefulSet 等</td>
+<td>DaemonSet</td>
+</tr>
+<tr>
+<td>主要关注</td>
+<td>Volume 生命周期、Provisioning</td>
+<td>节点挂载、卸载</td>
+</tr>
+<tr>
+<td>是否直接处理业务文件读取</td>
+<td>通常不处理</td>
+<td>负责挂载接入，但数据路径主要由 Client 处理</td>
+</tr>
+</tbody>
+</table>
+<p><strong>关键区分：CSI 负责管理挂载生命周期，JuiceFS Client<br>
+负责文件系统数据路径。</strong></p>
+<hr>
+<h2 id="3-一次-pvc-到-pod-挂载的控制流程">3. 一次 PVC 到 Pod 挂载的控制流程</h2>
+<p>先看 Kubernetes 用户侧的声明：</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">apiVersion:</span> <span class="string">v1</span></span><br><span class="line"><span class="attr">kind:</span> <span class="string">PersistentVolumeClaim</span></span><br><span class="line"><span class="attr">metadata:</span></span><br><span class="line">  <span class="attr">name:</span> <span class="string">training-data</span></span><br><span class="line"><span class="attr">spec:</span></span><br><span class="line">  <span class="attr">accessModes:</span></span><br><span class="line">    <span class="bullet">-</span> <span class="string">ReadWriteMany</span></span><br><span class="line">  <span class="attr">storageClassName:</span> <span class="string">juicefs-sc</span></span><br><span class="line">  <span class="attr">resources:</span></span><br><span class="line">    <span class="attr">requests:</span></span><br><span class="line">      <span class="attr">storage:</span> <span class="string">1Ti</span></span><br></pre></td></tr></table></figure>
+<p>业务 Pod 引用 PVC：</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">apiVersion:</span> <span class="string">v1</span></span><br><span class="line"><span class="attr">kind:</span> <span class="string">Pod</span></span><br><span class="line"><span class="attr">metadata:</span></span><br><span class="line">  <span class="attr">name:</span> <span class="string">trainer</span></span><br><span class="line"><span class="attr">spec:</span></span><br><span class="line">  <span class="attr">containers:</span></span><br><span class="line">    <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">trainer</span></span><br><span class="line">      <span class="attr">image:</span> <span class="string">ubuntu:latest</span></span><br><span class="line">      <span class="attr">command:</span> [<span class="string">&quot;sleep&quot;</span>, <span class="string">&quot;infinity&quot;</span>]</span><br><span class="line">      <span class="attr">volumeMounts:</span></span><br><span class="line">        <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">dataset</span></span><br><span class="line">          <span class="attr">mountPath:</span> <span class="string">/data</span></span><br><span class="line">  <span class="attr">volumes:</span></span><br><span class="line">    <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">dataset</span></span><br><span class="line">      <span class="attr">persistentVolumeClaim:</span></span><br><span class="line">        <span class="attr">claimName:</span> <span class="string">training-data</span></span><br></pre></td></tr></table></figure>
+<p>从控制流程看，大致分为两个阶段。</p>
+<h3 id="3-1-阶段一：创建存储资源">3.1 阶段一：创建存储资源</h3>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">用户创建 PVC</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">Kubernetes API Server</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">PV Controller / CSI Provisioner</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">CSI Controller</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">创建或准备 JuiceFS 对应 Volume</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">创建 PV 并绑定 PVC</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">PVC = Bound</span><br></pre></td></tr></table></figure>
+<p>这里要理解：PVC 是用户对存储的声明，PV 是 Kubernetes<br>
+对实际存储资源的表示。动态 Provisioning 是把 PVC 请求转化为 PV 的过程。</p>
+<h3 id="3-2-阶段二：业务-Pod-启动和挂载">3.2 阶段二：业务 Pod 启动和挂载</h3>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">用户创建业务 Pod</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">Scheduler 选择 Worker Node</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">Kubelet 处理 Pod Volume</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">调用 CSI Node Plugin</span><br><span class="line">    │</span><br><span class="line">    ├── NodeStageVolume（若该驱动/卷流程需要）</span><br><span class="line">    │</span><br><span class="line">    └── NodePublishVolume</span><br><span class="line">             │</span><br><span class="line">             ▼</span><br><span class="line">      JuiceFS CSI Node Plugin</span><br><span class="line">             │</span><br><span class="line">             ▼</span><br><span class="line">      准备/复用 JuiceFS Mount</span><br><span class="line">             │</span><br><span class="line">             ▼</span><br><span class="line">      JuiceFS Client 建立 FUSE 挂载</span><br><span class="line">             │</span><br><span class="line">             ▼</span><br><span class="line">      Kubelet 完成 Pod Volume 挂载</span><br><span class="line">             │</span><br><span class="line">             ▼</span><br><span class="line">      容器访问 /data</span><br></pre></td></tr></table></figure>
+<p>注意：这是概念化主干流程。CSI 规范定义了接口语义，但具体 Driver 是否实现<br>
+Stage、如何创建 Mount<br>
+Pod、如何安排宿主机挂载目录，需要结合对应版本源码确认。</p>
+<hr>
+<h2 id="4-mount-podjuicefs-client-实际运行在哪里">4. Mount Pod：JuiceFS Client 实际运行在哪里</h2>
+<p>在常见的 Mount Pod 模式下，JuiceFS Client<br>
+并不是直接运行在每个业务容器里，而是运行在独立的 Mount Pod 中。</p>
+<p>例如一个 Worker Node 上：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Worker Node A</span><br><span class="line">│</span><br><span class="line">├── juicefs-csi-node-xxxxx</span><br><span class="line">│   └── CSI Node Plugin</span><br><span class="line">│</span><br><span class="line">├── juicefs-mount-pvc-xxx</span><br><span class="line">│   └── JuiceFS Client</span><br><span class="line">│       └── FUSE Mount</span><br><span class="line">│</span><br><span class="line">├── training-pod-a</span><br><span class="line">│   └── /data</span><br><span class="line">│</span><br><span class="line">└── training-pod-b</span><br><span class="line">    └── /data</span><br></pre></td></tr></table></figure>
+<h3 id="4-1-为什么单独使用-Mount-Pod？">4.1 为什么单独使用 Mount Pod？</h3>
+<p><strong>客户端复用</strong></p>
+<p>同一个节点上，多个业务 Pod 使用同一个 PV<br>
+时，可以在适用的配置下共享节点上的挂载，不必为每个业务容器都启动一个独立<br>
+JuiceFS Client。</p>
+<p><strong>业务与存储客户端解耦</strong></p>
+<p>业务容器不必内置 JuiceFS Client。客户端生命周期可以由 CSI 组件单独管理。</p>
+<p><strong>统一管理</strong></p>
+<p>CSI Node Plugin 可以集中管理 Mount Pod 的创建、健康状态和回收。</p>
+<h3 id="4-2-Mount-Pod-的边界">4.2 Mount Pod 的边界</h3>
+<p>需要避免一个常见误解：</p>
+<ul>
+<li>Mount Pod 是一个 Kubernetes Pod。</li>
+<li>JuiceFS Client 是 Mount Pod 内运行的用户态进程。</li>
+<li>FUSE 是内核与用户态文件系统之间的接口机制。</li>
+<li>Mount Pod 不是对象存储，也不是元数据服务器。</li>
+</ul>
+<p>Mount Pod<br>
+的职责是运行客户端并建立挂载。实际文件数据仍然来自元数据引擎和对象存储。</p>
+<h3 id="4-3-其他挂载模式">4.3 其他挂载模式</h3>
+<p>JuiceFS CSI 的具体版本和配置可能提供不同模式，例如：</p>
+<table>
+<thead>
+<tr>
+<th>模式</th>
+<th>Client 运行位置</th>
+<th>特点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Mount Pod</td>
+<td>独立 Mount Pod</td>
+<td>客户端与业务 Pod 分离，可在节点上复用挂载</td>
+</tr>
+<tr>
+<td>Sidecar</td>
+<td>业务 Pod 内的 Sidecar 容器</td>
+<td>客户端跟随业务 Pod 生命周期</td>
+</tr>
+<tr>
+<td>Mount by Process</td>
+<td>CSI Node 相关容器/进程环境</td>
+<td>不使用独立 Mount Pod，资源和隔离方式不同</td>
+</tr>
+</tbody>
+</table>
+<p>不要把 Mount Pod 模式的所有行为套用到其他模式。分析具体集群时，应先检查<br>
+CSI Driver 版本、StorageClass 参数和部署配置。</p>
+<hr>
+<h2 id="5-linux-mount-namespace为什么容器看不到彼此的挂载">5. Linux Mount Namespace：为什么容器看不到彼此的挂载</h2>
+<p>理解 Mount Pod 如何把文件系统交给业务 Pod，必须先理解 Linux Mount<br>
+Namespace。</p>
+<h3 id="5-1-Namespace-是什么">5.1 Namespace 是什么</h3>
+<p>Linux Namespace 用于隔离进程看到的系统资源视图。常见类型包括：</p>
+<ul>
+<li>PID Namespace：进程 ID 视图。</li>
+<li>Network Namespace：网络设备、路由和端口等视图。</li>
+<li>Mount Namespace：文件系统挂载点视图。</li>
+<li>UTS Namespace：主机名和域名视图。</li>
+<li>IPC Namespace：进程间通信资源视图。</li>
+<li>User Namespace：用户和组 ID 映射视图。</li>
+</ul>
+<p>Mount Namespace 决定进程能看到怎样的挂载树。</p>
+<p><strong>一个 Namespace 可以被多个进程共享；并不是一个进程就对应一个<br>
+Namespace。</strong></p>
+<h3 id="5-2-为什么-Mount-Pod-的挂载不会自动出现在业务-Pod-中">5.2 为什么 Mount Pod 的挂载不会自动出现在业务 Pod 中</h3>
+<p>假设 Mount Pod 在自己的 Mount Namespace 中把 JuiceFS 挂载到：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">/juicefs</span><br></pre></td></tr></table></figure>
+<p>业务 Pod 有自己的 Mount Namespace。默认情况下，它不会自动看到 Mount Pod<br>
+新创建的挂载。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Mount Pod Namespace</span><br><span class="line">└── /juicefs  → JuiceFS</span><br><span class="line"></span><br><span class="line">Training Pod Namespace</span><br><span class="line">└── /data     → （默认并不会自动指向上面的挂载）</span><br></pre></td></tr></table></figure>
+<p>即使两个 Pod 位于同一个 Worker Node，也不意味着它们共享 Mount<br>
+Namespace。</p>
+<p>因此，需要把挂载通过宿主机路径和挂载传播机制暴露出来，再由 Kubernetes<br>
+将它发布到业务容器。</p>
+<h3 id="5-3-查看-Mount-Namespace">5.3 查看 Mount Namespace</h3>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 查看系统中的 Mount Namespace</span></span><br><span class="line">lsns -t mnt</span><br><span class="line"></span><br><span class="line"><span class="comment"># 查看当前进程所属的 Namespace</span></span><br><span class="line"><span class="built_in">readlink</span> /proc/self/ns/mnt</span><br><span class="line"></span><br><span class="line"><span class="comment"># 查看指定进程的 Mount Namespace</span></span><br><span class="line"><span class="built_in">readlink</span> /proc/&lt;PID&gt;/ns/mnt</span><br></pre></td></tr></table></figure>
+<p>如果两个进程显示相同的 Namespace inode，通常意味着它们处于同一个 Mount<br>
+Namespace。</p>
+<hr>
+<h2 id="6-hostpathmount-propagation-与-bind-mount">6. HostPath、Mount Propagation 与 Bind Mount</h2>
+<p>这是 Mount Pod 模式中最值得理解的 Linux 挂载机制。</p>
+<h3 id="6-1-HostPath：把宿主机目录映射进-Pod">6.1 HostPath：把宿主机目录映射进 Pod</h3>
+<p>Kubernetes 的 HostPath Volume 可以将宿主机目录挂载到容器内：</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">volumes:</span></span><br><span class="line">  <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">host-mount</span></span><br><span class="line">    <span class="attr">hostPath:</span></span><br><span class="line">      <span class="attr">path:</span> <span class="string">/var/lib/juicefs</span></span><br><span class="line">      <span class="attr">type:</span> <span class="string">DirectoryOrCreate</span></span><br><span class="line"></span><br><span class="line"><span class="attr">containers:</span></span><br><span class="line">  <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">mount-container</span></span><br><span class="line">    <span class="attr">volumeMounts:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">host-mount</span></span><br><span class="line">        <span class="attr">mountPath:</span> <span class="string">/host-mount</span></span><br></pre></td></tr></table></figure>
+<p>可以理解为：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">宿主机：/var/lib/juicefs</span><br><span class="line">              │</span><br><span class="line">              │ HostPath</span><br><span class="line">              ▼</span><br><span class="line">Mount Pod：/host-mount</span><br></pre></td></tr></table></figure>
+<p>HostPath<br>
+本身只提供路径映射。它不意味着容器后来在该目录中创建的所有新挂载都会自动传播到宿主机。</p>
+<h3 id="6-2-Mount-Propagation：传播挂载事件">6.2 Mount Propagation：传播挂载事件</h3>
+<p>Linux 挂载传播属性决定一个挂载点上的挂载/卸载事件是否传播到其他挂载点。</p>
+<p>常见属性：</p>
+<table>
+<thead>
+<tr>
+<th>属性</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>private</code></td>
+<td>不向其他挂载传播，也不接收其他挂载的传播</td>
+</tr>
+<tr>
+<td><code>shared</code></td>
+<td>同一 peer group 中的挂载事件可以双向传播</td>
+</tr>
+<tr>
+<td><code>slave</code></td>
+<td>接收 master 侧传播过来的事件，但不向 master 反向传播</td>
+</tr>
+<tr>
+<td><code>unbindable</code></td>
+<td>不能被 bind mount，且不传播</td>
+</tr>
+</tbody>
+</table>
+<p>Kubernetes VolumeMount 的 <code>mountPropagation</code> 常见取值：</p>
+<table>
+<thead>
+<tr>
+<th>Kubernetes 配置</th>
+<th>大致语义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>None</code></td>
+<td>不启用额外传播，通常对应 private 行为</td>
+</tr>
+<tr>
+<td><code>HostToContainer</code></td>
+<td>容器接收宿主机传播过来的挂载事件，通常对应 slave 语义</td>
+</tr>
+<tr>
+<td><code>Bidirectional</code></td>
+<td>宿主机和容器之间双向传播，通常对应 shared 语义</td>
+</tr>
+</tbody>
+</table>
+<p>例如：</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">volumeMounts:</span></span><br><span class="line">  <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">host-mount</span></span><br><span class="line">    <span class="attr">mountPath:</span> <span class="string">/host-mount</span></span><br><span class="line">    <span class="attr">mountPropagation:</span> <span class="string">Bidirectional</span></span><br></pre></td></tr></table></figure>
+<p>当容器在 <code>/host-mount</code> 下创建新的挂载时，在正确的 shared mount<br>
+关系下，挂载事件可以传播到宿主机侧。</p>
+<p><strong>Mount Propagation<br>
+传播的是挂载事件，不是复制目录内容，也不是网络传输文件数据。</strong></p>
+<p><code>Bidirectional</code><br>
+具有明显安全风险：容器可以向宿主机传播挂载。它通常需要较高权限，应只在可信、受控的存储组件中使用。</p>
+<h3 id="6-3-Bind-Mount：把已有挂载点映射到另一个路径">6.3 Bind Mount：把已有挂载点映射到另一个路径</h3>
+<p>Bind Mount 可以将一个已存在的目录或挂载点映射到另一个位置：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">mkdir</span> -p /mnt/source</span><br><span class="line"><span class="built_in">mkdir</span> -p /mnt/target</span><br><span class="line"></span><br><span class="line">mount --<span class="built_in">bind</span> /mnt/source /mnt/target</span><br></pre></td></tr></table></figure>
+<p>之后通过 <code>/mnt/source</code> 和 <code>/mnt/target</code> 可以访问同一份目录内容。</p>
+<p>它不是复制文件，也不会自动启动新的 JuiceFS Client。</p>
+<p>在 Kubernetes Volume 流程中，Kubelet 会把准备好的节点挂载发布到业务 Pod<br>
+对应的目标路径。底层涉及 bind mount 等 Linux 挂载操作。</p>
+<h3 id="6-4-三种机制如何协作">6.4 三种机制如何协作</h3>
+<p>概念上的链路如下：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">1. Mount Pod 内运行 JuiceFS Client</span><br><span class="line">             │</span><br><span class="line">             ▼</span><br><span class="line">2. Client 在指定目录创建 FUSE 挂载</span><br><span class="line">             │</span><br><span class="line">             ▼</span><br><span class="line">3. HostPath 将宿主机目录映射到 Mount Pod</span><br><span class="line">             │</span><br><span class="line">             ▼</span><br><span class="line">4. Mount Propagation 让新挂载事件传播到宿主机</span><br><span class="line">             │</span><br><span class="line">             ▼</span><br><span class="line">5. Kubelet/CSI 将节点挂载发布到业务 Pod</span><br><span class="line">             │</span><br><span class="line">             ▼</span><br><span class="line">6. 业务容器在 /data 访问 JuiceFS</span><br></pre></td></tr></table></figure>
+<p>不同 JuiceFS CSI 版本的目录结构和具体挂载步骤可能有所差异，但这几个<br>
+Linux 概念的职责是不同的：</p>
+<table>
+<thead>
+<tr>
+<th>技术</th>
+<th>解决的问题</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Mount Namespace</td>
+<td>隔离不同进程看到的挂载树</td>
+</tr>
+<tr>
+<td>HostPath</td>
+<td>将宿主机目录映射进容器</td>
+</tr>
+<tr>
+<td>Mount Propagation</td>
+<td>传播新建/卸载挂载事件</td>
+</tr>
+<tr>
+<td>Bind Mount</td>
+<td>将已有目录或挂载点映射到另一个路径</td>
+</tr>
+</tbody>
+</table>
+<hr>
+<h2 id="7-vfslinux-如何统一不同文件系统">7. VFS：Linux 如何统一不同文件系统</h2>
+<p>理解挂载机制之后，再看业务程序访问文件时发生了什么。</p>
+<p>Linux 支持 ext4、XFS、NFS、FUSE<br>
+等多种文件系统。应用程序不需要为每种文件系统编写不同的 API，这依赖<br>
+VFS（Virtual File System，虚拟文件系统）。</p>
+<h3 id="7-1-VFS-的价值">7.1 VFS 的价值</h3>
+<p>应用程序统一使用：</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">open(<span class="string">&quot;/data/train.bin&quot;</span>, O_RDONLY);</span><br><span class="line">read(fd, buffer, <span class="number">4096</span>);</span><br><span class="line">close(fd);</span><br></pre></td></tr></table></figure>
+<p>无论 <code>/data</code> 底下是 ext4、NFS 还是 JuiceFS，应用层接口基本一致。</p>
+<p>VFS 负责将通用文件操作分发给具体文件系统实现。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Application</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">System Call: openat / read / write</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">VFS</span><br><span class="line">    │</span><br><span class="line">    ├── ext4</span><br><span class="line">    ├── XFS</span><br><span class="line">    ├── NFS</span><br><span class="line">    └── FUSE</span><br><span class="line">          │</span><br><span class="line">          ▼</span><br><span class="line">      JuiceFS Client</span><br></pre></td></tr></table></figure>
+<h3 id="7-2-VFS-中的四个重要对象">7.2 VFS 中的四个重要对象</h3>
+<h4 id="inode">inode</h4>
+<p>inode 描述文件对象的元信息，例如：</p>
+<ul>
+<li>inode 编号</li>
+<li>文件类型</li>
+<li>权限</li>
+<li>所有者</li>
+<li>文件大小</li>
+<li>时间戳</li>
+<li>文件系统相关属性</li>
+</ul>
+<p>inode 不是文件名。同一个 inode 可以通过多个硬链接名称访问。</p>
+<h4 id="dentry">dentry</h4>
+<p>dentry（directory entry，目录项）用于表示路径中的名称与 inode<br>
+之间的关联。</p>
+<p>例如：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">/data/train.bin</span><br></pre></td></tr></table></figure>
+<p>路径查找时，需要逐级解析目录项。内核会缓存<br>
+dentry，以减少重复路径查找成本。</p>
+<h4 id="file">file</h4>
+<p><code>struct file</code> 表示一次打开的文件实例，通常关联：</p>
+<ul>
+<li>打开的路径</li>
+<li>文件操作方法</li>
+<li>文件状态和打开标志</li>
+<li>文件偏移量等状态</li>
+<li>文件系统或驱动私有数据</li>
+</ul>
+<p>同一个 inode 可以被多个进程打开，每次打开可能对应不同的 <code>struct file</code>。</p>
+<h4 id="super-block">super_block</h4>
+<p><code>super_block</code><br>
+表示一个已挂载文件系统实例的整体信息。它关联该文件系统的元数据操作、文件操作和挂载相关状态。</p>
+<h3 id="7-3-一次-open-的概念流程">7.3 一次 open() 的概念流程</h3>
+<p>Python：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">f = <span class="built_in">open</span>(<span class="string">&quot;/data/train.bin&quot;</span>, <span class="string">&quot;rb&quot;</span>)</span><br></pre></td></tr></table></figure>
+<p>底层通常会进入 <code>openat()</code> 一类系统调用。简化路径如下：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Python open()</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">openat() System Call</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">Linux VFS</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">Path Lookup</span><br><span class="line">    │</span><br><span class="line">    ├── 查找 dentry</span><br><span class="line">    ├── 必要时查询目录项</span><br><span class="line">    └── 定位 inode</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">确定路径对应的文件系统</span><br><span class="line">    │</span><br><span class="line">    ├── ext4</span><br><span class="line">    ├── NFS</span><br><span class="line">    └── FUSE</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">返回文件描述符</span><br></pre></td></tr></table></figure>
+<p>VFS 不需要理解 JuiceFS<br>
+的对象存储布局。它只需要调用该文件系统注册的操作接口。</p>
+<hr>
+<h2 id="8-fuse内核如何把请求交给用户态-juicefs-client">8. FUSE：内核如何把请求交给用户态 JuiceFS Client</h2>
+<p>FUSE 全称 Filesystem in Userspace，即用户态文件系统。</p>
+<p>它允许文件系统的主要逻辑运行在用户态，而不是全部实现为内核代码。</p>
+<h3 id="8-1-普通内核文件系统与-FUSE-的差异">8.1 普通内核文件系统与 FUSE 的差异</h3>
+<p>以 ext4 为例，主要文件系统逻辑运行在内核中：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Application</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">VFS</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">ext4 (Kernel)</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">Block Layer</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">Disk</span><br></pre></td></tr></table></figure>
+<p>FUSE 则把文件系统实现的一部分放到用户态：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Application</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">VFS</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">FUSE Kernel Component</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">/dev/fuse</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">User-space Filesystem Daemon</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">Backend Storage</span><br></pre></td></tr></table></figure>
+<p>JuiceFS Client 可以作为用户态文件系统实现，处理 FUSE 请求。</p>
+<h3 id="8-2-dev-fuse-是什么">8.2 <code>/dev/fuse</code> 是什么</h3>
+<p>可以在 Linux 中查看：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">ls</span> -l /dev/fuse</span><br></pre></td></tr></table></figure>
+<p>它通常是一个字符设备节点。它不是普通的数据文件，也不是 JuiceFS<br>
+的数据存储位置。</p>
+<p>它是 FUSE 内核组件与用户态文件系统进程进行请求/响应交互的重要接口。</p>
+<h3 id="8-3-FUSE-请求与响应">8.3 FUSE 请求与响应</h3>
+<p>假设业务程序执行：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">f = <span class="built_in">open</span>(<span class="string">&quot;/data/train.bin&quot;</span>, <span class="string">&quot;rb&quot;</span>)</span><br></pre></td></tr></table></figure>
+<p>简化过程：</p>
+<ol>
+<li>应用程序发起系统调用。</li>
+<li>VFS 发现目标路径属于 FUSE 挂载。</li>
+<li>FUSE 内核组件生成相应请求。</li>
+<li>用户态 JuiceFS Client 从 FUSE 通道读取请求。</li>
+<li>Client 执行文件系统逻辑。</li>
+<li>Client 将结果返回。</li>
+<li>内核把结果交给应用程序。</li>
+</ol>
+<p>FUSE<br>
+协议中有请求头、操作码、请求唯一标识、节点标识和调用者身份等信息。常见操作包括<br>
+LOOKUP、OPEN、READ、WRITE、RELEASE 等。</p>
+<p>需要注意：并非所有系统调用都必然触发一次用户态 FUSE<br>
+往返。缓存、内核优化、异步 I/O 和具体挂载参数都会影响实际路径。</p>
+<hr>
+<h2 id="9-一次-read-的完整数据路径">9. 一次 read() 的完整数据路径</h2>
+<p>现在把 VFS 和 FUSE 与 JuiceFS 内部逻辑连接起来。</p>
+<p>应用程序：</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">with</span> <span class="built_in">open</span>(<span class="string">&quot;/data/train.bin&quot;</span>, <span class="string">&quot;rb&quot;</span>) <span class="keyword">as</span> f:</span><br><span class="line">    data = f.read(<span class="number">4096</span>)</span><br></pre></td></tr></table></figure>
+<h3 id="9-1-open-和-read-是两个阶段">9.1 open() 和 read() 是两个阶段</h3>
+<p><code>open()</code><br>
+主要负责路径解析、权限检查、打开文件并建立打开状态。它并不意味着整个文件已经加载到内存。</p>
+<p>真正读取内容发生在 <code>read()</code>。</p>
+<h3 id="9-2-一次读取的简化路径">9.2 一次读取的简化路径</h3>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Training Process</span><br><span class="line">       │</span><br><span class="line">       │ read(fd, 4096)</span><br><span class="line">       ▼</span><br><span class="line">Linux VFS</span><br><span class="line">       │</span><br><span class="line">       ▼</span><br><span class="line">检查内核缓存/文件系统读取路径</span><br><span class="line">       │</span><br><span class="line">       ├── 可从缓存满足</span><br><span class="line">       │       │</span><br><span class="line">       │       ▼</span><br><span class="line">       │    返回数据</span><br><span class="line">       │</span><br><span class="line">       └── 需要底层读取</span><br><span class="line">               │</span><br><span class="line">               ▼</span><br><span class="line">          FUSE Kernel</span><br><span class="line">               │</span><br><span class="line">               ▼</span><br><span class="line">            /dev/fuse</span><br><span class="line">               │</span><br><span class="line">               ▼</span><br><span class="line">         JuiceFS Client</span><br><span class="line">               │</span><br><span class="line">               ▼</span><br><span class="line">         检查 JuiceFS 缓存</span><br><span class="line">               │</span><br><span class="line">               ├── 命中：从本地缓存读取</span><br><span class="line">               │</span><br><span class="line">               └── 未命中：</span><br><span class="line">                       │</span><br><span class="line">                       ▼</span><br><span class="line">                 查询/使用元数据布局</span><br><span class="line">                       │</span><br><span class="line">                       ▼</span><br><span class="line">                 定位 Chunk/Slice/Block</span><br><span class="line">                       │</span><br><span class="line">                       ▼</span><br><span class="line">                 从对象存储读取</span><br><span class="line">                       │</span><br><span class="line">                       ▼</span><br><span class="line">                 返回数据并更新缓存</span><br><span class="line">                       │</span><br><span class="line">                       ▼</span><br><span class="line">                 FUSE → VFS → 应用程序</span><br></pre></td></tr></table></figure>
+<p>这是便于理解的逻辑路径。实际实现可能存在预读、批量请求、异步执行、缓存命中和内核缓存等优化，不一定严格逐步串行。</p>
+<h3 id="9-3-Page-Cache-是什么">9.3 Page Cache 是什么</h3>
+<p>Page Cache 是 Linux 内核用于缓存文件数据的机制。</p>
+<p>如果文件系统和挂载方式允许相应缓存生效，第一次读取数据后，后续读取同一范围可能直接从内核缓存返回，从而减少底层文件系统请求。</p>
+<p>但 FUSE 存在不同缓存模式和挂载选项。不能简单认为所有 JuiceFS<br>
+读取都一定经过同一种 Page Cache 路径。</p>
+<h3 id="9-4-JuiceFS-自己的缓存">9.4 JuiceFS 自己的缓存</h3>
+<p>JuiceFS 还可以在 Client<br>
+层使用本地缓存，例如将从对象存储读取的数据块缓存到节点本地磁盘。</p>
+<p>因此需要区分：</p>
+<ul>
+<li>Linux Page Cache：内核层文件数据缓存。</li>
+<li>JuiceFS Client 缓存：JuiceFS 用户态客户端管理的缓存。</li>
+<li>对象存储：持久化保存文件数据对象的后端。</li>
+</ul>
+<p>这些缓存层的命中条件、缓存对象和一致性语义不同，不能简单合并成一个&quot;缓存&quot;。</p>
+<hr>
+<h2 id="10-chunksliceblock文件如何映射到对象存储">10. Chunk、Slice、Block：文件如何映射到对象存储</h2>
+<p>JuiceFS<br>
+不只是把每个文件原样上传成一个对象。它会把文件数据组织成逻辑片段，并映射到对象存储中的数据块。</p>
+<p>常见概念包括 Chunk、Slice 和 Block。</p>
+<h3 id="10-1-三个概念的直观理解">10.1 三个概念的直观理解</h3>
+<table>
+<thead>
+<tr>
+<th>概念</th>
+<th>作用</th>
+<th>初学者理解</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Chunk</td>
+<td>文件逻辑空间的较大划分单元</td>
+<td>大分段</td>
+</tr>
+<tr>
+<td>Slice</td>
+<td>Chunk 内一段连续的文件数据范围</td>
+<td>数据片段</td>
+</tr>
+<tr>
+<td>Block</td>
+<td>Slice 数据进一步切分后的存储单元</td>
+<td>实际数据块</td>
+</tr>
+</tbody>
+</table>
+<p>JuiceFS 典型配置中，Chunk 常见大小为 64 MiB，Block 常见大小为 4<br>
+MiB。具体值可能随版本、配置或实现变化，阅读源码和排查线上问题时应以实际版本为准。</p>
+<h3 id="10-2-Chunk：逻辑空间划分">10.2 Chunk：逻辑空间划分</h3>
+<p>假设一个文件大小为 128 MiB，按 64 MiB 的 Chunk 组织，可以概念化为：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">train.bin（128 MiB）</span><br><span class="line">│</span><br><span class="line">├── Chunk 0：文件偏移 0 ~ 64 MiB</span><br><span class="line">│</span><br><span class="line">└── Chunk 1：文件偏移 64 ~ 128 MiB</span><br></pre></td></tr></table></figure>
+<p>Chunk 主要用于组织文件的逻辑空间。</p>
+<h3 id="10-3-Slice：描述数据范围和布局">10.3 Slice：描述数据范围和布局</h3>
+<p>一个 Chunk 内的数据可能由一个或多个 Slice 组成。</p>
+<p>例如：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Chunk 0</span><br><span class="line">│</span><br><span class="line">├── Slice A：偏移范围 0 ~ 16 MiB</span><br><span class="line">├── Slice B：偏移范围 16 ~ 32 MiB</span><br><span class="line">└── Slice C：偏移范围 32 ~ 64 MiB</span><br></pre></td></tr></table></figure>
+<p>Slice 是文件数据布局中的逻辑片段。文件被多次写入、覆盖、截断后，Slice<br>
+的布局可能发生变化。</p>
+<p>因此，Slice 不应被理解成一个永远固定大小、与某个物理对象一一对应的文件。</p>
+<h3 id="10-4-Block：对象存储中的数据单元">10.4 Block：对象存储中的数据单元</h3>
+<p>Slice 数据还会进一步切分成 Block。Block<br>
+是对象存储读写和缓存管理中重要的数据单元。</p>
+<p>例如一个 8 MiB 的 Slice，在 4 MiB Block 大小的示意下可以拆成两个 Block：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Slice A（8 MiB）</span><br><span class="line">│</span><br><span class="line">├── Block 0（4 MiB）</span><br><span class="line">└── Block 1（4 MiB）</span><br></pre></td></tr></table></figure>
+<p>这只是便于理解的示意。真实布局还涉及 Slice ID、Block<br>
+索引、对象命名、偏移和长度等信息。</p>
+<h3 id="10-5-为什么要分层组织">10.5 为什么要分层组织</h3>
+<p>假设一个 100 GiB 文件只读取其中 4<br>
+KiB。如果必须下载整个文件，效率会非常差。</p>
+<p>通过元数据记录文件数据布局，Client 可以根据文件偏移定位对应 Chunk、Slice<br>
+和 Block，并结合缓存、预读策略获取需要的数据范围。</p>
+<p>需要注意：应用请求 4 KiB，不代表对象存储网络请求一定只传输 4<br>
+KiB。实际读取粒度可能受到 Block 大小、预读、缓存和对象存储接口影响。</p>
+<h3 id="10-6-元数据与对象存储如何配合">10.6 元数据与对象存储如何配合</h3>
+<p>元数据引擎保存的信息可以概念化为：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">文件路径：/data/train.bin</span><br><span class="line">inode：10086</span><br><span class="line">size：128 MiB</span><br><span class="line"></span><br><span class="line">Chunk 0:</span><br><span class="line">  Slice 元信息</span><br><span class="line">  数据块映射</span><br><span class="line"></span><br><span class="line">Chunk 1:</span><br><span class="line">  Slice 元信息</span><br><span class="line">  数据块映射</span><br></pre></td></tr></table></figure>
+<p>对象存储保存实际数据对象：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">objects/</span><br><span class="line">  &lt;object-for-block-0&gt;</span><br><span class="line">  &lt;object-for-block-1&gt;</span><br><span class="line">  &lt;object-for-block-2&gt;</span><br><span class="line">  ...</span><br></pre></td></tr></table></figure>
+<p>上面的对象名称仅为示意，不代表真实命名格式。</p>
+<p>可以用图书馆类比：</p>
+<ul>
+<li>Metadata Engine 像索引目录，告诉你书在哪里、书的结构是什么。</li>
+<li>Object Storage 像仓库，保存真正的书页内容。</li>
+<li>JuiceFS Client 根据索引找到并读取所需内容。</li>
+</ul>
+<hr>
+<h2 id="11-一次-write-的基本过程">11. 一次 write() 的基本过程</h2>
+<p>读取理解了，再看写入。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">with</span> <span class="built_in">open</span>(<span class="string">&quot;/data/output.bin&quot;</span>, <span class="string">&quot;wb&quot;</span>) <span class="keyword">as</span> f:</span><br><span class="line">    f.write(<span class="string">b&quot;hello juicefs&quot;</span>)</span><br></pre></td></tr></table></figure>
+<p>简化路径：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Application</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">write()</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">VFS</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">FUSE</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">JuiceFS Client</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">本地缓冲 / 数据组织</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">生成或更新 Slice / Block</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">上传数据块到对象存储</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">提交/更新元数据</span><br></pre></td></tr></table></figure>
+<p>实际写入路径还涉及写缓存、异步上传、文件关闭、fsync、事务提交和错误处理等细节。不同写入模式和配置会影响数据何时上传、何时提交元数据，以及调用者何时得到成功返回。</p>
+<h3 id="11-1-为什么数据和元数据不能随意乱序">11.1 为什么数据和元数据不能随意乱序</h3>
+<p>假设元数据先记录某个数据块已经存在，但对象存储上传失败：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Metadata:</span><br><span class="line">  Block 123 存在</span><br><span class="line"></span><br><span class="line">Object Storage:</span><br><span class="line">  Block 123 不存在</span><br></pre></td></tr></table></figure>
+<p>此时元数据指向了不存在的数据，文件系统就可能无法正确读取。</p>
+<p>因此，文件系统必须协调数据上传与元数据提交，保证可见的文件布局不会指向未成功保存的数据。</p>
+<p>可以从两个方面理解：</p>
+<ul>
+<li><strong>数据路径</strong>：将文件内容写入对象存储。</li>
+<li><strong>元数据路径</strong>：提交文件结构、Slice 布局和相关状态。</li>
+</ul>
+<p>它们相互配合，但不是同一件事。</p>
+<h3 id="11-2-小文件为什么会对元数据造成压力">11.2 小文件为什么会对元数据造成压力</h3>
+<p>如果有大量小文件，可能出现大量：</p>
+<ul>
+<li>创建和删除文件的元数据操作。</li>
+<li>路径查找和目录操作。</li>
+<li>inode、权限和属性查询。</li>
+<li>文件打开与关闭。</li>
+<li>数据块对象的创建和管理。</li>
+</ul>
+<p>因此，即使小文件总数据量不大，也可能产生很高的元数据操作频率。</p>
+<hr>
+<h2 id="12-缓存体系与性能影响">12. 缓存体系与性能影响</h2>
+<p>JuiceFS 的性能不能只看对象存储带宽。读取路径上存在多个缓存层。</p>
+<h3 id="12-1-缓存层次">12.1 缓存层次</h3>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Application</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">Linux Page Cache（是否生效取决于配置和访问路径）</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">FUSE / JuiceFS Client</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">JuiceFS Client Cache（内存/本地磁盘等，依配置而定）</span><br><span class="line">    │</span><br><span class="line">    ▼</span><br><span class="line">Object Storage</span><br></pre></td></tr></table></figure>
+<p>不同层缓存的内容、生命周期和一致性机制不同。</p>
+<h3 id="12-2-缓存命中带来的收益">12.2 缓存命中带来的收益</h3>
+<p>第一次读取某个数据范围时，可能需要从远端对象存储获取数据。数据被缓存后，后续读取可能由本地缓存满足，从而降低网络延迟和对象存储请求量。</p>
+<p>但缓存并不是免费的：</p>
+<ul>
+<li>需要占用内存或本地磁盘。</li>
+<li>需要缓存淘汰策略。</li>
+<li>需要处理数据更新后的缓存一致性。</li>
+<li>多个节点的本地缓存通常不是同一个全局缓存。</li>
+<li>缓存容量不足或访问局部性差时，命中率可能不高。</li>
+</ul>
+<h3 id="12-3-预读">12.3 预读</h3>
+<p>训练任务常见顺序读取场景。Client<br>
+可以根据访问模式预读后续数据，减少应用发出读取请求后才开始远端取数的等待。</p>
+<p>预读过小可能无法隐藏网络延迟；预读过大则可能造成无用数据读取、缓存污染和带宽浪费。</p>
+<h3 id="12-4-需要区分的性能指标">12.4 需要区分的性能指标</h3>
+<table>
+<thead>
+<tr>
+<th>指标</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>IOPS</td>
+<td>每秒完成的 I/O 操作数</td>
+</tr>
+<tr>
+<td>Throughput</td>
+<td>单位时间传输的数据量</td>
+</tr>
+<tr>
+<td>Latency</td>
+<td>单次请求延迟</td>
+</tr>
+<tr>
+<td>Cache Hit Ratio</td>
+<td>缓存命中比例</td>
+</tr>
+<tr>
+<td>Metadata QPS</td>
+<td>元数据操作频率</td>
+</tr>
+<tr>
+<td>Network Bandwidth</td>
+<td>网络带宽</td>
+</tr>
+<tr>
+<td>CPU Utilization</td>
+<td>Client、FUSE 和业务进程的 CPU 使用情况</td>
+</tr>
+</tbody>
+</table>
+<p>吞吐高不代表延迟低；IOPS 高也不代表大文件顺序读取吞吐一定高。</p>
+<hr>
+<h2 id="13-故障场景mount-pod-异常会怎样">13. 故障场景：Mount Pod 异常会怎样</h2>
+<p>假设一个节点上有两个业务 Pod，共享一个 JuiceFS 挂载：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Worker Node A</span><br><span class="line">│</span><br><span class="line">├── CSI Node Plugin</span><br><span class="line">│</span><br><span class="line">├── Mount Pod</span><br><span class="line">│   └── JuiceFS Client</span><br><span class="line">│</span><br><span class="line">├── Training Pod A</span><br><span class="line">│   └── /data</span><br><span class="line">│</span><br><span class="line">└── Training Pod B</span><br><span class="line">    └── /data</span><br></pre></td></tr></table></figure>
+<p>如果 Mount Pod 或 JuiceFS Client 异常退出，可能出现：</p>
+<ol>
+<li>FUSE 用户态服务不再正常处理请求。</li>
+<li>业务 Pod 对挂载目录的访问可能阻塞、报错或返回 I/O 错误。</li>
+<li>同一个挂载实例的其他使用者也可能受到影响。</li>
+<li>CSI 组件可能检测异常并尝试恢复或重建挂载实例。</li>
+<li>业务进程是否能够继续运行，取决于 I/O<br>
+状态、错误处理和应用自身的恢复能力。</li>
+</ol>
+<p>必须区分：</p>
+<ul>
+<li>Mount Pod 故障不等于对象存储中的数据丢失。</li>
+<li>Mount Pod 重建不等于重新创建整个 JuiceFS 文件系统。</li>
+<li>挂载恢复不等于业务进程自动恢复。</li>
+<li>存储恢复不等于分布式训练任务无损恢复。</li>
+</ul>
+<p>例如训练进程可能正在等待一个读取请求。即使客户端后来恢复，应用进程是否能从原有状态继续执行，也需要结合系统调用结果、训练框架和容错机制判断。</p>
+<hr>
+<h2 id="14-面向分布式训练的性能分析">14. 面向分布式训练的性能分析</h2>
+<p>假设训练集群有 8 个 Worker Node，每个节点运行 8 个训练 Worker，总计 64<br>
+个 Worker。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">8 Worker Nodes</span><br><span class="line">      │</span><br><span class="line">      ├── 每节点一个 CSI Node Plugin</span><br><span class="line">      │</span><br><span class="line">      ├── 每节点按需运行 JuiceFS Mount 实例</span><br><span class="line">      │</span><br><span class="line">      └── 每节点多个训练 Worker</span><br><span class="line">                │</span><br><span class="line">                ▼</span><br><span class="line">         共享访问 JuiceFS</span><br><span class="line">                │</span><br><span class="line">          ┌─────┴─────┐</span><br><span class="line">          ▼           ▼</span><br><span class="line">     Metadata      Object Storage</span><br></pre></td></tr></table></figure>
+<h3 id="14-1-为什么-64-个-Worker-不一定需要-64-个-Client">14.1 为什么 64 个 Worker 不一定需要 64 个 Client</h3>
+<p>在 Mount Pod 模式下，同一节点上使用相同 PV 的多个业务 Pod<br>
+可以复用节点级挂载实例。因此，客户端数量通常与节点和卷的使用情况相关，而不是简单等于业务进程数量。</p>
+<p>但不要把&quot;一个节点一个<br>
+Client&quot;当作绝对规则：同一节点可能有多个不同卷、不同挂载配置或不同文件系统实例。</p>
+<h3 id="14-2-并发增加为什么不一定线性提升性能">14.2 并发增加为什么不一定线性提升性能</h3>
+<p>64 个 Worker 同时读取数据，可能使多个层次成为瓶颈：</p>
+<p><strong>元数据引擎</strong></p>
+<ul>
+<li>大量文件打开、路径查找和属性查询。</li>
+<li>大量小文件导致元数据操作频繁。</li>
+<li>元数据连接池和服务端处理能力受限。</li>
+</ul>
+<p><strong>对象存储</strong></p>
+<ul>
+<li>请求并发过高。</li>
+<li>单请求延迟较高。</li>
+<li>请求速率或带宽受到后端限制。</li>
+</ul>
+<p><strong>网络</strong></p>
+<ul>
+<li>多节点共享网卡带宽。</li>
+<li>存储网络与训练通信网络竞争。</li>
+<li>网络拥塞和重传增加延迟。</li>
+</ul>
+<p><strong>客户端与 FUSE</strong></p>
+<ul>
+<li>Client CPU 消耗。</li>
+<li>FUSE 请求处理开销。</li>
+<li>用户态/内核态切换。</li>
+<li>并发请求调度和锁竞争。</li>
+</ul>
+<p><strong>本地缓存</strong></p>
+<ul>
+<li>缓存容量不足。</li>
+<li>缓存命中率不高。</li>
+<li>多个任务争用本地 SSD。</li>
+<li>冷启动时缓存尚未预热。</li>
+</ul>
+<h3 id="14-3-小文件与大文件的瓶颈不同">14.3 小文件与大文件的瓶颈不同</h3>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>常见关注点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>大文件顺序读取</td>
+<td>吞吐、预读、网络带宽、对象存储性能</td>
+</tr>
+<tr>
+<td>大文件随机读取</td>
+<td>随机 I/O 延迟、Block 粒度、缓存命中</td>
+</tr>
+<tr>
+<td>海量小文件</td>
+<td>元数据 QPS、路径查找、文件打开关闭开销</td>
+</tr>
+<tr>
+<td>多 Worker 重复读取同一数据</td>
+<td>本地缓存、数据局部性、缓存预热</td>
+</tr>
+<tr>
+<td>多节点同时冷读</td>
+<td>对象存储并发、网络带宽、元数据压力</td>
+</tr>
+</tbody>
+</table>
+<h3 id="14-4-一个实际排查思路">14.4 一个实际排查思路</h3>
+<p>当训练吞吐下降时，不要直接断定是 JuiceFS 慢。可以按层次定位：</p>
+<ol>
+<li>业务侧：DataLoader 是否成为瓶颈？CPU 是否忙于解码或数据增强？</li>
+<li>容器侧：Pod 是否出现 I/O 等待、错误或资源限制？</li>
+<li>节点侧：本地磁盘、网络、CPU 是否饱和？</li>
+<li>FUSE/Client 侧：挂载是否健康？Client<br>
+CPU、请求延迟和缓存命中情况如何？</li>
+<li>元数据侧：元数据服务延迟、连接数和 QPS 是否异常？</li>
+<li>对象存储侧：请求延迟、限流、错误率和吞吐是否异常？</li>
+</ol>
+<hr>
+<h2 id="15-排查命令与学习源码的建议">15. 排查命令与学习源码的建议</h2>
+<h3 id="15-1-查看-JuiceFS-CSI-Pod">15.1 查看 JuiceFS CSI Pod</h3>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">kubectl -n kube-system get pods -o wide | grep juicefs</span><br></pre></td></tr></table></figure>
+<p>查看相关工作负载：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">kubectl -n kube-system get ds,deploy,sts | grep juicefs</span><br></pre></td></tr></table></figure>
+<p>具体命名空间和标签应以实际安装为准。</p>
+<h3 id="15-2-查看-Pod-中有哪些容器">15.2 查看 Pod 中有哪些容器</h3>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">kubectl -n kube-system get pod &lt;juicefs-csi-node-pod&gt; \</span><br><span class="line">  -o jsonpath=<span class="string">&#x27;&#123;.spec.containers[*].name&#125;&#x27;</span></span><br></pre></td></tr></table></figure>
+<p>查看 Mount Pod：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">kubectl get pods -A | grep juicefs</span><br></pre></td></tr></table></figure>
+<p>不要假设 Mount Pod 一定在 <code>kube-system</code> 命名空间，实际位置取决于 CSI<br>
+Driver 配置。</p>
+<h3 id="15-3-查看挂载点">15.3 查看挂载点</h3>
+<p>在 Worker Node 上：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">findmnt | grep -i juicefs</span><br></pre></td></tr></table></figure>
+<p>也可以：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">mount | grep -i juicefs</span><br></pre></td></tr></table></figure>
+<p>在容器中查看：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">cat</span> /proc/self/mountinfo</span><br></pre></td></tr></table></figure>
+<p><code>mountinfo</code> 可以帮助理解当前进程 Mount Namespace 中的挂载树。</p>
+<h3 id="15-4-查看-Namespace">15.4 查看 Namespace</h3>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">lsns -t mnt</span><br></pre></td></tr></table></figure>
+<p>查看某个进程的 Namespace：</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">readlink</span> /proc/&lt;PID&gt;/ns/mnt</span><br></pre></td></tr></table></figure>
+<h3 id="15-5-查看-FUSE-设备">15.5 查看 FUSE 设备</h3>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">ls</span> -l /dev/fuse</span><br></pre></td></tr></table></figure>
+<p>注意：业务 Pod 不一定需要直接持有 <code>/dev/fuse</code>。在 Mount Pod 模式下，FUSE<br>
+Client 通常运行在独立的挂载容器中。</p>
+<h3 id="15-6-建议的源码阅读顺序">15.6 建议的源码阅读顺序</h3>
+<p>不要一开始就试图读完整个 JuiceFS 仓库。建议沿着问题逐步深入：</p>
+<p><strong>第一步：CSI Driver</strong></p>
+<p>重点关注：</p>
+<ul>
+<li>Controller 服务如何处理 CreateVolume/DeleteVolume。</li>
+<li>Node 服务如何处理 NodeStageVolume/NodePublishVolume。</li>
+<li>Mount Pod 是如何创建、复用和清理的。</li>
+<li>宿主机挂载目录如何组织。</li>
+<li>HostPath 和 Mount Propagation 参数如何设置。</li>
+</ul>
+<p><strong>第二步：Linux 挂载机制</strong></p>
+<p>重点理解：</p>
+<ul>
+<li>Mount Namespace。</li>
+<li><code>mount()</code> 系统调用。</li>
+<li>Bind Mount。</li>
+<li>Shared/Slave/Private mount。</li>
+<li><code>/proc/&lt;pid&gt;/mountinfo</code>。</li>
+</ul>
+<p><strong>第三步：FUSE</strong></p>
+<p>重点理解：</p>
+<ul>
+<li><code>/dev/fuse</code>。</li>
+<li>FUSE 请求与响应。</li>
+<li>LOOKUP、OPEN、READ、WRITE 等操作。</li>
+<li>内核与用户态之间的请求传递。</li>
+</ul>
+<p><strong>第四步：JuiceFS Client</strong></p>
+<p>重点追踪：</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">FUSE READ</span><br><span class="line">    ↓</span><br><span class="line">Client 文件读取逻辑</span><br><span class="line">    ↓</span><br><span class="line">Chunk / Slice 定位</span><br><span class="line">    ↓</span><br><span class="line">Block 读取</span><br><span class="line">    ↓</span><br><span class="line">缓存检查</span><br><span class="line">    ↓</span><br><span class="line">对象存储</span><br></pre></td></tr></table></figure>
+<p><strong>第五步：性能与容错</strong></p>
+<p>重点关注：</p>
+<ul>
+<li>元数据缓存。</li>
+<li>数据缓存。</li>
+<li>预读。</li>
+<li>并发控制。</li>
+<li>请求重试。</li>
+<li>Mount Pod 异常恢复。</li>
+<li>业务进程遇到 I/O 错误时的行为。</li>
+</ul>
+<hr>
+<h2 id="16-总结把所有概念串起来">16. 总结：把所有概念串起来</h2>
+<p>最后，用两条链路总结 JuiceFS 在 Kubernetes 中的工作方式。</p>
+<h3 id="16-1-控制面：存储如何挂进-Pod">16.1 控制面：存储如何挂进 Pod</h3>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">PVC / PV / StorageClass</span><br><span class="line">          │</span><br><span class="line">          ▼</span><br><span class="line">Kubernetes 存储控制器</span><br><span class="line">          │</span><br><span class="line">          ▼</span><br><span class="line">CSI Controller</span><br><span class="line">          │</span><br><span class="line">          ▼</span><br><span class="line">Kubelet 调用 CSI Node Plugin</span><br><span class="line">          │</span><br><span class="line">          ▼</span><br><span class="line">准备/复用 JuiceFS Mount</span><br><span class="line">          │</span><br><span class="line">          ▼</span><br><span class="line">Mount Pod 运行 JuiceFS Client</span><br><span class="line">          │</span><br><span class="line">          ▼</span><br><span class="line">FUSE 挂载建立</span><br><span class="line">          │</span><br><span class="line">          ▼</span><br><span class="line">挂载传播到宿主机</span><br><span class="line">          │</span><br><span class="line">          ▼</span><br><span class="line">Kubelet 将挂载发布到业务 Pod</span><br><span class="line">          │</span><br><span class="line">          ▼</span><br><span class="line">业务容器得到 /data</span><br></pre></td></tr></table></figure>
+<h3 id="16-2-数据面：一次文件读取如何到达对象存储">16.2 数据面：一次文件读取如何到达对象存储</h3>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">PyTorch / Python</span><br><span class="line">       │</span><br><span class="line">       ▼</span><br><span class="line">open() / read()</span><br><span class="line">       │</span><br><span class="line">       ▼</span><br><span class="line">Linux System Call</span><br><span class="line">       │</span><br><span class="line">       ▼</span><br><span class="line">VFS</span><br><span class="line">       │</span><br><span class="line">       ▼</span><br><span class="line">FUSE Kernel</span><br><span class="line">       │</span><br><span class="line">       ▼</span><br><span class="line">/dev/fuse</span><br><span class="line">       │</span><br><span class="line">       ▼</span><br><span class="line">JuiceFS Client</span><br><span class="line">       │</span><br><span class="line">       ├── 检查缓存</span><br><span class="line">       │</span><br><span class="line">       ├── 查询元数据布局</span><br><span class="line">       │</span><br><span class="line">       └── 定位 Chunk / Slice / Block</span><br><span class="line">                    │</span><br><span class="line">                    ▼</span><br><span class="line">              Object Storage</span><br><span class="line">                    │</span><br><span class="line">                    ▼</span><br><span class="line">              返回数据给应用</span><br></pre></td></tr></table></figure>
+<h3 id="16-3-核心概念速查表">16.3 核心概念速查表</h3>
+<table>
+<thead>
+<tr>
+<th>概念</th>
+<th>一句话解释</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CSI</td>
+<td>Kubernetes 与存储插件之间的标准接口</td>
+</tr>
+<tr>
+<td>CSI Controller</td>
+<td>处理集群级 Volume 生命周期操作</td>
+</tr>
+<tr>
+<td>CSI Node Plugin</td>
+<td>处理节点级挂载和卸载</td>
+</tr>
+<tr>
+<td>Mount Pod</td>
+<td>承载 JuiceFS Client 的独立 Pod（Mount Pod 模式）</td>
+</tr>
+<tr>
+<td>Mount Namespace</td>
+<td>隔离进程看到的挂载树</td>
+</tr>
+<tr>
+<td>HostPath</td>
+<td>将宿主机目录映射到 Pod</td>
+</tr>
+<tr>
+<td>Mount Propagation</td>
+<td>在相关挂载点之间传播挂载事件</td>
+</tr>
+<tr>
+<td>Bind Mount</td>
+<td>将已有目录/挂载点映射到另一个路径</td>
+</tr>
+<tr>
+<td>VFS</td>
+<td>Linux 统一文件系统接口层</td>
+</tr>
+<tr>
+<td>inode</td>
+<td>文件对象及其属性信息</td>
+</tr>
+<tr>
+<td>dentry</td>
+<td>路径名称与 inode 的关联</td>
+</tr>
+<tr>
+<td><code>struct file</code></td>
+<td>一次打开文件的内核对象</td>
+</tr>
+<tr>
+<td>FUSE</td>
+<td>用户态文件系统与 Linux 内核交互的机制</td>
+</tr>
+<tr>
+<td><code>/dev/fuse</code></td>
+<td>FUSE 内核与用户态 Client 通信的重要接口</td>
+</tr>
+<tr>
+<td>JuiceFS Client</td>
+<td>实现文件系统逻辑并访问后端存储</td>
+</tr>
+<tr>
+<td>Chunk</td>
+<td>文件逻辑空间的较大划分单元</td>
+</tr>
+<tr>
+<td>Slice</td>
+<td>Chunk 内描述一段文件数据范围的逻辑片段</td>
+</tr>
+<tr>
+<td>Block</td>
+<td>Slice 数据进一步组织的块单元</td>
+</tr>
+<tr>
+<td>Metadata Engine</td>
+<td>保存文件系统元数据和数据布局</td>
+</tr>
+<tr>
+<td>Object Storage</td>
+<td>保存实际文件数据对象</td>
+</tr>
+<tr>
+<td>Page Cache</td>
+<td>Linux 内核的文件数据缓存</td>
+</tr>
+<tr>
+<td>JuiceFS Cache</td>
+<td>JuiceFS Client 管理的缓存</td>
+</tr>
+</tbody>
+</table>
+<h3 id="16-4-最重要的理解">16.4 最重要的理解</h3>
+<p>JuiceFS 并不是简单地把对象存储&quot;伪装成一个目录&quot;。</p>
+<p>它实际上由多个层次协作完成：</p>
+<ol>
+<li>Kubernetes 通过 CSI 管理卷的生命周期。</li>
+<li>JuiceFS CSI Node Plugin 协调节点上的挂载。</li>
+<li>Mount Pod 中的 JuiceFS Client 建立用户态文件系统。</li>
+<li>Linux 通过 Mount Namespace、Mount Propagation 和 Bind Mount<br>
+管理挂载可见性。</li>
+<li>VFS 为应用提供统一文件操作接口。</li>
+<li>FUSE 把内核文件请求交给用户态 JuiceFS Client。</li>
+<li>JuiceFS Client 根据元数据定位数据块，并通过缓存和对象存储完成读写。</li>
+</ol>
+<p>当你能够沿着这条链路解释一次 <code>read(&quot;/data/train.bin&quot;)</code>，就已经从&quot;知道<br>
+JuiceFS 是什么&quot;迈到了&quot;理解 JuiceFS 如何工作&quot;。</p>
+<hr>
+<h2 id="参考资料">参考资料</h2>
+<p>建议结合实际部署版本阅读官方文档和源码，尤其注意不同版本在 CSI<br>
+部署模式、挂载参数和客户端实现上的差异。</p>
+<ul>
+<li>JuiceFS 官方文档：<a target="_blank" rel="noopener" href="https://juicefs.com/docs/">https://juicefs.com/docs/</a></li>
+<li>JuiceFS CSI Driver 文档：<a target="_blank" rel="noopener" href="https://juicefs.com/docs/csi/">https://juicefs.com/docs/csi/</a></li>
+<li>JuiceFS GitHub：<a target="_blank" rel="noopener" href="https://github.com/juicedata/juicefs">https://github.com/juicedata/juicefs</a></li>
+<li>JuiceFS CSI Driver<br>
+GitHub：<a target="_blank" rel="noopener" href="https://github.com/juicedata/juicefs-csi-driver">https://github.com/juicedata/juicefs-csi-driver</a></li>
+<li>Linux Kernel FUSE<br>
+文档：<a target="_blank" rel="noopener" href="https://www.kernel.org/doc/html/latest/filesystems/fuse.html">https://www.kernel.org/doc/html/latest/filesystems/fuse.html</a></li>
+<li>Kubernetes CSI 文档：<a target="_blank" rel="noopener" href="https://kubernetes-csi.github.io/docs/">https://kubernetes-csi.github.io/docs/</a></li>
+<li>Kubernetes Volumes<br>
+文档：<a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/storage/volumes/">https://kubernetes.io/docs/concepts/storage/volumes/</a></li>
+<li>Kubernetes Persistent Volumes<br>
+文档：<a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/storage/persistent-volumes/">https://kubernetes.io/docs/concepts/storage/persistent-volumes/</a></li>
+</ul>
+<h2 id="附录：多写一个字节，JuiceFS-会多出什么？">附录：多写一个字节，JuiceFS 会多出什么？</h2>
+<p>第 10 节区分了 Chunk、Slice 和 Block。这里用真实的 JuiceFS 客户端做一个边界实验：把一个 4 MiB 文件加长一个字节，观察对象数量和元数据是否一起变化。</p>
+<p><strong>实测环境。</strong> 2026-12-09，macOS arm64，JuiceFS 社区版 1.2.3。每轮都创建独立的临时卷，以 SQLite 记录元数据，用本地目录充当对象存储后端，Block 设为 4 MiB，关闭压缩。通过 <code>juicefs sync</code> 和 <code>jfs://</code> 写入三个文件，再由新启动的客户端读回。这个入口直接调用 JuiceFS 客户端，实验覆盖元数据和对象布局；Kubernetes CSI、Linux VFS/FUSE 挂载及远端对象存储延迟不在这次实测范围内。<a target="_blank" rel="noopener" href="https://github.com/juicedata/juicefs/releases/tag/v1.2.3">JuiceFS 客户端版本</a> · <a target="_blank" rel="noopener" href="https://juicefs.com/docs/community/internals/io_processing/">JuiceFS 数据读写流程</a></p>
+<table>
+<thead>
+<tr>
+<th>输入文件大小</th>
+<th>元数据中的 Chunk 编号</th>
+<th style="text-align:right">Slice 数</th>
+<th>对象后端实际保存的数据 Block</th>
+<th>读回校验</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>4 MiB</td>
+<td>0</td>
+<td style="text-align:right">1</td>
+<td>1 个，4 MiB</td>
+<td>SHA-256 一致</td>
+</tr>
+<tr>
+<td>4 MiB + 1 B</td>
+<td>0</td>
+<td style="text-align:right">1</td>
+<td>2 个，4 MiB 和 1 B</td>
+<td>SHA-256 一致</td>
+</tr>
+<tr>
+<td>64 MiB + 1 B</td>
+<td>0、1</td>
+<td style="text-align:right">2</td>
+<td>17 个，前 16 个各 4 MiB，最后 1 B</td>
+<td>SHA-256 一致</td>
+</tr>
+</tbody>
+</table>
+<p>这张表有两套独立证据。先用 <code>juicefs dump</code> 导出元数据，按文件找到 Chunk 及其 Slice ID，再用这些 ID 到对象后端的 <code>chunks/</code> 目录里逐个核对数据块编号和实际文件长度。最后，逐文件比较原始输入和读回内容的 SHA-256。整个实验在三个全新的卷上各跑一遍，三轮结果一致。</p>
+<p><strong>看第二行。</strong> 多出来的一个字节触及下一个 Block，客户端为同一个 Slice 写了第二个数据对象。文件仍在编号 0 的 Chunk 里。再看第三行：前 64 MiB 刚好填满一个 Chunk，最后一个字节进入编号 1 的 Chunk。这组顺序写入中每个 Chunk 都只有一个 Slice；观察随机覆盖写或分多次刷新的文件时，应重新查看 Slice 列表。</p>
+<h3 id="在本机复现">在本机复现</h3>
+<p>下载脚本，准备 JuiceFS 1.2.3 和 Python 3.11 或更高版本。脚本只使用 Python 标准库，会在临时目录中格式化实验卷，并在结束后清理。输出包括每个文件的 Chunk 编号、Slice 数、Block 数、尾块字节数和校验值。<a href="/examples/juicefs-block-boundaries.py">下载实验脚本</a></p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">python3 juicefs-block-boundaries.py --juicefs /path/to/juicefs</span><br></pre></td></tr></table></figure>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/09/2026-12-09-juicefs-kubernetes-architecture-deep-dive/">https://roger-lv.github.io/2026/12/09/2026-12-09-juicefs-kubernetes-architecture-deep-dive/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://Roger-Lv.github.io" target="_blank">Roger-Lv's space</a>！</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/%E5%AD%98%E5%82%A8/">存储</a><a class="post-meta__tags" href="/tags/Kubernetes/">Kubernetes</a><a class="post-meta__tags" href="/tags/JuiceFS/">JuiceFS</a></div><details class="post-share"><summary>分享文章</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="前后篇文章"><a class="post-index-row" href="/2026/12/09/2026-12-09-go-http-graceful-shutdown/" rel="next"><span class="post-index-label">下一篇</span><span class="post-index-title">订单已经写入，客户端为什么收到 EOF？Go HTTP 服务的优雅停机</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">相关推荐</h2><ul><li><a class="post-index-row" href="/2026/10/22/2026-10-22-%E5%85%B7%E8%BA%AB%E6%99%BA%E8%83%BD%E8%AE%AD%E7%BB%83%E5%AD%98%E5%82%A8%E4%B8%8E%E6%95%B0%E6%8D%AE%E7%AE%A1%E7%BA%BFJuiceFS-Lance%E6%B7%B1%E5%BA%A6%E5%AE%9E%E8%B7%B5/"><time class="post-index-label" datetime="2026-10-21T16:00:00.000Z">2026-10-22</time><span class="post-index-title">具身智能训练存储与数据管线:JuiceFS + Lance 深度实践</span></a></li><li><a class="post-index-row" href="/2026/11/19/2026-11-19-juicefs-checkpoint-privileged-sidecar/"><time class="post-index-label" datetime="2026-11-19T11:49:12.000Z">2026-11-19</time><span class="post-index-title">用 JuiceFS 保存训练 Checkpoint 时的容器权限边界</span></a></li><li><a class="post-index-row" href="/2026/11/05/2026-11-05-%E4%BB%8EK8s%E5%88%B0AI-Infra%E8%B7%A8%E8%B6%8A%E4%BA%94%E9%81%93%E6%8A%80%E6%9C%AF%E9%B8%BF%E6%B2%9F/"><time class="post-index-label" datetime="2026-11-04T16:00:00.000Z">2026-11-05</time><span class="post-index-title">从 K8s 到 AI Infra：跨越五道技术鸿沟</span></a></li><li><a class="post-index-row" href="/2026/07/09/2026-07-09-GPFS-Fileset-%E8%AF%A6%E8%A7%A3%EF%BC%9A%E5%B9%B6%E8%A1%8C%E6%96%87%E4%BB%B6%E7%B3%BB%E7%BB%9F%E4%B8%AD%E7%9A%84%E7%B2%BE%E7%BB%86%E5%8C%96%E8%BF%90%E8%90%A5%E4%B9%8B%E9%81%93/"><time class="post-index-label" datetime="2026-07-08T16:00:00.000Z">2026-07-09</time><span class="post-index-title">GPFS Fileset 详解：并行文件系统中的精细化运营之道</span></a></li><li><a class="post-index-row" href="/2026/11/05/2026-11-05-Linux%E5%86%85%E6%A0%B8IO%E8%B7%AF%E5%BE%84%E7%9C%9F%E7%9B%B8PageCache-mmap%E9%9B%B6%E6%8B%B7%E8%B4%9D%E4%B8%8EGPUDirect-Storage%E7%9B%B4%E9%80%9A/"><time class="post-index-label" datetime="2026-11-04T16:00:00.000Z">2026-11-05</time><span class="post-index-title">Linux 内核 I/O 路径真相：Page Cache、mmap 零拷贝与 GPUDirect Storage 直通</span></a></li><li><a class="post-index-row" href="/2026/08/13/2026-08-13-MCP%E6%B2%99%E7%AE%B1%E8%B7%AF%E7%94%B1%E6%A1%86%E6%9E%B6%E5%88%86%E6%9E%90/"><time class="post-index-label" datetime="2026-08-12T16:00:00.000Z">2026-08-13</time><span class="post-index-title">一个 MCP 沙箱路由调度框架的架构分析</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E7%9B%AE%E5%BD%95"><span class="toc-text">目录</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E5%85%88%E5%BB%BA%E7%AB%8B%E6%95%B4%E4%BD%93%E8%AE%A4%E8%AF%86"><span class="toc-text">1. 先建立整体认识</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#1-1-%E6%95%B4%E4%BD%93%E6%9E%B6%E6%9E%84%E5%9B%BE"><span class="toc-text">1.1 整体架构图</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-juicefs-%E7%9A%84-kubernetes-%E7%BB%84%E4%BB%B6"><span class="toc-text">2. JuiceFS 的 Kubernetes 组件</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-CSI-Controller"><span class="toc-text">2.1 CSI Controller</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-CSI-Node-Plugin"><span class="toc-text">2.2 CSI Node Plugin</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-3-CSI-Sidecar-%E5%AE%B9%E5%99%A8"><span class="toc-text">2.3 CSI Sidecar 容器</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-4-Controller-%E4%B8%8E-Node-Plugin-%E7%9A%84%E5%8C%BA%E5%88%AB"><span class="toc-text">2.4 Controller 与 Node Plugin 的区别</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E4%B8%80%E6%AC%A1-pvc-%E5%88%B0-pod-%E6%8C%82%E8%BD%BD%E7%9A%84%E6%8E%A7%E5%88%B6%E6%B5%81%E7%A8%8B"><span class="toc-text">3. 一次 PVC 到 Pod 挂载的控制流程</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E9%98%B6%E6%AE%B5%E4%B8%80%EF%BC%9A%E5%88%9B%E5%BB%BA%E5%AD%98%E5%82%A8%E8%B5%84%E6%BA%90"><span class="toc-text">3.1 阶段一：创建存储资源</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-%E9%98%B6%E6%AE%B5%E4%BA%8C%EF%BC%9A%E4%B8%9A%E5%8A%A1-Pod-%E5%90%AF%E5%8A%A8%E5%92%8C%E6%8C%82%E8%BD%BD"><span class="toc-text">3.2 阶段二：业务 Pod 启动和挂载</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-mount-podjuicefs-client-%E5%AE%9E%E9%99%85%E8%BF%90%E8%A1%8C%E5%9C%A8%E5%93%AA%E9%87%8C"><span class="toc-text">4. Mount Pod：JuiceFS Client 实际运行在哪里</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%8D%95%E7%8B%AC%E4%BD%BF%E7%94%A8-Mount-Pod%EF%BC%9F"><span class="toc-text">4.1 为什么单独使用 Mount Pod？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-Mount-Pod-%E7%9A%84%E8%BE%B9%E7%95%8C"><span class="toc-text">4.2 Mount Pod 的边界</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-3-%E5%85%B6%E4%BB%96%E6%8C%82%E8%BD%BD%E6%A8%A1%E5%BC%8F"><span class="toc-text">4.3 其他挂载模式</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-linux-mount-namespace%E4%B8%BA%E4%BB%80%E4%B9%88%E5%AE%B9%E5%99%A8%E7%9C%8B%E4%B8%8D%E5%88%B0%E5%BD%BC%E6%AD%A4%E7%9A%84%E6%8C%82%E8%BD%BD"><span class="toc-text">5. Linux Mount Namespace：为什么容器看不到彼此的挂载</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-Namespace-%E6%98%AF%E4%BB%80%E4%B9%88"><span class="toc-text">5.1 Namespace 是什么</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E4%B8%BA%E4%BB%80%E4%B9%88-Mount-Pod-%E7%9A%84%E6%8C%82%E8%BD%BD%E4%B8%8D%E4%BC%9A%E8%87%AA%E5%8A%A8%E5%87%BA%E7%8E%B0%E5%9C%A8%E4%B8%9A%E5%8A%A1-Pod-%E4%B8%AD"><span class="toc-text">5.2 为什么 Mount Pod 的挂载不会自动出现在业务 Pod 中</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-3-%E6%9F%A5%E7%9C%8B-Mount-Namespace"><span class="toc-text">5.3 查看 Mount Namespace</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-hostpathmount-propagation-%E4%B8%8E-bind-mount"><span class="toc-text">6. HostPath、Mount Propagation 与 Bind Mount</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-HostPath%EF%BC%9A%E6%8A%8A%E5%AE%BF%E4%B8%BB%E6%9C%BA%E7%9B%AE%E5%BD%95%E6%98%A0%E5%B0%84%E8%BF%9B-Pod"><span class="toc-text">6.1 HostPath：把宿主机目录映射进 Pod</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-Mount-Propagation%EF%BC%9A%E4%BC%A0%E6%92%AD%E6%8C%82%E8%BD%BD%E4%BA%8B%E4%BB%B6"><span class="toc-text">6.2 Mount Propagation：传播挂载事件</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-3-Bind-Mount%EF%BC%9A%E6%8A%8A%E5%B7%B2%E6%9C%89%E6%8C%82%E8%BD%BD%E7%82%B9%E6%98%A0%E5%B0%84%E5%88%B0%E5%8F%A6%E4%B8%80%E4%B8%AA%E8%B7%AF%E5%BE%84"><span class="toc-text">6.3 Bind Mount：把已有挂载点映射到另一个路径</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-4-%E4%B8%89%E7%A7%8D%E6%9C%BA%E5%88%B6%E5%A6%82%E4%BD%95%E5%8D%8F%E4%BD%9C"><span class="toc-text">6.4 三种机制如何协作</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-vfslinux-%E5%A6%82%E4%BD%95%E7%BB%9F%E4%B8%80%E4%B8%8D%E5%90%8C%E6%96%87%E4%BB%B6%E7%B3%BB%E7%BB%9F"><span class="toc-text">7. VFS：Linux 如何统一不同文件系统</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#7-1-VFS-%E7%9A%84%E4%BB%B7%E5%80%BC"><span class="toc-text">7.1 VFS 的价值</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#7-2-VFS-%E4%B8%AD%E7%9A%84%E5%9B%9B%E4%B8%AA%E9%87%8D%E8%A6%81%E5%AF%B9%E8%B1%A1"><span class="toc-text">7.2 VFS 中的四个重要对象</span></a><ol class="toc-child"><li class="toc-item toc-level-4"><a class="toc-link" href="#inode"><span class="toc-text">inode</span></a></li><li class="toc-item toc-level-4"><a class="toc-link" href="#dentry"><span class="toc-text">dentry</span></a></li><li class="toc-item toc-level-4"><a class="toc-link" href="#file"><span class="toc-text">file</span></a></li><li class="toc-item toc-level-4"><a class="toc-link" href="#super-block"><span class="toc-text">super_block</span></a></li></ol></li><li class="toc-item toc-level-3"><a class="toc-link" href="#7-3-%E4%B8%80%E6%AC%A1-open-%E7%9A%84%E6%A6%82%E5%BF%B5%E6%B5%81%E7%A8%8B"><span class="toc-text">7.3 一次 open() 的概念流程</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-fuse%E5%86%85%E6%A0%B8%E5%A6%82%E4%BD%95%E6%8A%8A%E8%AF%B7%E6%B1%82%E4%BA%A4%E7%BB%99%E7%94%A8%E6%88%B7%E6%80%81-juicefs-client"><span class="toc-text">8. FUSE：内核如何把请求交给用户态 JuiceFS Client</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#8-1-%E6%99%AE%E9%80%9A%E5%86%85%E6%A0%B8%E6%96%87%E4%BB%B6%E7%B3%BB%E7%BB%9F%E4%B8%8E-FUSE-%E7%9A%84%E5%B7%AE%E5%BC%82"><span class="toc-text">8.1 普通内核文件系统与 FUSE 的差异</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#8-2-dev-fuse-%E6%98%AF%E4%BB%80%E4%B9%88"><span class="toc-text">8.2 &#x2F;dev&#x2F;fuse 是什么</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#8-3-FUSE-%E8%AF%B7%E6%B1%82%E4%B8%8E%E5%93%8D%E5%BA%94"><span class="toc-text">8.3 FUSE 请求与响应</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#9-%E4%B8%80%E6%AC%A1-read-%E7%9A%84%E5%AE%8C%E6%95%B4%E6%95%B0%E6%8D%AE%E8%B7%AF%E5%BE%84"><span class="toc-text">9. 一次 read() 的完整数据路径</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#9-1-open-%E5%92%8C-read-%E6%98%AF%E4%B8%A4%E4%B8%AA%E9%98%B6%E6%AE%B5"><span class="toc-text">9.1 open() 和 read() 是两个阶段</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#9-2-%E4%B8%80%E6%AC%A1%E8%AF%BB%E5%8F%96%E7%9A%84%E7%AE%80%E5%8C%96%E8%B7%AF%E5%BE%84"><span class="toc-text">9.2 一次读取的简化路径</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#9-3-Page-Cache-%E6%98%AF%E4%BB%80%E4%B9%88"><span class="toc-text">9.3 Page Cache 是什么</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#9-4-JuiceFS-%E8%87%AA%E5%B7%B1%E7%9A%84%E7%BC%93%E5%AD%98"><span class="toc-text">9.4 JuiceFS 自己的缓存</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#10-chunksliceblock%E6%96%87%E4%BB%B6%E5%A6%82%E4%BD%95%E6%98%A0%E5%B0%84%E5%88%B0%E5%AF%B9%E8%B1%A1%E5%AD%98%E5%82%A8"><span class="toc-text">10. Chunk、Slice、Block：文件如何映射到对象存储</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#10-1-%E4%B8%89%E4%B8%AA%E6%A6%82%E5%BF%B5%E7%9A%84%E7%9B%B4%E8%A7%82%E7%90%86%E8%A7%A3"><span class="toc-text">10.1 三个概念的直观理解</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#10-2-Chunk%EF%BC%9A%E9%80%BB%E8%BE%91%E7%A9%BA%E9%97%B4%E5%88%92%E5%88%86"><span class="toc-text">10.2 Chunk：逻辑空间划分</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#10-3-Slice%EF%BC%9A%E6%8F%8F%E8%BF%B0%E6%95%B0%E6%8D%AE%E8%8C%83%E5%9B%B4%E5%92%8C%E5%B8%83%E5%B1%80"><span class="toc-text">10.3 Slice：描述数据范围和布局</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#10-4-Block%EF%BC%9A%E5%AF%B9%E8%B1%A1%E5%AD%98%E5%82%A8%E4%B8%AD%E7%9A%84%E6%95%B0%E6%8D%AE%E5%8D%95%E5%85%83"><span class="toc-text">10.4 Block：对象存储中的数据单元</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#10-5-%E4%B8%BA%E4%BB%80%E4%B9%88%E8%A6%81%E5%88%86%E5%B1%82%E7%BB%84%E7%BB%87"><span class="toc-text">10.5 为什么要分层组织</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#10-6-%E5%85%83%E6%95%B0%E6%8D%AE%E4%B8%8E%E5%AF%B9%E8%B1%A1%E5%AD%98%E5%82%A8%E5%A6%82%E4%BD%95%E9%85%8D%E5%90%88"><span class="toc-text">10.6 元数据与对象存储如何配合</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#11-%E4%B8%80%E6%AC%A1-write-%E7%9A%84%E5%9F%BA%E6%9C%AC%E8%BF%87%E7%A8%8B"><span class="toc-text">11. 一次 write() 的基本过程</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#11-1-%E4%B8%BA%E4%BB%80%E4%B9%88%E6%95%B0%E6%8D%AE%E5%92%8C%E5%85%83%E6%95%B0%E6%8D%AE%E4%B8%8D%E8%83%BD%E9%9A%8F%E6%84%8F%E4%B9%B1%E5%BA%8F"><span class="toc-text">11.1 为什么数据和元数据不能随意乱序</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#11-2-%E5%B0%8F%E6%96%87%E4%BB%B6%E4%B8%BA%E4%BB%80%E4%B9%88%E4%BC%9A%E5%AF%B9%E5%85%83%E6%95%B0%E6%8D%AE%E9%80%A0%E6%88%90%E5%8E%8B%E5%8A%9B"><span class="toc-text">11.2 小文件为什么会对元数据造成压力</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#12-%E7%BC%93%E5%AD%98%E4%BD%93%E7%B3%BB%E4%B8%8E%E6%80%A7%E8%83%BD%E5%BD%B1%E5%93%8D"><span class="toc-text">12. 缓存体系与性能影响</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#12-1-%E7%BC%93%E5%AD%98%E5%B1%82%E6%AC%A1"><span class="toc-text">12.1 缓存层次</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#12-2-%E7%BC%93%E5%AD%98%E5%91%BD%E4%B8%AD%E5%B8%A6%E6%9D%A5%E7%9A%84%E6%94%B6%E7%9B%8A"><span class="toc-text">12.2 缓存命中带来的收益</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#12-3-%E9%A2%84%E8%AF%BB"><span class="toc-text">12.3 预读</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#12-4-%E9%9C%80%E8%A6%81%E5%8C%BA%E5%88%86%E7%9A%84%E6%80%A7%E8%83%BD%E6%8C%87%E6%A0%87"><span class="toc-text">12.4 需要区分的性能指标</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#13-%E6%95%85%E9%9A%9C%E5%9C%BA%E6%99%AFmount-pod-%E5%BC%82%E5%B8%B8%E4%BC%9A%E6%80%8E%E6%A0%B7"><span class="toc-text">13. 故障场景：Mount Pod 异常会怎样</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#14-%E9%9D%A2%E5%90%91%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83%E7%9A%84%E6%80%A7%E8%83%BD%E5%88%86%E6%9E%90"><span class="toc-text">14. 面向分布式训练的性能分析</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#14-1-%E4%B8%BA%E4%BB%80%E4%B9%88-64-%E4%B8%AA-Worker-%E4%B8%8D%E4%B8%80%E5%AE%9A%E9%9C%80%E8%A6%81-64-%E4%B8%AA-Client"><span class="toc-text">14.1 为什么 64 个 Worker 不一定需要 64 个 Client</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#14-2-%E5%B9%B6%E5%8F%91%E5%A2%9E%E5%8A%A0%E4%B8%BA%E4%BB%80%E4%B9%88%E4%B8%8D%E4%B8%80%E5%AE%9A%E7%BA%BF%E6%80%A7%E6%8F%90%E5%8D%87%E6%80%A7%E8%83%BD"><span class="toc-text">14.2 并发增加为什么不一定线性提升性能</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#14-3-%E5%B0%8F%E6%96%87%E4%BB%B6%E4%B8%8E%E5%A4%A7%E6%96%87%E4%BB%B6%E7%9A%84%E7%93%B6%E9%A2%88%E4%B8%8D%E5%90%8C"><span class="toc-text">14.3 小文件与大文件的瓶颈不同</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#14-4-%E4%B8%80%E4%B8%AA%E5%AE%9E%E9%99%85%E6%8E%92%E6%9F%A5%E6%80%9D%E8%B7%AF"><span class="toc-text">14.4 一个实际排查思路</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#15-%E6%8E%92%E6%9F%A5%E5%91%BD%E4%BB%A4%E4%B8%8E%E5%AD%A6%E4%B9%A0%E6%BA%90%E7%A0%81%E7%9A%84%E5%BB%BA%E8%AE%AE"><span class="toc-text">15. 排查命令与学习源码的建议</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#15-1-%E6%9F%A5%E7%9C%8B-JuiceFS-CSI-Pod"><span class="toc-text">15.1 查看 JuiceFS CSI Pod</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#15-2-%E6%9F%A5%E7%9C%8B-Pod-%E4%B8%AD%E6%9C%89%E5%93%AA%E4%BA%9B%E5%AE%B9%E5%99%A8"><span class="toc-text">15.2 查看 Pod 中有哪些容器</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#15-3-%E6%9F%A5%E7%9C%8B%E6%8C%82%E8%BD%BD%E7%82%B9"><span class="toc-text">15.3 查看挂载点</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#15-4-%E6%9F%A5%E7%9C%8B-Namespace"><span class="toc-text">15.4 查看 Namespace</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#15-5-%E6%9F%A5%E7%9C%8B-FUSE-%E8%AE%BE%E5%A4%87"><span class="toc-text">15.5 查看 FUSE 设备</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#15-6-%E5%BB%BA%E8%AE%AE%E7%9A%84%E6%BA%90%E7%A0%81%E9%98%85%E8%AF%BB%E9%A1%BA%E5%BA%8F"><span class="toc-text">15.6 建议的源码阅读顺序</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#16-%E6%80%BB%E7%BB%93%E6%8A%8A%E6%89%80%E6%9C%89%E6%A6%82%E5%BF%B5%E4%B8%B2%E8%B5%B7%E6%9D%A5"><span class="toc-text">16. 总结：把所有概念串起来</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#16-1-%E6%8E%A7%E5%88%B6%E9%9D%A2%EF%BC%9A%E5%AD%98%E5%82%A8%E5%A6%82%E4%BD%95%E6%8C%82%E8%BF%9B-Pod"><span class="toc-text">16.1 控制面：存储如何挂进 Pod</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#16-2-%E6%95%B0%E6%8D%AE%E9%9D%A2%EF%BC%9A%E4%B8%80%E6%AC%A1%E6%96%87%E4%BB%B6%E8%AF%BB%E5%8F%96%E5%A6%82%E4%BD%95%E5%88%B0%E8%BE%BE%E5%AF%B9%E8%B1%A1%E5%AD%98%E5%82%A8"><span class="toc-text">16.2 数据面：一次文件读取如何到达对象存储</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#16-3-%E6%A0%B8%E5%BF%83%E6%A6%82%E5%BF%B5%E9%80%9F%E6%9F%A5%E8%A1%A8"><span class="toc-text">16.3 核心概念速查表</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#16-4-%E6%9C%80%E9%87%8D%E8%A6%81%E7%9A%84%E7%90%86%E8%A7%A3"><span class="toc-text">16.4 最重要的理解</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8F%82%E8%80%83%E8%B5%84%E6%96%99"><span class="toc-text">参考资料</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E9%99%84%E5%BD%95%EF%BC%9A%E5%A4%9A%E5%86%99%E4%B8%80%E4%B8%AA%E5%AD%97%E8%8A%82%EF%BC%8CJuiceFS-%E4%BC%9A%E5%A4%9A%E5%87%BA%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">附录：多写一个字节，JuiceFS 会多出什么？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%9C%A8%E6%9C%AC%E6%9C%BA%E5%A4%8D%E7%8E%B0"><span class="toc-text">在本机复现</span></a></li></ol></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="切换明暗主题">切换主题</button><a href="#body-wrap">返回顶部 ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="阅读模式"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="目录"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=20261127-reading"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload@19.1.3/dist/lazyload.iife.min.js"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading the search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=dd41c805f0fa"></script></body></html>
