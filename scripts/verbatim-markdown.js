@@ -1,6 +1,6 @@
 'use strict'
 
-const { highlight } = require('hexo-util')
+const { highlight, escapeHTML } = require('hexo-util')
 const katex = require('katex')
 const { resolve } = require('node:path')
 const verbatimPaths = new Set()
@@ -73,3 +73,19 @@ hexo.extend.filter.register('before_post_render', post => {
     }
   )
 }, 5)
+
+// Keep a manuscript's own numbered contents links usable with Hexo's sidebar TOC.
+hexo.extend.filter.register('after_post_render', post => {
+  if (!post.manuscript_numbered_toc) return
+  const firstSection = post.content.search(/<h2 id="\d+-/)
+  if (firstSection < 0) return
+  const contents = post.content.slice(0, firstSection)
+  const ids = new Map()
+  for (const match of contents.matchAll(/<a href="#((\d+)-[^"]+)"/g)) {
+    ids.set(match[2], decodeURIComponent(match[1]))
+  }
+  post.content = post.content.replace(/<h2 id="(\d+)-[^"]+"/g, (heading, number) => {
+    const id = ids.get(number)
+    return id ? '<h2 id="' + escapeHTML(id) + '"' : heading
+  })
+}, 25)
