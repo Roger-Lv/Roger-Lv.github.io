@@ -4,6 +4,7 @@ const { highlight, escapeHTML } = require('hexo-util')
 const katex = require('katex')
 const { resolve } = require('node:path')
 const verbatimPaths = new Set()
+const softWrappedPaths = new Set()
 
 // markdown-it normally rewrites punctuation such as "..." even in table cells.
 // Give this render its own options; the site's shared parser keeps its defaults.
@@ -35,6 +36,11 @@ function inlineTex(state, silent) {
 
 hexo.extend.filter.register('markdown-it:renderer', parser => {
   if (!parser.core.ruler.getRules('').includes(keepPunctuation)) {
+    const renderSoftBreak = parser.renderer.rules.softbreak
+    parser.renderer.rules.softbreak = (tokens, index, options, env, renderer) => {
+      if (softWrappedPaths.has(env.postPath)) return '\n'
+      return renderSoftBreak(tokens, index, options, env, renderer)
+    }
     parser.core.ruler.before('normalize', 'verbatim-punctuation', keepPunctuation)
     parser.inline.ruler.before('escape', 'verbatim-inline-tex', inlineTex)
   }
@@ -44,6 +50,9 @@ hexo.extend.filter.register('markdown-it:renderer', parser => {
 hexo.extend.filter.register('before_post_render', post => {
   if (!post.source) return
   const file = resolve(hexo.source_dir, post.source)
+  // Line-wrapped manuscripts use blank lines for paragraphs and explicit Markdown hard breaks.
+  if (post.verbatim_markdown && post.manuscript_soft_wrap) softWrappedPaths.add(file)
+  else softWrappedPaths.delete(file)
   if (!post.verbatim_markdown) {
     verbatimPaths.delete(file)
     return
