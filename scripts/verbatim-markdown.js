@@ -74,6 +74,12 @@ hexo.extend.filter.register('before_post_render', post => {
   const heading = '# ' + post.title + '\n'
   if (post.content.startsWith(heading)) post.content = post.content.slice(heading.length)
 
+  // Chapter-based manuscripts use their own H1s below the page title.
+  if (post.manuscript_chapters) {
+    const chapters = /^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[ \t]*$|^(#{1,5}) (?!(?:引言|参考资料|附录[：:].*)$)(?=\S)/gm
+    post.content = post.content.replace(chapters, (match, fence, hashes) => fence ? match : hashes + '# ')
+  }
+
   // Match whole fences first so a formula written inside an example stays literal.
   post.content = post.content.replace(
     /^(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\n\1[ \t]*$|^\\\[\n([\s\S]*?)\n\\\][ \t]*$|^\$\$\n([\s\S]*?)\n\$\$[ \t]*$/gm,
