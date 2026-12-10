@@ -63,6 +63,10 @@ hexo.extend.filter.register('before_post_render', post => {
     post.content = require('../lib/manuscript-references')(post.content)
   }
 
+  if (post.pandoc_tex_fragments) {
+    post.content = require('../lib/manuscript-tex-fragments')(post.content.trimStart())
+  }
+
   if (post.pandoc_tables) {
     post.content = require('../lib/manuscript-tables')(post.content)
   }
