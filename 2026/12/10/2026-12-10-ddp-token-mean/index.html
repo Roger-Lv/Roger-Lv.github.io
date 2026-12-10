@@ -1,0 +1,322 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>四个 token、两个 rank，为什么 DDP 算出了零梯度？ | Roger-Lv's space</title><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="同样四个有效 token，单进程算出 0.25 的梯度，双进程却得到 0。用一次真实的 PyTorch DDP 更新，找出序列补齐后容易算错的分母。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="四个 token、两个 rank，为什么 DDP 算出了零梯度？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/10/2026-12-10-ddp-token-mean/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="同样四个有效 token，单进程算出 0.25 的梯度，双进程却得到 0。用一次真实的 PyTorch DDP 更新，找出序列补齐后容易算错的分母。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-10T01:15:00.000Z">
+<meta property="article:modified_time" content="2026-12-10T02:34:04.496Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="分布式训练">
+<meta property="article:tag" content="DDP">
+<meta property="article:tag" content="PyTorch">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "四个 token、两个 rank，为什么 DDP 算出了零梯度？",
+  "url": "https://roger-lv.github.io/2026/12/10/2026-12-10-ddp-token-mean/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-10T01:15:00.000Z",
+  "dateModified": "2026-12-10T02:34:04.496Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/10/2026-12-10-ddp-token-mean/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results for “${query}”","hits_stats":"Articles found · ${hits}"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '四个 token、两个 rank，为什么 DDP 算出了零梯度？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=be00c3919f7e"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"></head><body><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/modal-nodes-avatar.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">376</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">534</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">四个 token、两个 rank，为什么 DDP 算出了零梯度？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">四个 token、两个 rank，为什么 DDP 算出了零梯度？</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-10T01:15:00.000Z" title="Published 2026-12-10 09:15:00">2026-12-10</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>四个训练标签里，三个答案是 A，一个是 B。模型起初给 A、B 各 50% 的概率。用单进程训练一步，模型开始偏向 A；把同样的四个标签交给两个进程，两个进程都跑完了，参数却纹丝不动。更奇怪的是，两次日志里的损失都是 <strong>0.693147</strong>。</p>
+<p>差别出在分母。第一个进程只拿到一个有效标签，第二个拿到三个。如果各自先求平均，PyTorch 的分布式数据并行（DDP）再平均两边的梯度，那一个标签就占了整步的一半。<strong>要让四个 token 各占四分之一，必须按这一步全组的有效标签数归一化。</strong></p>
+<span id="more"></span>
+<h2 id="两行一样长的输入，实际贡献了几个标签？">两行一样长的输入，实际贡献了几个标签？</h2>
+<p>把一个训练进程叫作一个 <strong>rank</strong>。两个 rank 各持有相同的模型，各读一行长度为 3 的标签。第一个进程的数据较短，补齐后形状也和第二个相同。这里用 PyTorch 交叉熵默认的忽略值 <code>-100</code> 标出不参与训练的位置。我们把每个参与预测的标签位置称为一个有效 token。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/generated/torch.nn.CrossEntropyLoss.html">PyTorch 2.8 交叉熵的忽略规则</a></p>
+<table>
+<thead>
+<tr>
+<th>进程</th>
+<th>位置 1</th>
+<th>位置 2</th>
+<th>位置 3</th>
+<th style="text-align:right">有效 token 数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>rank 0</td>
+<td>B</td>
+<td>忽略</td>
+<td>忽略</td>
+<td style="text-align:right">1</td>
+</tr>
+<tr>
+<td>rank 1</td>
+<td>A</td>
+<td>A</td>
+<td>A</td>
+<td style="text-align:right">3</td>
+</tr>
+</tbody>
+</table>
+<p>为了能手算，只给模型留下一个参数 <code>w</code>。A 的分数固定为 0，B 的分数为 <code>w</code>。增大 <code>w</code> 会让模型更偏向 B。初始 <code>w = 0</code>，两个答案等可能，每个有效位置的交叉熵都是 <code>−ln(0.5) ≈ 0.693147</code>。此时无论怎样平均这四个相同的损失，日志都一样。</p>
+<p>梯度却有方向。对于 B 的分数，交叉熵的导数等于“模型给 B 的概率，减去标签要求的 B 概率”。遇到 B，梯度是 <code>0.5 − 1 = −0.5</code>；遇到 A，梯度是 <code>0.5 − 0 = +0.5</code>。优化器沿梯度的反方向更新，所以看到三个 A、一个 B，合起来应当调低 <code>w</code>。</p>
+<h2 id="零是在哪一步算出来的？">零是在哪一步算出来的？</h2>
+<p>把四个有效 token 放在一个进程里，平均梯度是 <code>(−0.5 + 0.5 + 0.5 + 0.5) / 4 = 0.25</code>。现在把它们按表格分开，在每个 rank 上使用默认的 <code>reduction=&quot;mean&quot;</code>。走一遍反向传播：</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;rank 0：一个 B，梯度和 −0.5&quot;] --&gt; C[&quot;除以本地有效数 1，得到 −0.5&quot;]
+    B[&quot;rank 1：三个 A，梯度和 +1.5&quot;] --&gt; D[&quot;除以本地有效数 3，得到 +0.5&quot;]
+    C --&gt; E[&quot;DDP 对两个 rank 等权平均&quot;]
+    D --&gt; E
+    E --&gt; F[&quot;同步后的梯度为 0&quot;]</pre></div>
+<p>单独看两个进程，它们都算对了自己的均值。合在一起，B 的权重变成 <code>1/2</code>，每个 A 的权重变成 <code>1/6</code>，三个 A 加起来刚好抵消一个 B。固定两个 rank、使用默认通信逻辑时，DDP 知道进程组大小为 2；传给交叉熵的标签和掩码由训练代码持有。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/generated/torch.nn.parallel.DistributedDataParallel.html">PyTorch 2.8 的 DDP 梯度平均约定</a> · <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/csrc/distributed/c10d/reducer.cpp#L535-L552">v2.8.0 Reducer 设置除数的源码</a></p>
+<h2 id="把分母换成全组的四个-token">把分母换成全组的四个 token</h2>
+<p>每个 rank 先算本地的<strong>损失和</strong>，保留每个有效 token 的一份贡献。两个 rank 再把本地有效数相加，拿到相同的总数 4。由于默认 DDP 随后还会除以 2，每边送入反向传播的标量应为 <code>本地损失和 × 2 / 4</code>。</p>
+<p>现在沿原路再算一次。rank 0 贡献 <code>−0.5 × 2 / 4 = −0.25</code>，rank 1 贡献 <code>1.5 × 2 / 4 = 0.75</code>。DDP 求平均得到 <code>(−0.25 + 0.75) / 2 = 0.25</code>，与单进程逐项求和的结果一致。</p>
+<p>下面是一次更新的核心代码。假设使用同一个固定的数据并行组、无类别权重，每步只反传一次。这里的 <code>labels</code> 是最终送入损失函数的目标；做下一 token 预测时，应先把预测和标签错开一位并应用训练掩码，再统计有效数。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 每个 rank 在前向传播前，用同一个数据并行组汇总计数。</span></span><br><span class="line">group = ddp_model.process_group</span><br><span class="line">total = labels.ne(-<span class="number">100</span>).<span class="built_in">sum</span>()</span><br><span class="line">dist.all_reduce(total, op=dist.ReduceOp.SUM, group=group)</span><br><span class="line"></span><br><span class="line"><span class="keyword">if</span> total.item() &gt; <span class="number">0</span>:  <span class="comment"># 所有 rank 都看到相同的值</span></span><br><span class="line">    optimizer.zero_grad(set_to_none=<span class="literal">True</span>)</span><br><span class="line">    logits = ddp_model(inputs)</span><br><span class="line">    loss_sum = F.cross_entropy(</span><br><span class="line">        logits.reshape(-<span class="number">1</span>, logits.size(-<span class="number">1</span>)), labels.reshape(-<span class="number">1</span>),</span><br><span class="line">        ignore_index=-<span class="number">100</span>, reduction=<span class="string">&quot;sum&quot;</span>,</span><br><span class="line">    )</span><br><span class="line">    loss = loss_sum * dist.get_world_size(group) / total</span><br><span class="line">    loss.backward()</span><br><span class="line">    optimizer.step()</span><br></pre></td></tr></table></figure>
+<p>求和计数时传输的是一个整数。<code>all_reduce</code> 完成后，每个参与者都得到同一个总数。如果某个 rank 的标签全是 <code>-100</code>，但全组还有有效标签，该 rank 的损失和为零，仍随其余 rank 一起反传。只有全组计数为零，大家才一起跳过这次更新。使用带动量或权重衰减的优化器时，这也避免了空批次推进优化器状态。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/distributed.html#torch.distributed.all_reduce">PyTorch 2.8 的 all_reduce</a></p>
+<h2 id="真正运行一次，两个-rank-和单进程能对齐吗？">真正运行一次，两个 rank 和单进程能对齐吗？</h2>
+<p>本地用 PyTorch 2.8.0、两个 CPU 进程和 Gloo 通信后端跑了三轮。每组从 <code>w = 0</code> 重新开始，用学习率 0.4 的普通 SGD 更新一次。脚本在两个 rank 上分别检查同步后的梯度，再将所有标签交给独立的单进程模型计算参考值。下表是实测；有有效标签的各组，更新前的全局 token 平均损失均为 0.693147。</p>
+<table>
+<thead>
+<tr>
+<th>两边的有效数</th>
+<th>反向传播使用的分母</th>
+<th style="text-align:right">DDP 梯度</th>
+<th style="text-align:right">单进程梯度</th>
+<th style="text-align:right">更新后的 w</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1＋3</td>
+<td>各自的有效数</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0.25</td>
+<td style="text-align:right">0</td>
+</tr>
+<tr>
+<td>1＋3</td>
+<td>全组有效数，补偿 DDP 的平均</td>
+<td style="text-align:right">0.25</td>
+<td style="text-align:right">0.25</td>
+<td style="text-align:right">−0.10</td>
+</tr>
+<tr>
+<td>2＋2</td>
+<td>各自的有效数</td>
+<td style="text-align:right">0.25</td>
+<td style="text-align:right">0.25</td>
+<td style="text-align:right">−0.10</td>
+</tr>
+<tr>
+<td>0＋3</td>
+<td>全组有效数，补偿 DDP 的平均</td>
+<td style="text-align:right">0.50</td>
+<td style="text-align:right">0.50</td>
+<td style="text-align:right">−0.20</td>
+</tr>
+<tr>
+<td>0＋0</td>
+<td>全组跳过</td>
+<td style="text-align:right">—</td>
+<td style="text-align:right">—</td>
+<td style="text-align:right">0</td>
+</tr>
+</tbody>
+</table>
+<p>第三行仍然是那四个标签，只把一个 A 移到 B 旁边。两边现在各有两个有效位置，本地平均再按进程平均，恰好让每个 token 占四分之一。因此，<strong>如果验证集里每个 rank 总是拿到同样多的有效 token，写错的分母也可能通过测试。</strong> 在装有 PyTorch 2.8 的环境下载脚本，执行 <code>python ddp-token-mean.py</code> 即可复现，无需 GPU。<a href="/examples/ddp-token-mean.py">下载双进程实验脚本</a></p>
+<h2 id="放回训练集群，怎样验证自己的实现？">放回训练集群，怎样验证自己的实现？</h2>
+<p>先选定训练目标。有的任务有意让每条序列或每个样本等权；本文对齐的是<strong>每个有效目标 token 等权</strong>。如果给类别设置了权重，交叉熵的均值分母还要考虑有效目标的类别权重之和。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/generated/torch.nn.CrossEntropyLoss.html">PyTorch 交叉熵的加权均值定义</a></p>
+<p>再做一个能暴露错误的小测试。固定同一组标签和初始权重，关闭随机失活，先用单进程保存一个参数的梯度。然后用两个 rank 跑相同样本，故意做出 1＋3 的有效数分布，同时记录各自的有效数、未归一化损失和、同步后梯度。训练日志里的全局 token loss 应用“各 rank 的损失和相加，再除以总有效数”计算。本例即使这个日志值完全正确，反传仍可能用错分母，所以要直接比一次梯度。</p>
+<p>最后确认“一步”的范围。若一次更新累积多个微批，分母要覆盖整个更新窗口以及同一数据并行组；如果框架已按这个分母归一化，再乘除一次就会改变梯度。混合并行时，张量并行的进程可能持有相同标签，直接用全作业进程数会重复计数。Hugging Face 维护者曾用按 token 求和后按整个累积窗口归一化，修正逐微批均值造成的偏差。<a target="_blank" rel="noopener" href="https://huggingface.co/blog/gradient_accumulation">Hugging Face 对梯度累积的修正说明</a></p>
+<p>之前的《最后一批数据，DDP 在等谁？》讨论一个进程读完、另一个还要反传时，怎样让集合通信配对。这里两个进程始终同时到场，四个标签也一个没丢。排查这两类问题时，可以分别查两个数：每个 rank 执行了几次反传，这次反传里又各有几个有效目标。<a href="/2026/12/05/2026-12-05-pytorch-ddp-uneven-inputs/">站内前文《最后一批数据，DDP 在等谁？》</a></p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>四个有效标签原来按 1＋3 分给两个 rank。只换成 2＋2，仍让每个 rank 先算自己的平均损失，梯度会是多少？</legend><div class="quiz-option"><input type="radio" id="quiz-repartition-0" name="quiz-repartition"><label for="quiz-repartition-0">0，因为两边仍各做了一次 backward</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>两边参与的次数相同，只能确定通信能配对。现在每边各有两个有效位置，每个 token 在最终结果里的权重都是四分之一。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-repartition-1" name="quiz-repartition"><label for="quiz-repartition-1">0.25，与单进程一致</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>第一组的 B 和 A 梯度抵消，局部均值为 0。第二组的两个 A 局部均值为 0.5。两个 rank 再平均得到 0.25。</p></div></div></fieldset>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>只有 rank 0 的标签全是 -100，rank 1 有三个 A。两边已经完成本步前向传播，接下来怎么做？</legend><div class="quiz-option"><input type="radio" id="quiz-empty-rank-0" name="quiz-empty-rank"><label for="quiz-empty-rank-0">rank 0 求和损失为零，仍和 rank 1 一起反向传播</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>全组有三个有效位置。rank 0 的零损失仍连着计算图，两边一起参与梯度归约，得到与单进程相同的 0.5。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-empty-rank-1" name="quiz-empty-rank"><label for="quiz-empty-rank-1">rank 0 跳过 backward，让 rank 1 单独更新</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>rank 1 的梯度通信需要同组进程参与。这里没有启用处理提前退出的协议，单边跳过会让另一边等待。</p></div></div></fieldset>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/10/2026-12-10-ddp-token-mean/">https://roger-lv.github.io/2026/12/10/2026-12-10-ddp-token-mean/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://Roger-Lv.github.io" target="_blank">Roger-Lv's space</a>！</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83/">分布式训练</a><a class="post-meta__tags" href="/tags/DDP/">DDP</a><a class="post-meta__tags" href="/tags/pytorch-mixed/">PyTorch</a></div><details class="post-share"><summary>分享文章</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="前后篇文章"><a class="post-index-row" href="/2026/12/09/2026-12-09-nydus-prefetch-blob/" rel="next"><span class="post-index-label">下一篇</span><span class="post-index-title">Nydus 启动预取优化：将关键文件组织为独立 Blob</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">相关推荐</h2><ul><li><a class="post-index-row" href="/2026/12/05/2026-12-05-pytorch-ddp-uneven-inputs/"><time class="post-index-label" datetime="2026-12-05T01:11:00.000Z">2026-12-05</time><span class="post-index-title">最后一批数据，DDP 在等谁？</span></a></li><li><a class="post-index-row" href="/2026/08/14/2026-08-14-%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83%E6%A0%B8%E5%BF%83%E6%8A%80%E6%9C%AF%E4%BB%8EFSDP%E5%88%B0AllReduce/"><time class="post-index-label" datetime="2026-08-13T16:00:00.000Z">2026-08-14</time><span class="post-index-title">分布式训练核心技术:从 FSDP 到 All-Reduce 算法全景解析</span></a></li><li><a class="post-index-row" href="/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/"><time class="post-index-label" datetime="2026-12-01T08:09:00.000Z">2026-12-01</time><span class="post-index-title">Megatron-LM 分布式训练源码：从 Rank 13 的通信组追到 ncclAllReduce</span></a></li><li><a class="post-index-row" href="/2026/12/01/2026-12-01-nccl-work-ring-simple-ll-protocol/"><time class="post-index-label" datetime="2026-12-01T09:22:00.000Z">2026-12-01</time><span class="post-index-title">深入 NCCL 源码：从异步通信、Ring AllReduce 到 GPU 端 Simple / LL Protocol</span></a></li><li><a class="post-index-row" href="/2026/12/07/2026-12-07-pytorch-gloo-store-and-peers/"><time class="post-index-label" datetime="2026-12-07T02:19:00.000Z">2026-12-07</time><span class="post-index-title">MASTER_PORT 明明能连，为什么两个训练进程还是加不出 1 + 2？</span></a></li><li><a class="post-index-row" href="/2026/12/07/2026-12-07-dlrover-elastic-training-recovery/"><time class="post-index-label" datetime="2026-12-07T06:47:00.000Z">2026-12-07</time><span class="post-index-title">训练进程在第 108 步退出，DLRover 从哪一步恢复？</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%A4%E8%A1%8C%E4%B8%80%E6%A0%B7%E9%95%BF%E7%9A%84%E8%BE%93%E5%85%A5%EF%BC%8C%E5%AE%9E%E9%99%85%E8%B4%A1%E7%8C%AE%E4%BA%86%E5%87%A0%E4%B8%AA%E6%A0%87%E7%AD%BE%EF%BC%9F"><span class="toc-text">两行一样长的输入，实际贡献了几个标签？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E9%9B%B6%E6%98%AF%E5%9C%A8%E5%93%AA%E4%B8%80%E6%AD%A5%E7%AE%97%E5%87%BA%E6%9D%A5%E7%9A%84%EF%BC%9F"><span class="toc-text">零是在哪一步算出来的？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E6%8A%8A%E5%88%86%E6%AF%8D%E6%8D%A2%E6%88%90%E5%85%A8%E7%BB%84%E7%9A%84%E5%9B%9B%E4%B8%AA-token"><span class="toc-text">把分母换成全组的四个 token</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E7%9C%9F%E6%AD%A3%E8%BF%90%E8%A1%8C%E4%B8%80%E6%AC%A1%EF%BC%8C%E4%B8%A4%E4%B8%AA-rank-%E5%92%8C%E5%8D%95%E8%BF%9B%E7%A8%8B%E8%83%BD%E5%AF%B9%E9%BD%90%E5%90%97%EF%BC%9F"><span class="toc-text">真正运行一次，两个 rank 和单进程能对齐吗？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E6%94%BE%E5%9B%9E%E8%AE%AD%E7%BB%83%E9%9B%86%E7%BE%A4%EF%BC%8C%E6%80%8E%E6%A0%B7%E9%AA%8C%E8%AF%81%E8%87%AA%E5%B7%B1%E7%9A%84%E5%AE%9E%E7%8E%B0%EF%BC%9F"><span class="toc-text">放回训练集群，怎样验证自己的实现？</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="切换明暗主题">切换主题</button><a href="#body-wrap">返回顶部 ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="阅读模式"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="目录"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=20261127-reading"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload@19.1.3/dist/lazyload.iife.min.js"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading the search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=dd41c805f0fa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=af6c354a4f48"></script></body></html>
