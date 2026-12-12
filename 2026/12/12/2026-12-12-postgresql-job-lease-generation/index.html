@@ -1,0 +1,277 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>任务租约过期后，怎样挡住旧 Worker 的迟到回写？ | Roger-Lv's space</title><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="同一个 CSV 导出任务被重新领取，第一次执行却抢先回写。用 PostgreSQL 双连接实验说明领取版本号怎样保护结果，以及保护范围在哪里。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="任务租约过期后，怎样挡住旧 Worker 的迟到回写？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/12/2026-12-12-postgresql-job-lease-generation/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="同一个 CSV 导出任务被重新领取，第一次执行却抢先回写。用 PostgreSQL 双连接实验说明领取版本号怎样保护结果，以及保护范围在哪里。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-12T12:02:00.000Z">
+<meta property="article:modified_time" content="2026-12-12T12:02:34.883Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="SQL">
+<meta property="article:tag" content="数据库">
+<meta property="article:tag" content="架构设计">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "任务租约过期后，怎样挡住旧 Worker 的迟到回写？",
+  "url": "https://roger-lv.github.io/2026/12/12/2026-12-12-postgresql-job-lease-generation/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-12T12:02:00.000Z",
+  "dateModified": "2026-12-12T12:02:34.883Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/12/2026-12-12-postgresql-job-lease-generation/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results for “${query}”","hits_stats":"Articles found · ${hits}"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: '复制成功',
+    error: '复制失败',
+    noSupport: '浏览器不支持'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: '刚刚',
+    min: '分钟前',
+    hour: '小时前',
+    day: '天前',
+    month: '个月前'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: '加载更多'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: true,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '任务租约过期后，怎样挡住旧 Worker 的迟到回写？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=be00c3919f7e"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"></head><body><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" data-lazy-src="/img/modal-nodes-avatar.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar"/></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">383</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">540</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">任务租约过期后，怎样挡住旧 Worker 的迟到回写？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/messageboard/"><i class="fa-fw fas fa-paper-plane"></i><span> Guestbook</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">任务租约过期后，怎样挡住旧 Worker 的迟到回写？</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-12T12:02:00.000Z" title="Published 2026-12-12 20:02:00">2026-12-12</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%90%8E%E7%AB%AF/">后端</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>从一次 CSV 导出任务交接出发，说明 PostgreSQL 怎样用领取版本保护完成回写，以及怎样把这项保护延伸到文件发布。</p>
+</blockquote>
+<h2 id="1-任务已经交给-B，为什么-A-还能完成它？">1. 任务已经交给 B，为什么 A 还能完成它？</h2>
+<p>用户点击「导出订单」。接口插入任务 701，后台进程（Worker）领取它，生成 CSV，然后把文件地址和完成状态写回任务表。前端只要查到任务完成，就显示下载链接。</p>
+<p>为了让任务在进程意外退出后还能继续，领取时写入一个到期时间。比如 A 领取后有 30 秒处理，超过期限，其他进程可以接手。这段有期限的领取权叫<strong>租约</strong>。</p>
+<p>假设 A 生成文件时卡住了几秒。租约到期后，B 重新领取任务。B 还在导出，A 恢复运行，先把旧结果写回数据库。最直观的语句如下。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">UPDATE</span> export_job</span><br><span class="line"><span class="keyword">SET</span> status <span class="operator">=</span> <span class="string">&#x27;done&#x27;</span>, result_key <span class="operator">=</span> $<span class="number">1</span>, lease_until <span class="operator">=</span> <span class="keyword">NULL</span></span><br><span class="line"><span class="keyword">WHERE</span> id <span class="operator">=</span> $<span class="number">2</span> <span class="keyword">AND</span> status <span class="operator">=</span> <span class="string">&#x27;running&#x27;</span>;</span><br></pre></td></tr></table></figure>
+<p>此刻任务确实是 <code>running</code>。A 的更新成功，页面指向 A 的文件。B 真正完成时再运行这条语句，查到的状态已经是 <code>done</code>，更新了零行。<strong>只检查任务状态，会让第一次执行的结果占用第二次领取的完成机会。</strong></p>
+<p>站内的 Outbox 文章介绍过用行锁和租约领取待发事件。这里进一步追踪租约交接之后的写入，具体看迟到的旧执行能否修改任务结果。<a href="/2026/12/04/2026-12-04-transactional-outbox/">Transactional Outbox 的领取与重试</a></p>
+<h2 id="2-给每一次领取一个版本号">2. 给每一次领取一个版本号</h2>
+<p>在任务行上加一个从 0 开始的整数 <code>lease_generation</code>。每次成功领取，包括超时接手，都把它加 1，并把新值返回给领取者。A 拿到 <code>(701, 1)</code>，B 拿到 <code>(701, 2)</code>。这两个数字一起标识任务和本次执行。</p>
+<p>领取要在一条语句或一个短事务里完成。下面的语句选出一行，锁住它，更新租约与版本，再返回凭证。这里用数据库的语句开始时间计算 30 秒租期。执行者在领取提交后才开始生成文件。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">WITH</span> candidate <span class="keyword">AS</span> (</span><br><span class="line">    <span class="keyword">SELECT</span> id</span><br><span class="line">    <span class="keyword">FROM</span> export_job</span><br><span class="line">    <span class="keyword">WHERE</span> status <span class="operator">=</span> <span class="string">&#x27;queued&#x27;</span></span><br><span class="line">       <span class="keyword">OR</span> (status <span class="operator">=</span> <span class="string">&#x27;running&#x27;</span> <span class="keyword">AND</span> lease_until <span class="operator">&lt;=</span> statement_timestamp())</span><br><span class="line">    <span class="keyword">ORDER</span> <span class="keyword">BY</span> id</span><br><span class="line">    LIMIT <span class="number">1</span></span><br><span class="line">    <span class="keyword">FOR</span> <span class="keyword">UPDATE</span> <span class="keyword">SKIP</span> LOCKED</span><br><span class="line">)</span><br><span class="line"><span class="keyword">UPDATE</span> export_job <span class="keyword">AS</span> j</span><br><span class="line"><span class="keyword">SET</span> status <span class="operator">=</span> <span class="string">&#x27;running&#x27;</span>,</span><br><span class="line">    lease_until <span class="operator">=</span> statement_timestamp() <span class="operator">+</span> <span class="type">interval</span> <span class="string">&#x27;30 seconds&#x27;</span>,</span><br><span class="line">    lease_generation <span class="operator">=</span> j.lease_generation <span class="operator">+</span> <span class="number">1</span></span><br><span class="line"><span class="keyword">FROM</span> candidate <span class="keyword">AS</span> c</span><br><span class="line"><span class="keyword">WHERE</span> j.id <span class="operator">=</span> c.id</span><br><span class="line">RETURNING j.id, j.lease_generation;</span><br></pre></td></tr></table></figure>
+<p><code>FOR UPDATE SKIP LOCKED</code> 让其他领取者跳过已经被锁住的候选行。事务提交后，行锁释放，任务仍靠表里的租约和版本记录归属。长时间的文件生成在事务外进行。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/sql-select.html#SQL-FOR-UPDATE-SHARE">PostgreSQL 的行锁与 SKIP LOCKED</a> · <a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/dml-returning.html">RETURNING 如何返回更新结果</a></p>
+<p>完成时，把领取返回的版本加进同一条更新语句。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">UPDATE</span> export_job</span><br><span class="line"><span class="keyword">SET</span> status <span class="operator">=</span> <span class="string">&#x27;done&#x27;</span>, result_key <span class="operator">=</span> $<span class="number">1</span>, lease_until <span class="operator">=</span> <span class="keyword">NULL</span></span><br><span class="line"><span class="keyword">WHERE</span> id <span class="operator">=</span> $<span class="number">2</span></span><br><span class="line">  <span class="keyword">AND</span> status <span class="operator">=</span> <span class="string">&#x27;running&#x27;</span></span><br><span class="line">  <span class="keyword">AND</span> lease_generation <span class="operator">=</span> $<span class="number">3</span></span><br><span class="line">RETURNING result_key;</span><br></pre></td></tr></table></figure>
+<p>A 带着版本 1 到达时，任务行已经是版本 2，<code>RETURNING</code> 返回空集。B 带着版本 2 到达时，才有资格更新结果。即使两条更新撞在一起，在 PostgreSQL 默认的 Read Committed 隔离级别下，等待行锁的更新会对前一个事务提交后的行重新检查条件。把版本校验与写放在同一条语句里，才能覆盖等待期间的交接。若用更高的隔离级别，还需要让调用方按相应规则处理事务重试。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/transaction-iso.html#XACT-READ-COMMITTED">PostgreSQL 的更新条件重检</a></p>
+<h2 id="3-只加一个条件，结果会怎样？">3. 只加一个条件，结果会怎样？</h2>
+<p>本地实验用 PostgreSQL 18.3 的两条连接分别扮演 A 和 B，用固定时间推进领取。A 在第 0 秒领取。第 29 秒，B 尝试领取，数据库返回空。第 31 秒，B 再次尝试，领取成功，版本变成 2。两个分支都在 B 领取提交后让 A 先完成，再让 B 完成。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant A as Worker A
+    participant DB as PostgreSQL
+    participant B as Worker B
+    A-&gt;&gt;DB: 第 0 秒领取 701
+    DB--&gt;&gt;A: 版本 1
+    B-&gt;&gt;DB: 第 31 秒重新领取
+    DB--&gt;&gt;B: 版本 2
+    A-&gt;&gt;DB: 带版本 1 提交结果
+    DB--&gt;&gt;A: 更新 0 行
+    B-&gt;&gt;DB: 带版本 2 提交结果
+    DB--&gt;&gt;B: 更新 1 行</pre></div>
+<table>
+<thead>
+<tr>
+<th>完成语句的检查</th>
+<th style="text-align:right">A 更新行数</th>
+<th style="text-align:right">B 更新行数</th>
+<th>最终下载地址</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>任务 ID、运行状态</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0</td>
+<td><code>exports/701/1.csv</code></td>
+</tr>
+<tr>
+<td>任务 ID、运行状态、领取版本</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">1</td>
+<td><code>exports/701/2.csv</code></td>
+</tr>
+</tbody>
+</table>
+<p>这两行是数据库执行结果，秒数是脚本传给 SQL 的示意时间。脚本同时断言最终版本为 2，以及页面会拿到哪一份结果。环境需要 PostgreSQL 的 <code>initdb</code>、<code>pg_ctl</code> 和 Python。装好 <code>psycopg[binary]==3.2.10</code> 后，用普通用户运行 <code>python postgres-job-lease-generation.py</code>。<a href="/examples/postgres-job-lease-generation.py">下载双连接实验</a></p>
+<h2 id="4-版本号保护到哪里？">4. 版本号保护到哪里？</h2>
+<p><strong>到期表示任务可以被接手。</strong> 这份实现把完成权限交给当前版本，所以 A 晚于到期时间、早于 B 接手时，仍可完成。如果业务要求到点立即拒绝完成，可以在完成语句中追加有效期条件，并接受临界时刻有些已经算出的结果需要重做。续租、标记失败和重新排队也要带上本次版本。否则一次迟到的续租就可能改变 B 的到期时间。</p>
+<p><strong>数据库保护的是用户最终看到的文件地址。</strong> 假如 A 和 B 都直接写同一个 <code>exports/701.csv</code>，A 即使被数据库拒绝，也可能晚一步覆盖 B 的文件。让两次领取各写自己的路径，再由带版本的更新发布获胜路径。旧执行上传的未引用文件可以异步清理。若外部系统会直接执行不可逆操作，它也需要对该操作提供幂等或验证凭证的能力。</p>
+<p>上线后可以观察每分钟的超时接手次数、旧版本回写被拒绝次数，以及运行最长的任务年龄。验证时固定做一次交接：让 B 先拿到新版本，再放行 A 完成，并实际下载最终文件。期望看到 A 更新零行，页面只引用 B 的文件。</p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查</span>任务被同一个 Worker 实例重新领取，领取版本从 1 增到 2。旧执行拿着版本 1 回写，会更新几行？</legend><div class="quiz-option"><input type="radio" id="quiz-generation-0" name="quiz-generation"><label for="quiz-generation-0">更新一行，因为 Worker 实例没变</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>同一实例可以先后拿到两次领取凭证。完成语句检查的是执行时领到的版本。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-generation-1" name="quiz-generation"><label for="quiz-generation-1">更新零行，因为任务行已经是版本 2</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>版本 1 的结果失去了发布资格。数据库只接受当前这次领取持有的版本。</p></div></div></fieldset>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>文章作者: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>文章链接: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/12/2026-12-12-postgresql-job-lease-generation/">https://roger-lv.github.io/2026/12/12/2026-12-12-postgresql-job-lease-generation/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>版权声明: </span><span class="post-copyright-info">本博客所有文章除特别声明外，均采用 <a href="https://creativecommons.org/licenses/by-nc-sa/4.0/" target="_blank">CC BY-NC-SA 4.0</a> 许可协议。转载请注明来源 <a href="https://Roger-Lv.github.io" target="_blank">Roger-Lv's space</a>！</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/SQL/">SQL</a><a class="post-meta__tags" href="/tags/%E6%95%B0%E6%8D%AE%E5%BA%93/">数据库</a><a class="post-meta__tags" href="/tags/%E6%9E%B6%E6%9E%84%E8%AE%BE%E8%AE%A1/">架构设计</a></div><details class="post-share"><summary>分享文章</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="前后篇文章"><a class="post-index-row" href="/2026/12/11/2026-12-11-postgresql-listen-notify-outbox-reconnect/" rel="next"><span class="post-index-label">下一篇</span><span class="post-index-title">PostgreSQL LISTEN / NOTIFY：订单已提交，重连的 Relay 为什么还在等？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">相关推荐</h2><ul><li><a class="post-index-row" href="/2026/12/06/2026-12-06-http-if-match-postgres-conditional-write/"><time class="post-index-label" datetime="2026-12-06T06:03:00.000Z">2026-12-06</time><span class="post-index-title">两个人同时改价，谁的保存该成功？从 HTTP If-Match 到数据库条件更新</span></a></li><li><a class="post-index-row" href="/2026/12/08/2026-12-08-postgresql-exclusion-booking/"><time class="post-index-label" datetime="2026-12-08T06:02:00.000Z">2026-12-08</time><span class="post-index-title">同一间会议室，为什么能订两次？用 PostgreSQL 排斥约束处理时段冲突</span></a></li><li><a class="post-index-row" href="/2026/07/17/2026-07-17-SQL%E8%AF%AD%E5%8F%A5%E5%AD%A6%E4%B9%A0%E6%89%8B%E5%86%8C/"><time class="post-index-label" datetime="2026-07-16T16:00:00.000Z">2026-07-17</time><span class="post-index-title">SQL 语句学习手册——从入门到面试通关</span></a></li><li><a class="post-index-row" href="/2026/12/05/2026-12-05-postgresql-keyset-pagination/"><time class="post-index-label" datetime="2026-12-05T06:30:00.000Z">2026-12-05</time><span class="post-index-title">订单 104 为什么出现了两次？PostgreSQL 游标分页的边界</span></a></li><li><a class="post-index-row" href="/2026/12/11/2026-12-11-postgresql-listen-notify-outbox-reconnect/"><time class="post-index-label" datetime="2026-12-11T06:05:00.000Z">2026-12-11</time><span class="post-index-title">PostgreSQL LISTEN / NOTIFY：订单已提交，重连的 Relay 为什么还在等？</span></a></li><li><a class="post-index-row" href="/2024/07/30/2024-07-30-SQL%E5%88%B7%E9%A2%98/"><time class="post-index-label" datetime="2024-07-29T16:00:00.000Z">2024-07-30</time><span class="post-index-title">SQL刷题</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> 评论</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%BB%BB%E5%8A%A1%E5%B7%B2%E7%BB%8F%E4%BA%A4%E7%BB%99-B%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88-A-%E8%BF%98%E8%83%BD%E5%AE%8C%E6%88%90%E5%AE%83%EF%BC%9F"><span class="toc-text">1. 任务已经交给 B，为什么 A 还能完成它？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E7%BB%99%E6%AF%8F%E4%B8%80%E6%AC%A1%E9%A2%86%E5%8F%96%E4%B8%80%E4%B8%AA%E7%89%88%E6%9C%AC%E5%8F%B7"><span class="toc-text">2. 给每一次领取一个版本号</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E5%8F%AA%E5%8A%A0%E4%B8%80%E4%B8%AA%E6%9D%A1%E4%BB%B6%EF%BC%8C%E7%BB%93%E6%9E%9C%E4%BC%9A%E6%80%8E%E6%A0%B7%EF%BC%9F"><span class="toc-text">3. 只加一个条件，结果会怎样？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E7%89%88%E6%9C%AC%E5%8F%B7%E4%BF%9D%E6%8A%A4%E5%88%B0%E5%93%AA%E9%87%8C%EF%BC%9F"><span class="toc-text">4. 版本号保护到哪里？</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="切换明暗主题">切换主题</button><a href="#body-wrap">返回顶部 ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="阅读模式"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="日间和夜间模式切换"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="单栏和双栏切换"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="设置"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="目录"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="前往评论"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="回到顶部"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=20261127-reading"></script><script src="https://cdn.jsdelivr.net/npm/vanilla-lazyload@19.1.3/dist/lazyload.iife.min.js"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading the search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=dd41c805f0fa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=af6c354a4f48"></script></body></html>
