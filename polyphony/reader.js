@@ -32,6 +32,54 @@
   })
   let last, pending
   const progress = $('.progress')
+  // Each bar measures the actual distance from a heading to the next.
+  // A native range input provides a single keyboard stop for the whole track.
+  let meter, marks, message
+  function measure() {
+    if (!meter) return
+    const bottom = article.getBoundingClientRect().bottom
+    const offsets = headings.map(([, el]) => el.getBoundingClientRect().top)
+    const sizes = offsets.map((top, i) => Math.sqrt(Math.max(0, (offsets[i + 1] ?? bottom) - top)))
+    const scale = Math.max(1, ...sizes)
+    marks.forEach((bar, i) => (bar.style.height = 4 + (26 * sizes[i]) / scale + 'px'))
+  }
+  function highlight(i) {
+    const text = headings[i][0].textContent
+    meter.value = i
+    meter.setAttribute('aria-valuetext', text)
+    message.textContent = text
+    marks.forEach((bar, j) => bar.classList.toggle('current', j === i))
+  }
+  if (progress && headings.length > 1) {
+    const track = document.createElement('div')
+    track.className = 'section-meter'
+    meter = document.createElement('input')
+    meter.type = 'range'
+    meter.min = 0
+    meter.max = headings.length - 1
+    meter.setAttribute('aria-label', '按章节跳转')
+    message = document.createElement('span')
+    message.setAttribute('aria-hidden', 'true')
+    marks = headings.map(() => document.createElement('i'))
+    track.append(...marks, meter, message)
+    toc.before(track)
+    measure()
+    meter.oninput = () => highlight(Number(meter.value))
+    meter.onchange = () => headings[Number(meter.value)][0].click()
+    meter.onpointermove = (e) => {
+      if (!e.buttons)
+        message.textContent =
+          headings[
+            Math.max(
+              0,
+              Math.min(
+                headings.length - 1,
+                Math.floor((e.offsetX / meter.clientWidth) * headings.length),
+              ),
+            )
+          ][0].textContent
+    }
+  }
   function sync() {
     pending = false
     let active = headings[0]?.[0]
@@ -50,6 +98,7 @@
     if (active && last !== active) {
       last?.removeAttribute('aria-current')
       last = active
+      if (meter) highlight(headings.findIndex(([link]) => link === active))
       active.setAttribute('aria-current', 'location')
       const box = toc.getBoundingClientRect(),
         pos = active.getBoundingClientRect()
@@ -65,7 +114,10 @@
     },
     { passive: true },
   )
-  new ResizeObserver(sync).observe(article)
+  new ResizeObserver(() => {
+    measure()
+    sync()
+  }).observe(article)
   if ($('.size')) {
     let size = 18
     try {
@@ -119,7 +171,10 @@
     tools.textContent = figure.classList[1] || 'code'
     button.textContent = '复制'
     button.onclick = () =>
-      copy(button, [...figure.querySelectorAll('.code .line')].map((line) => line.textContent).join('\n'))
+      copy(
+        button,
+        [...figure.querySelectorAll('.code .line')].map((line) => line.textContent).join('\n'),
+      )
     tools.append(button)
     figure.before(tools)
   }
