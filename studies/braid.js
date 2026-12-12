@@ -40,49 +40,91 @@ void main(){
   pigment=mix(cool,flame,heat)*(.08+.31*data.w)*(.75+.6*glint)*(.76+p.z*1.6);
   pigment*=mix(1.,.18+1.85*selected,strength);
 }`
-const fragment=`#version 300 es
+const fragment = `#version 300 es
 precision highp float;
 in vec3 pigment;
 in float edge;
 out vec4 color;
 void main(){ color=vec4(pigment*(1.-smoothstep(.08,1.,abs(edge))),0.); }`
-export function weave(canvas,posts,groups){
-  const gl=canvas.getContext('webgl2',{alpha:false,antialias:true,depth:false,powerPreference:'low-power'})
-  if(!gl)return
-  const program=gl.createProgram()
-  for(const [kind,code] of [[gl.VERTEX_SHADER,vertex],[gl.FRAGMENT_SHADER,fragment]]){
-    const shader=gl.createShader(kind)
-    gl.shaderSource(shader,code);gl.compileShader(shader)
-    if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(shader))
-    gl.attachShader(program,shader)
+export function weave(canvas, posts, groups) {
+  const gl = canvas.getContext('webgl2', {
+    alpha: false,
+    antialias: true,
+    depth: false,
+    powerPreference: 'low-power',
+  })
+  if (!gl) return
+  const program = gl.createProgram()
+  for (const [kind, code] of [
+    [gl.VERTEX_SHADER, vertex],
+    [gl.FRAGMENT_SHADER, fragment],
+  ]) {
+    const shader = gl.createShader(kind)
+    gl.shaderSource(shader, code)
+    gl.compileShader(shader)
+    if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader))
+    gl.attachShader(program, shader)
   }
   gl.linkProgram(program)
-  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error(gl.getProgramInfoLog(program))
+  if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program))
   gl.useProgram(program)
-  const loc=k=>gl.getUniformLocation(program,k)
-  const attrib=gl.getAttribLocation(program,'data')
-  const data=posts.flatMap((p,i)=>[i/posts.length,groups.indexOf(p.group),p.xy[0]*.01,(p.xy[1]+1000)/2000])
-  gl.bindBuffer(gl.ARRAY_BUFFER,gl.createBuffer())
-  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW)
-  gl.enableVertexAttribArray(attrib);gl.vertexAttribPointer(attrib,4,gl.FLOAT,false,0,0);gl.vertexAttribDivisor(attrib,1)
-  gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE)
-  let t=0,last=0,focus=-1,strength=0,x=0,y=0,tx=0,ty=0
-  new ResizeObserver(()=>{
-    const w=canvas.clientWidth,h=canvas.clientHeight,dpr=Math.min(1.6,devicePixelRatio)
-    canvas.width=w*dpr;canvas.height=h*dpr;gl.viewport(0,0,canvas.width,canvas.height)
-    const R=Math.min(w*.72,h*1.13)
-    gl.uniform2f(loc('ratio'),R*2/w,R*2/h);gl.uniform2f(loc('center'),.34,0)
+  const loc = (k) => gl.getUniformLocation(program, k)
+  const attrib = gl.getAttribLocation(program, 'data')
+  const data = posts.flatMap((p, i) => [
+    i / posts.length,
+    groups.indexOf(p.group),
+    p.xy[0] * 0.01,
+    (p.xy[1] + 1000) / 2000,
+  ])
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW)
+  gl.enableVertexAttribArray(attrib)
+  gl.vertexAttribPointer(attrib, 4, gl.FLOAT, false, 0, 0)
+  gl.vertexAttribDivisor(attrib, 1)
+  gl.enable(gl.BLEND)
+  gl.blendFunc(gl.ONE, gl.ONE)
+  let t = 0,
+    last = 0,
+    focus = -1,
+    strength = 0,
+    x = 0,
+    y = 0,
+    tx = 0,
+    ty = 0
+  new ResizeObserver(() => {
+    const w = canvas.clientWidth,
+      h = canvas.clientHeight,
+      dpr = Math.min(1.6, devicePixelRatio)
+    canvas.width = w * dpr
+    canvas.height = h * dpr
+    gl.viewport(0, 0, canvas.width, canvas.height)
+    const R = Math.min(w * 0.72, h * 1.13)
+    gl.uniform2f(loc('ratio'), (R * 2) / w, (R * 2) / h)
+    gl.uniform2f(loc('center'), 0.34, 0)
   }).observe(canvas)
-  function paint(now){
-    t+=Math.min(.05,(now-last)/1000);last=now
-    x+=(tx-x)*.065;y+=(ty-y)*.065;strength+=((focus<0?0:1)-strength)*.05
-    gl.uniform1f(loc('time'),t);gl.uniform2f(loc('tilt'),x,y)
-    gl.uniform1f(loc('focus'),focus);gl.uniform1f(loc('strength'),strength)
-    gl.clearColor(.031,.035,.067,1);gl.clear(gl.COLOR_BUFFER_BIT)
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,578,posts.length)
+  function paint(now) {
+    t += Math.min(0.05, (now - last) / 1000)
+    last = now
+    x += (tx - x) * 0.065
+    y += (ty - y) * 0.065
+    strength += ((focus < 0 ? 0 : 1) - strength) * 0.05
+    gl.uniform1f(loc('time'), t)
+    gl.uniform2f(loc('tilt'), x, y)
+    gl.uniform1f(loc('focus'), focus)
+    gl.uniform1f(loc('strength'), strength)
+    gl.clearColor(0.031, 0.035, 0.067, 1)
+    gl.clear(gl.COLOR_BUFFER_BIT)
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 578, posts.length)
     requestAnimationFrame(paint)
   }
   requestAnimationFrame(paint)
-  canvas.onpointermove=e=>{tx=e.offsetX/canvas.clientWidth-.5;ty=e.offsetY/canvas.clientHeight-.5}
-  return {select:i=>{focus=i}}
+  canvas.onpointermove = (e) => {
+    tx = e.offsetX / canvas.clientWidth - 0.5
+    ty = e.offsetY / canvas.clientHeight - 0.5
+  }
+  return {
+    select: (i) => {
+      focus = i
+    },
+  }
 }

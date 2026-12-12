@@ -28,5 +28,5 @@ hexo.extend.filter.register('after_render:html', html => {
   if (!html.includes('id="article-container"') || !/class="mermaid-wrap"|<code class="(?:language-)?mermaid"/.test(html)) return html
   return html
     .replace('</head>', '<link rel="stylesheet" href="' + stylesheet + '"></head>')
-    .replace('</body>', '<script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="' + renderer + '"></script></body>')
+    .replace('</body>', '<script defer src="/vendor/mermaid/mermaid.min.js?v=11.8.0"></script><script defer src="' + renderer + '"></script></body>')
 }, 20)
