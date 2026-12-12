@@ -127,6 +127,7 @@ const anatomy =
   scene +
   `
 uniform sampler2D drawing;
+uniform vec4 leftEye, rightEye;
 float rise(vec2 v,vec2 r) {
   vec2 p=v/r;
   return sqrt(max(0.,1.-dot(p,p)));
@@ -137,7 +138,7 @@ vec3 project(vec2 uv,float l,out float lens){
   skull.y-=.16*p.x;
   float dome=rise(skull+vec2(.015,.205),vec2(.265,.35));
   float face=rise(skull-vec2(.029,.025),vec2(.21,.156));
-  lens=max(rise(p+vec2(.058,-.008),vec2(.064,.057)),rise(p-vec2(.153,.044),vec2(.048,.05)));
+  lens=max(rise(uv-leftEye.zw,vec2(.064,.057)),rise(uv-rightEye.zw,vec2(.048,.05)));
   float tube=rise(p-vec2(.022,.344),vec2(.041,.242));
   float torso=rise(p-vec2(-.03,.483),vec2(.455,.263));
   float z=max(max(.21*dome,.157*face+.052*lens),max(.204*tube,.11*torso));
@@ -150,37 +151,49 @@ vec3 project(vec2 uv,float l,out float lens){
   pos.xy*=1./(1.-pos.z*.62*k);
   return pos;
 }
+
+// Translate and enlarge the portrait about the pupils before changing
+// the proportions of the face. The light and its pupil use the same path.
+float approach(){return smoothstep(.13,.78,phase);}
+vec2 registered(vec4 pairUV,vec2 relief) {
+  vec4 mid=.5*(leftEye+rightEye);
+  vec2 identity=(pairUV.xy-mid.xy)*vec2(.90,.90*1652./1080.)+mid.zw-.5;
+  vec2 face=mix(identity,relief,smoothstep(.32,.79,phase));
+  return mix(source.xy+(pairUV.xy-.5)*source.zw,center+size*face,approach());
+}
 `
 
 const relief =
   anatomy +
   `
 uniform sampler2D photo;
-uniform float cells;
+uniform float cells, baseCount, traceStart;
+layout(location=0) in vec4 pairUV;
+layout(location=1) in float pin;
 out vec3 pigment;
 out float roundness, opacity;
 void main(){
-  float id=float(gl_VertexID);
-  vec2 uv=(vec2(mod(id,cells),floor(id/cells))+.5)/cells;
-  vec2 jitter=vec2(rand(uv*161.),rand(uv*317.))-.5;
-  uv+=jitter*.32/cells;
+  vec2 anchor=pairUV.xy, uv=pairUV.zw;
   float l=textureLod(drawing,uv,0.).r;
-  // The original and the pencil study have different aspect ratios and
-  // slightly different eye lines. Anchor corresponding samples at the eyes.
-  vec2 anchor=uv;
-  vec2 dd=(uv-vec2(.533,.39))*vec2(4.,7.);
-  anchor-=vec2(.058,.016+.14*(uv.x-.532))*exp(-dot(dd,dd)*.72);
   vec3 human=textureLod(photo,anchor,0.).rgb;
+  float collar=smoothstep(.565,.625,uv.y)*(1.-smoothstep(.065,.28,
+    abs(uv.x-.517)-.88*max(0.,uv.y-.55)));
+  float lock=max(smoothstep(.28,.98,pin),collar*.95*smoothstep(.17,.37,phase));
   float seed=rand(uv*1305.), dust=rand(uv.yx*515.+.2);
   float band=rand(floor(uv*vec2(24.,103.)));
   float along=(phase-.14)*1.75-uv.y*.34-uv.x*.08;
-  float mixIn=smoothstep(.025,.91,along+.08*(band-.5));
+  float mixIn=mix(smoothstep(.025,.91,along+.08*(band-.5)),approach(),lock);
   float disperse=sin(mixIn*3.14159265);
-  float change=smoothstep(.06,.97,along-.06+seed*.11);
+  float develop=smoothstep(.385,.735,phase+.07*(.39-uv.y)+.02*(seed-.5));
+  float change=mix(smoothstep(.06,.97,along-.06+seed*.11),develop,lock);
+  change=mix(change,1.,collar*smoothstep(.25,.58,phase));
   // Fade the voids of the scan into the corona at the shoulders. Keep
   // the dark eye sockets opaque so the beams originate inside the face.
   float edge=smoothstep(.12,.35,abs(uv.x-.51))+.35*smoothstep(.47,.69,uv.y);
   opacity=smoothstep(.015,.16,phase)*mix(1.,smoothstep(.04,.075+.23*edge,l),change);
+  if(float(gl_VertexID)>=baseCount) {
+    opacity*=smoothstep(.81,.99,pin)*(1.-smoothstep(.56,.76,phase));
+  }
   if(opacity<.01){
     gl_Position=vec4(3.,3.,2.,1.);gl_PointSize=1.;return;
   }
@@ -188,23 +201,24 @@ void main(){
   vec3 pos=project(uv,l,lens);
   vec2 origin=source.xy+(anchor-.5)*source.zw;
   vec2 destination=center+size*pos.xy;
-  // Lift horizontal shards first, then let individual samples peel off the
-  // shards along a rotating field. Reversal retraces the same trajectories.
+  // Keep the eyes, nose, mouth and jaw attached. Only the periphery can
+  // split into shards and drift behind the moving silhouette.
   vec2 shift=turn(5.4*mixIn+TAU*seed+uv.y*6.1)*vec2(.23+.16*dust,0.);
   shift*=.035+.36*dust*dust;
   shift+=vec2((band-.5)*.19,-.053-.10*(1.-uv.y));
   shift+=turn(mixIn*1.7-.85)*(uv-.5)*.13;
-  vec2 pixel=mix(origin,destination,mixIn)+size*shift*disperse;
-  float shed=smoothstep(.65,.94,uv.x)*smoothstep(.69,1.,dust);
+  vec2 outer=mix(origin,destination,mixIn)+size*shift*disperse;
+  vec2 pixel=mix(outer,registered(pairUV,pos.xy),lock);
+  float shed=smoothstep(.65,.94,uv.x)*smoothstep(.69,1.,dust)*(1.-lock);
   float flight=fract(time*.148+seed);
   pixel+=size*change*shed*vec2(flight*.26,-.102*flight+.018*sin(seed*80.+time));
-  gl_Position=screen(pixel,-pos.z);
-  float sweep=exp(-abs(along-.81)*22.);
+  gl_Position=screen(pixel,-pos.z-.42*lock*sin(approach()*3.14159265));
+  float sweep=exp(-abs(along-.81)*22.)*(1.-lock);
   float line=exp(-abs(uv.y-(fract(.147*time+.12)*1.47-.18))*81.);
   float grain=size*pixelHeight/cells;
   gl_PointSize=max(1.,mix(source.w*pixelHeight/cells*1.32,
-    grain*(.66+.53*sqrt(l)+.12*lens),mixIn)+disperse*1.1+sweep*1.1);
-  roundness=change;
+    grain*(.66+.53*sqrt(l)+.12*lens),mixIn)+disperse*mix(.87,.58,lock)+sweep*1.1);
+  roundness=max(change,lock*smoothstep(.19,.42,phase));
   vec3 ivory=mix(vec3(.70,.90,1.),vec3(1.,.939,.78),smoothstep(.11,.43,uv.x));
   vec3 amber=vec3(1.,.29,.052);
   vec3 alien=mix(ivory,amber,sat(lens*.95+.72*line+.88*shed));
@@ -212,9 +226,23 @@ void main(){
   alien+=vec3(.15,.65,1.)*.69*l*smoothstep(.64,.91,uv.x);
   alien*=1.-smoothstep(.89,1.,flight)*shed;
   alien*=smoothstep(0.,.1,uv.y+.015)*(1.-smoothstep(.92,1.,uv.y));
+  float luminance=dot(human,vec3(.25,.63,.12));
+  vec3 silver=mix(vec3(.48,.80,1.),vec3(1.,.91,.72),smoothstep(.25,.55,uv.x));
+  vec3 etching=silver*max(0.,1.48*luminance-.27);
+  human=mix(human,etching,lock*disperse*.87);
+  human*=1.-.7*smoothstep(.77,.99,luminance)*smoothstep(.13,.37,phase);
+  human*=1.-(1.-lock)*smoothstep(.14,.38,phase)*.81;
   pigment=mix(human,alien,change);
+  pigment+=collar*disperse*vec3(.065,.16,.29)*sqrt(l);
   pigment+=amber*sweep*(.06+l)*.85;
-  pigment+=disperse*(.13+.88*pow(seed,7.))*mix(amber,vec3(.3,.84,1.),step(.84,dust));
+  pigment+=disperse*(1.-lock)*(.09+.74*pow(seed,7.))*mix(amber,vec3(.3,.84,1.),step(.84,dust));
+  if(float(gl_VertexID)>=traceStart){
+    float crest=exp(-sq((phase-.47-1.05*(anchor.y-.42))*13.));
+    gl_Position.z=-.92;
+    gl_PointSize=max(1.,(.0014+.0011*seed)*pixelHeight);
+    pigment=mix(vec3(.41,.79,1.),vec3(1.,.65,.32),smoothstep(.37,.58,phase));
+    opacity*=smoothstep(.25,.40,phase)*(.13+.65*crest)*(.19+.81*seed);
+  }
 }`
 const phosphor = `#version 300 es
 precision highp float;
@@ -235,9 +263,9 @@ flat out float side;
 void main(){
   int i=gl_VertexID%3;
   side=step(2.5,float(gl_VertexID));
-  vec2 eye=mix(vec2(.432,.373),vec2(.643,.409),side);
+  vec4 eye=mix(leftEye,rightEye,side);
   float lens;
-  vec2 p=center+size*project(eye,textureLod(drawing,eye,0.).r,lens).xy;
+  vec2 p=registered(eye,project(eye.zw,textureLod(drawing,eye.zw,0.).r,lens).xy);
   vec2 corner=vec2((i<<1)&2,i&2);
   uv=(corner-.5)*vec2(1.72,.36);
   float angle=mix(.028,-.038,side)+gaze.y*.074;
@@ -293,7 +321,7 @@ void main(){
 }`
 
 // Four passes share one context. Nothing is rasterized on the resting page.
-export function projection(gl, images) {
+export function projection(gl, images, features) {
   function program(vertex, fragment) {
     const pipe = gl.createProgram()
     for (const [kind, src] of [
@@ -350,7 +378,18 @@ export function projection(gl, images) {
     else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, image)
   }
   gl.clearColor(0, 0, 0, 0)
-  const state = {}
+  const [leftEye, rightEye] = features.pupils
+  const state = { leftEye, rightEye }
+  const particles = gl.createVertexArray()
+  const pairs = gl.createBuffer()
+  let particleCount = 0
+  gl.bindVertexArray(particles)
+  gl.bindBuffer(gl.ARRAY_BUFFER, pairs)
+  gl.enableVertexAttribArray(0)
+  gl.enableVertexAttribArray(1)
+  gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 20, 0)
+  gl.vertexAttribPointer(1, 1, gl.FLOAT, false, 20, 16)
+  gl.bindVertexArray(null)
   return {
     resize(width, height, box, budget) {
       const scale = Math.min(window.devicePixelRatio, 1.85, Math.sqrt(budget / (width * height)))
@@ -364,6 +403,15 @@ export function projection(gl, images) {
       const aspect = width / height
       const tall = aspect <= 1
       const size = tall ? Math.min(aspect * 1.32, 0.722) : Math.min(0.76 * aspect, 1.085)
+      const cells = Math.min(376, Math.ceil((size * Math.min(height * 1.3, h)) / 2.52))
+      if (cells !== state.cells) {
+        const { data, base, traceStart } = features.register(cells)
+        state.baseCount = base
+        state.traceStart = traceStart
+        gl.bindBuffer(gl.ARRAY_BUFFER, pairs)
+        gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW)
+        particleCount = data.length / 5
+      }
       Object.assign(state, {
         aspect,
         size,
@@ -375,7 +423,7 @@ export function projection(gl, images) {
           box.width / height,
           box.height / height,
         ],
-        cells: Math.min(376, Math.ceil((size * Math.min(height * 1.3, h)) / 2.52)),
+        cells,
       })
     },
     draw(phase, time, gaze) {
@@ -387,7 +435,9 @@ export function projection(gl, images) {
       gl.enable(gl.DEPTH_TEST)
       gl.enable(gl.BLEND)
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
-      portrait(state, gl.POINTS, state.cells ** 2)
+      gl.bindVertexArray(particles)
+      portrait(state, gl.POINTS, phase < 0.76 ? particleCount : state.baseCount)
+      gl.bindVertexArray(null)
       gl.disable(gl.DEPTH_TEST)
       if (phase > 0.2) {
         gl.blendFunc(gl.ONE, gl.ONE)

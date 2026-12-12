@@ -63,18 +63,19 @@ function asset(file) {
 function prepare() {
   return (preparing ||= Promise.all([
     import('./light.js' + suffix),
+    import('./features.js' + suffix),
     photo.decode(),
     asset('silicon-portrait.webp'),
     asset('eclipse.webp'),
   ])
-    .then(([{ projection }, , drawing, city]) => {
+    .then(([{ projection }, features, , drawing, city]) => {
       const gl = canvas.getContext('webgl2', {
         alpha: true,
         antialias: false,
         powerPreference: 'low-power',
       })
       if (!gl) throw Error('WebGL 2 unavailable')
-      const create = () => projection(gl, [photo, drawing, city])
+      const create = () => projection(gl, [photo, drawing, city], features)
       renderer = create()
       canvas.addEventListener('webglcontextlost', (e) => {
         e.preventDefault()
