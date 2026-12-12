@@ -34,6 +34,9 @@ for (const [target, original] of [
 document.body.append(plate)
 
 const suffix = new URL(import.meta.url).search
+const dwellMs = 600
+const revealSeconds = 2.8
+const returnSeconds = 1.15
 const pointer = [0, 0],
   gaze = [0, 0]
 const clamp = (n) => Math.max(0, Math.min(n, 1))
@@ -99,11 +102,13 @@ function resize() {
 function wake() {
   if (!raf && !plate.hidden && !document.hidden) raf = requestAnimationFrame(paint)
 }
+function isStill() {
+  return reduce.matches || !renderer || document.documentElement.hasAttribute('data-motion-paused')
+}
 function paint(now) {
   raf = 0
   if (plate.hidden || document.hidden) return
-  const still =
-    reduce.matches || !renderer || document.documentElement.hasAttribute('data-motion-paused')
+  const still = isStill()
   const delta = last ? Math.max(0, now - last) : 16
   if (!still && phase === 1 && mode && delta < 15) {
     wake()
@@ -113,7 +118,9 @@ function paint(now) {
   const dt = Math.min(0.052, delta * 0.001)
   // Progress is also the reverse playhead. A quick pointer reversal starts
   // exactly where the previous exposure left off.
-  phase = still ? Number(Boolean(mode)) : clamp(phase + (mode ? dt / 1.06 : -dt / 0.55))
+  phase = still
+    ? Number(Boolean(mode))
+    : clamp(phase + (mode ? dt / revealSeconds : -dt / returnSeconds))
   if (!phase) {
     retire()
     return
@@ -122,8 +129,8 @@ function paint(now) {
     time = 0
     gaze.fill(0)
   } else {
-    time += dt
-    for (let i = 0; i < 2; i++) gaze[i] += (pointer[i] - gaze[i]) * (1 - Math.exp(-dt * 6.4))
+    time += dt * 0.78
+    for (let i = 0; i < 2; i++) gaze[i] += (pointer[i] - gaze[i]) * (1 - Math.exp(-dt * 4.2))
   }
   if (renderer) {
     if (!still && delta > 48) slow++
@@ -135,9 +142,9 @@ function paint(now) {
     }
     renderer.draw(phase, time, gaze)
   }
-  const enter = smooth((phase - 0.27) / 0.47)
+  const enter = smooth((phase - 0.48) / 0.36)
   title.style.opacity = String(enter)
-  title.style.translate = (enter - 1) * 4 + 'vw 0'
+  title.style.translate = (enter - 1) * 2 + 'vw 0'
   if (!still) wake()
 }
 function retire() {
@@ -152,7 +159,10 @@ async function show(reason) {
   const ticket = ++serial
   mode = reason
   entryScroll = window.scrollY
-  await prepare()
+  // Only a new hover or keyboard focus needs a dwell. A tap is deliberate,
+  // and a pointer that returns mid-dissolve can resume at the same frame.
+  const wait = plate.hidden && reason !== 'touch'
+  await Promise.all([prepare(), wait && new Promise((resolve) => setTimeout(resolve, dwellMs))])
   if (ticket !== serial || document.hidden || document.querySelector('dialog[open]')) return
   const tapped = reason === 'touch'
   plate.toggleAttribute('data-touch', tapped)
@@ -161,6 +171,12 @@ async function show(reason) {
     title.style.opacity = '0'
     plate.hidden = false
     document.documentElement.classList.add('showing-arrival')
+    if (isStill()) {
+      plate.animate?.([{ opacity: 0 }, { opacity: 1 }], {
+        duration: reduce.matches ? 240 : 680,
+        easing: 'ease-in-out',
+      })
+    }
   }
   resize()
 }
@@ -225,11 +241,19 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && mode) hide()
   if (e.key === 'Tab' && mode) hide(true)
 })
-// A delayed scroll event from focusing the link can arrive after pointerenter.
+// WebKit can scroll the link into view after focus, during the dwell.
 window.addEventListener(
   'scroll',
   () => {
-    if (mode && window.scrollY !== entryScroll) hide(true)
+    if (!mode || window.scrollY === entryScroll) return
+    if (mode === 'keyboard' && plate.hidden) {
+      const rect = portrait.getBoundingClientRect()
+      if (rect.top >= 0 && rect.bottom <= window.innerHeight) {
+        entryScroll = window.scrollY
+        return
+      }
+    }
+    hide(true)
   },
   { passive: true },
 )
