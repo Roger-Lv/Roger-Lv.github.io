@@ -1,7 +1,8 @@
 // Two damped radial waves and an A–A′ section through the same samples.
-const columns = 112
-const rows = 48
-const section = 31
+const compact = matchMedia('(max-width: 700px)').matches
+const columns = compact ? 80 : 112
+const rows = compact ? 34 : 48
+const section = Math.round(rows * .65)
 const width = 1536
 const height = 880
 
@@ -43,7 +44,7 @@ function createGrains () {
     return seed / 4294967296
   }
   const bands = [[], [], [], []]
-  for (let i = 0; i < 8700; i++) {
+  for (let i = 0; i < (compact ? 4600 : 8700); i++) {
     const x = -1.95 + random() * 6.7
     const y = -2.04 + random() * 4.03
     const px = 716 + (x + 0.48 * y) * 140
@@ -75,14 +76,24 @@ const traceLeft = 139
 const traceWidth = width - 2 * traceLeft
 const traceY = point => 747 - 70 * point.z
 
-function paint (ctx, mesh, grains, seconds, dark, strokeScale, sample) {
+// Use the material coordinates (before displacement) for both ink and section.
+function disturbance (point, probe, phase) {
+  if (probe.force < .002) return 0
+  const dx = (point.x - probe.x) / 138
+  const dy = (point.base - probe.y) / 90
+  const r2 = dx * dx + dy * dy
+  if (r2 > 8) return 0
+  return .55 * probe.force * Math.exp(-.92 * r2) * Math.cos(5 * Math.sqrt(r2) - 1.7 * phase)
+}
+
+function paint (ctx, mesh, grains, seconds, dark, strokeScale, sample, probe) {
   const palette = dark ? paper.dark : paper.light
-  const phase = seconds * Math.PI / 5.8
+  const phase = seconds * Math.PI / 7.5
   const ca = Math.cos(phase), sa = Math.sin(phase)
   const cb = Math.cos(phase * 0.75 + 0.36), sb = Math.sin(phase * 0.75 + 0.36)
   for (const row of mesh) {
     for (const p of row) {
-      p.z = p.a * ca + p.b * sa + p.c * cb + p.d * sb
+      p.z = p.a * ca + p.b * sa + p.c * cb + p.d * sb + disturbance(p, probe, phase)
       p.y = p.base - p.z * 161
     }
   }
@@ -140,15 +151,15 @@ function paint (ctx, mesh, grains, seconds, dark, strokeScale, sample) {
   ctx.fillRect(0, 0, width, height)
   ctx.globalCompositeOperation = 'source-over'
 
-  const drift = 0.88 + 0.24 * Math.sin(phase * 0.5)
+  const drift = 0.75 + 0.55 * Math.sin(phase * 0.5)
   const lift = 1 + 0.32 * Math.cos(phase * 0.5)
   grains.forEach((band, i) => {
     ctx.fillStyle = rgb(i === 0 ? palette.ink : palette.pigments[i - 1])
     ctx.globalAlpha = [0.73, 0.60, 0.67, 0.77][i]
     for (const g of band) {
-      const z = g.a * ca + g.b * sa + g.c * cb + g.d * sb
+      const z = g.a * ca + g.b * sa + g.c * cb + g.d * sb + disturbance(g, probe, phase)
       const size = g.size * (0.85 + 0.20 * strokeScale)
-      ctx.fillRect(g.x + g.dx * drift, g.base - 161 * z + g.dy * lift, size, size)
+      ctx.fillRect(g.x + g.dx * drift - g.dy * .36 * z, g.base - 161 * z + g.dy * lift + g.dx * .32 * z, size, size)
     }
   })
   ctx.globalAlpha = 1
@@ -194,16 +205,26 @@ function mount (figure) {
   let inView = false, paused = false
   let frame = 0, last = 0, elapsed = 0, strokeScale = 1
 
-  let sample = null
+  let sample = null, target = null
+  const probe = { x: 700, y: 346, force: 0 }
+  let interval = 1000 / (compact ? 30 : 60)
 
   function draw () {
-    paint(ctx, mesh, grains, elapsed, document.documentElement.dataset.theme === 'dark', strokeScale, sample)
+    paint(ctx, mesh, grains, elapsed, document.documentElement.dataset.theme === 'dark', strokeScale, sample, probe)
   }
   function tick (now) {
-    if (last === 0 || now - last >= 1000 / 30 - 1) {
+    if (last === 0 || now - last >= interval - 1) {
       if (last) elapsed += Math.min(now - last, 100) / 1000
+      const ease = 1 - Math.exp(-Math.min(100, now - last) / 180)
+      probe.force += ((target ? 1 : 0) - probe.force) * ease
+      if (target) {
+        probe.x += (target.x - probe.x) * ease
+        probe.y += (target.y - probe.y) * ease
+      }
       last = now
+      const start = performance.now()
       draw()
+      if (performance.now() - start > 14) interval = Math.min(80, interval * 1.2)
     }
     frame = requestAnimationFrame(tick)
   }
@@ -211,8 +232,8 @@ function mount (figure) {
     cancelAnimationFrame(frame)
     last = 0
     button.hidden = motion.matches
-    if (motion.matches) elapsed = 0
-    draw()
+    if (motion.matches) { elapsed = 0; probe.force = 0; target = null }
+    if (inView && !document.hidden) draw()
     if (inView && !paused && !motion.matches && !document.hidden) frame = requestAnimationFrame(tick)
   }
   function resize () {
@@ -232,17 +253,32 @@ function mount (figure) {
     if (paused || motion.matches || !inView) draw()
   }
   figure.addEventListener('pointermove', event => {
-    if (event.pointerType === 'touch' || event.target === button) return select(null)
+    if (event.pointerType === 'touch' || event.target === button) { target = null; return select(null) }
     const rect = canvas.getBoundingClientRect()
     const x = (event.clientX - rect.left) * width / rect.width
+    const y = (event.clientY - rect.top) * height / rect.height
     const position = (x - traceLeft) / traceWidth * columns
+    target = null
     if (position < 0 || position > columns) return select(null)
+    if (!paused && !motion.matches && y > 40 && y < 635) {
+      // Project onto the nearest visible row, accounting for the height of a crest.
+      let distance = Infinity
+      for (const row of mesh) {
+        const col = Math.round((x - row[0].x) / (row[columns].x - row[0].x) * columns)
+        const point = row[col]
+        if (point && Math.abs(point.y - y) < distance) {
+          distance = Math.abs(point.y - y)
+          target = { x, y: point.base }
+        }
+      }
+      if (distance > 80) target = null
+    }
     const j = Math.min(columns - 1, Math.floor(position))
     const y0 = traceY(mesh[section][j]), y1 = traceY(mesh[section][j + 1])
     const curveY = (y0 + (y1 - y0) * (position - j)) * rect.height / height
     select(Math.abs(event.clientY - rect.top - curveY) <= 16 ? position : null)
   })
-  figure.addEventListener('pointerleave', () => select(null))
+  figure.addEventListener('pointerleave', () => { target = null; select(null) })
   button.addEventListener('click', () => {
     paused = !paused
     button.setAttribute('aria-label', paused ? 'Play animation' : 'Pause animation')

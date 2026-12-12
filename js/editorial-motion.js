@@ -115,64 +115,88 @@
 
   function revealHeadings () {
     if (!window.IntersectionObserver || !Element.prototype.animate) return () => {}
-    const headings = document.querySelectorAll('.topic-atlas .index-heading h2, #post #article-container > h2')
-    if (!headings.length) return () => {}
-    const active = new Set()
-    function reveal (el) {
-      const node = Array.from(el.childNodes).find(n => n.nodeType === Node.TEXT_NODE && n.textContent.trim())
-      const simple = node && Array.from(el.childNodes).every(n => n === node || n.nodeType === Node.TEXT_NODE && !n.textContent.trim() || n.nodeType === Node.ELEMENT_NODE && n.matches('a.headerlink'))
-      if (!simple || !CSS.supports('mask-image', 'repeating-linear-gradient(#000 0 .53lh, transparent .53lh 1lh)')) {
-        const animation = el.animate([{ opacity: 0.7, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], { duration: 400 })
-        const cancel = () => animation.cancel()
-        active.add(cancel)
-        animation.onfinish = () => active.delete(cancel)
-        return
+    const elements = document.querySelectorAll('.index-heading, #post #article-container > h2, .recent-post-item, .archive-month h2, .type-about #article-container > h2')
+    const observer = new IntersectionObserver(entries => {
+      for (const { target, isIntersecting } of entries) {
+        if (!isIntersecting) continue
+        observer.unobserve(target)
+        if (document.hidden || target.matches(':target, :focus-within')) continue
+        if (target.matches('.recent-post-item')) {
+          target.classList.add('ink-rule')
+          continue
+        }
+        target.animate([{ color: 'var(--site-accent)' }, { color: 'var(--site-ink)' }], { duration: 420 })
       }
-      const block = document.createElement('span')
-      block.className = 'split-text'
-      const ink = document.createElement('span')
-      ink.className = 'line-overlay'
-      ink.setAttribute('aria-hidden', 'true')
-      ink.dataset.ink = node.data
-      node.replaceWith(block)
-      block.append(node, ink)
-      function finish () {
-        clearTimeout(timer)
-        block.replaceWith(node)
-        active.delete(finish)
-      }
-      const timer = setTimeout(finish, 850)
-      active.add(finish)
+    }, { rootMargin: '0px 0px -6% 0px' })
+    for (const el of elements) {
+      if (el.getBoundingClientRect().top >= innerHeight * .92) observer.observe(el)
     }
-    function onArrival (entries, observer) {
-      for (const entry of entries) {
-        if (!entry.isIntersecting) continue
-        observer.unobserve(entry.target)
-        if (!document.hidden && !entry.target.matches(':target, :focus-visible')) reveal(entry.target)
-      }
-    }
-    const observer = new IntersectionObserver(onArrival, { threshold: 0.15 })
-    const sections = new IntersectionObserver(onArrival, { rootMargin: '0px 0px -45% 0px' })
-    const waiting = Array.from(headings).filter(el => {
-      const bounds = el.getBoundingClientRect()
-      return el.closest('.index-heading') || bounds.top >= innerHeight || bounds.bottom <= 0
-    })
-    function start () {
-      for (const el of waiting) {
-        if (el.closest('.index-heading')) sections.observe(el)
-        else observer.observe(el)
-      }
-    }
-    // Let the opening composition rest until the reader actually scrolls.
-    if (scrollY > 0) start()
-    else window.addEventListener('scroll', start, { once: true, passive: true })
-    return () => {
-      window.removeEventListener('scroll', start)
-      observer.disconnect()
-      sections.disconnect()
-      for (const finish of active) finish()
-    }
+    return () => observer.disconnect()
   }
+
+  function readingScale () {
+    const article = document.querySelector('#post #article-container')
+    const toc = document.querySelector('.reading-spread .toc-content')
+    if (toc) {
+      const marker = document.createElement('span')
+      marker.className = 'chapter-cursor'
+      marker.setAttribute('aria-hidden', 'true')
+      toc.append(marker)
+      function follow () {
+        const current = toc.querySelector('a[aria-current="location"]')
+        marker.hidden = !current
+        if (!current) return
+        marker.style.height = current.offsetHeight + 'px'
+        marker.style.transform = 'translateY(' + current.offsetTop + 'px)'
+      }
+      new MutationObserver(follow).observe(toc, { subtree: true, attributes: true, attributeFilter: ['aria-current'] })
+      if (window.ResizeObserver) new ResizeObserver(follow).observe(toc)
+      follow()
+    }
+    if (!article) return
+    const ruler = document.createElement('div')
+    ruler.className = 'reading-ruler'
+    ruler.setAttribute('aria-hidden', 'true')
+    document.body.append(ruler)
+    // The end of the article, before comments and related posts, marks 100%.
+    const percent = document.querySelector('#card-toc .toc-percentage')
+    const label = document.createElement('span')
+    if (percent) {
+      percent.hidden = true
+      label.className = 'reading-value'
+      percent.after(label)
+    }
+    let frame = 0
+    function update () {
+      frame = 0
+      const bounds = article.getBoundingClientRect()
+      const read = clamp((66 - bounds.top) / Math.max(1, bounds.height - innerHeight + 66))
+      ruler.style.setProperty('--read', (100 * read).toFixed(2) + '%')
+      const next = Math.round(read * 100) + '%'
+      if (label.textContent !== next) label.textContent = next
+    }
+    function schedule () {
+      if (!frame) frame = requestAnimationFrame(update)
+    }
+    addEventListener('scroll', schedule, { passive: true })
+    addEventListener('resize', schedule)
+    if (window.ResizeObserver) new ResizeObserver(schedule).observe(article)
+    update()
+  }
+
+  // Share only the activated title. Browser history restores live DOM styles.
+  function pairTitle (event, url) {
+    if (!url || !event.viewTransition || preference.matches) return
+    const path = new URL(url).pathname
+    const anchor = Array.from(document.querySelectorAll('a.article-title, a.article-sort-item-title, .archive-month a, .topic-register a'))
+      .find(link => link.pathname === path)
+    if (!anchor) return
+    anchor.style.viewTransitionName = 'edition-title'
+    event.viewTransition.finished.finally(() => { anchor.style.viewTransitionName = '' })
+  }
+  addEventListener('pageswap', event => pairTitle(event, event.activation?.entry?.url))
+  addEventListener('pagereveal', event => pairTitle(event, window.navigation?.activation?.from?.url))
+  readingScale()
 
   function configure () {
     stopMotion?.()
