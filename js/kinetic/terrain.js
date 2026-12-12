@@ -4,7 +4,6 @@ export function terrain (ctx, time, relief, inks, pointer, compact = false) {
   const columns = Math.ceil(900 / pitch)
   const rows = Math.ceil(540 / pitch)
   const values = new Float32Array((columns + 1) * (rows + 1))
-  const paths = Array.from({ length: 48 }, () => new Path2D())
   const phase = time * Math.PI / 16
   const tilt = .24 * Math.cos(phase)
   const drift = .35 * Math.sin(phase)
@@ -25,6 +24,19 @@ export function terrain (ctx, time, relief, inks, pointer, compact = false) {
       values[j * (columns + 1) + i] = h
     }
   }
+  const paths = contours(values, columns, rows, pitch, 48)
+  ctx.lineCap = 'round'
+  paths.forEach((path, k) => {
+    ctx.lineWidth = (k % 5 ? 1 : 1.75) * (compact ? 1.35 : 1)
+    ctx.strokeStyle = k % 5 ? inks[0] : inks[1]
+    ctx.globalAlpha = k % 5 ? .56 : .95
+    ctx.stroke(path)
+  })
+}
+
+// The Atlas uses the same isoline extraction on a sampled article density field.
+export function contours (values, columns, rows, pitch, levels) {
+  const paths = Array.from({ length: levels }, () => new Path2D())
   for (let j = 0; j < rows; j++) {
     for (let i = 0; i < columns; i++) {
       const index = j * (columns + 1) + i
@@ -47,11 +59,5 @@ export function terrain (ctx, time, relief, inks, pointer, compact = false) {
       }
     }
   }
-  ctx.lineCap = 'round'
-  paths.forEach((path, k) => {
-    ctx.lineWidth = (k % 5 ? 1 : 1.75) * (compact ? 1.35 : 1)
-    ctx.strokeStyle = k % 5 ? inks[0] : inks[1]
-    ctx.globalAlpha = k % 5 ? .56 : .95
-    ctx.stroke(path)
-  })
+  return paths
 }
