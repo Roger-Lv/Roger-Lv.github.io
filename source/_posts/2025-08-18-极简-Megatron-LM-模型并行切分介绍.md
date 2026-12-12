@@ -3,7 +3,7 @@ title: 极简 Megatron-LM 模型并行切分介绍
 date: 2025-08-18
 updated:
 tags: [人工智能,AIInfra,LLM,Megatron]
-categories: AIInfra
+categories: AI Infra
 keywords:
 description:
 top_img: /img/default_top_img.jpg

@@ -33,7 +33,7 @@ abcjs:
 
 因为纯Megatron的example中没有对于Qwen的支持，且在社区中没有找到对应封装好的实现。这里Swift已经封装好了对于微调/预训练/强化学习/多种模型/dataloader的各种支持，同时也包含训练结果的图像绘制，可以自主选择Megatron的后端路径（如果要进行修改，就对开源的core_r0.13.0分支的代码进行修改就行，运行时指定该路径）。
 
-平台是选用的无问芯穹的开发机进行实验
+实验在算力平台提供的 GPU 开发机上完成。
 
 注：也可以用llama-factory去做，后续可以试一试
 
@@ -76,13 +76,13 @@ hf上甚至有swift完整教程：https://huggingface.co/Qwen/Qwen3-235B-A22B/di
 
 直接使用命令行传参的方式接入，即`--dataset <dataset_path1> <dataset_path2>`。这将使用AutoPreprocessor将数据集转换为标准格式。
 
-数据集准备：[Megatron & Swift监督微调：数据集准备](https://infinigence.feishu.cn/wiki/UWOewpBRfib5nRkSuoNc0RBFnuh)
+其他数据格式和预处理方式见 [ms-swift 自定义数据集文档](https://swift.readthedocs.io/zh-cn/v3.11/Customization/Custom-dataset.html)。
 
 ## 推荐环境 & 环境准备
 
 ![image.png](https://s2.loli.net/2025/08/27/DN1wWGnXULMI4lm.png)
 
-镜像：cr.infini-ai.com/infini-ai/llm-demo:pytorch-24.03-py3-v25.04
+训练镜像示例（仓库与路径请替换为实际值）：registry.example.com/platform/llm-demo:pytorch-24.03-py3-v25.04
 
 ```Shell
 ln -s /usr/bin/python3 /usr/bin/python
@@ -314,7 +314,7 @@ https://github.com/Dao-AILab/flash-attention/issues/1816
 
 ```Shell
 #镜像
-cr.infini-ai.com/infini-ai/inference-distributed:vllm0.8.4-torch2.8-cuda12.4.0-python3.12-ubuntu22.04
+registry.example.com/platform/inference-distributed:vllm0.8.4-torch2.8-cuda12.4.0-python3.12-ubuntu22.04
 pip install flash-attn==2.6.2  -i https://pypi.tuna.tsinghua.edu.cn/simple
 pip install transformer-engine[pytorch]==1.13.0 --no-build-isolation -i https://pypi.tuna.tsinghua.edu.cn/simple
 ```

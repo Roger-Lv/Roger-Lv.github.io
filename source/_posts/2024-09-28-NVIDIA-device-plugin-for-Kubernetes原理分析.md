@@ -204,7 +204,7 @@ func (plugin *NvidiaDevicePlugin) getAllocateResponse(requestIds []string) (*plu
 //     }
 ```
 
-可以看出，其核心部分就是将请求中的 DeviceID 封装到 `Envs:NVIDIA_VISIBLE_DEVICES` ，其实就是改环境变量 `NVIDIA_VISIBLE_DEVICES`，之后结合[GPU 容器底层实现](https://infinigence.feishu.cn/docx/CjgqdgeFkoFT8vxh8OxcwnUCnKd?from=from_copylink)即可创建对应的容器。
+可以看出，其核心部分就是将请求中的 DeviceID 封装到 `Envs:NVIDIA_VISIBLE_DEVICES` ，其实就是改环境变量 `NVIDIA_VISIBLE_DEVICES`，之后结合[GPU 容器底层实现](/2024/09/28/2024-09-28-GPU-容器底层实现/)即可创建对应的容器。
 
 ## 总体流程
 

@@ -1,0 +1,235 @@
+---
+title: Megatron-LM 中的进程组：深入理解 `get_tensor_model_parallel_group`、`torch.distributed.new_group` 与 `generator_wrapper`
+date: 2025-12-10
+updated:
+tags: [人工智能,AIInfra,LLM,Megatron]
+categories: AIInfra
+keywords:
+description:
+top_img: /img/default_top_img.jpg
+comments:
+cover: /img/cover/Megatron.png
+toc:
+toc_number:
+toc_style_simple:
+copyright:
+copyright_author:
+copyright_author_href:
+copyright_url:
+copyright_info:
+mathjax:
+katex:
+aplayer:
+highlight_shrink:
+aside:
+abcjs:
+
+
+
+
+---
+
+
+
+# Megatron-LM 中的进程组：深入理解 `get_tensor_model_parallel_group`、`torch.distributed.new_group` 与 `generator_wrapper`
+
+在分布式训练中，**进程组（Process Group）** 是通信的基础。Megatron-LM 作为大规模模型训练的典范，其混合并行策略依赖于精心设计的进程组管理。本文将深入解析三个关键概念：
+
+1. `get_tensor_model_parallel_group()` – 获取张量模型并行组
+2. `torch.distributed.new_group()` – PyTorch 创建进程组的底层 API
+3. `generator_wrapper()` – Megatron 内部用于生成多维度并行组的辅助函数
+
+并说明 `torch.distributed.all_reduce` 等集体操作中传入的进程组是什么。
+
+---
+
+## 1. 进程组是什么？
+
+在 PyTorch Distributed 中，**进程组**是一组可以相互通信的进程（rank）的集合。每个组有一个唯一的标识（`ProcessGroup` 对象），集体通信（如 `all_reduce`、`all_gather`）只在组内进行。
+
+默认情况下，所有 rank 属于一个**全局组**（world group）。但在混合并行训练中，我们需要更细粒度的组，例如：
+
+- **张量模型并行组（TP Group）**：负责模型参数切分的 rank 集合。
+- **流水线模型并行组（PP Group）**：负责不同流水线阶段的 rank 集合。
+- **数据并行组（DP Group）**：负责不同数据副本的 rank 集合。
+
+---
+
+## 2. `torch.distributed.new_group()` – 底层创建组
+
+这是 PyTorch 提供的底层 API，用于创建一个新的进程组。
+
+### 函数签名
+
+```python
+torch.distributed.new_group(ranks=None, timeout=None, backend=None, pg_options=None)
+```
+
+### 作用
+
+- 根据指定的 `ranks` 列表创建一个新的进程组。
+- 只有 `ranks` 中的进程才会调用该函数，并且它们会得到同一个 `ProcessGroup` 对象。
+- 如果 `ranks` 为 `None`，则包含所有 rank（即复制全局组）。
+
+### 示例
+
+```python
+# 假设有 4 个 rank（0,1,2,3）
+# 创建包含 rank0 和 rank1 的组
+tp_group = torch.distributed.new_group(ranks=[0, 1])
+```
+
+### 在 Megatron 中的使用
+
+在 `megatron/core/parallel_state.py` 的 `initialize_model_parallel` 函数中，`new_group` 被调用来创建所有并行维度的组（TP、PP、DP 等）。例如：
+
+```python
+group = torch.distributed.new_group(ranks, pg_options=..., group_desc='TENSOR_MODEL_PARALLEL_GROUP')
+```
+
+---
+
+## 3. `generator_wrapper()` – 生成多维度并行组
+
+### 背景
+
+Megatron 支持**正交并行**（orthogonal parallelism），即 TP、PP、DP、CP（上下文并行）、EP（专家并行）等多个维度相互独立。这些维度的组合需要生成对应的进程组。
+
+### 作用
+
+`generator_wrapper` 是 Megatron 内部的一个辅助函数，它根据**并行配置**和**当前 rank** 生成对应维度的进程组 ranks。
+
+### 原理
+
+1. 使用 `RankGenerator` 类，根据 TP、PP、DP、CP、EP 的大小和顺序（如 `"tp-cp-ep-dp-pp"`）计算每个维度的 rank 映射。
+2. 通过 `mask` 参数选择需要包含的维度，生成对应的 ranks 列表。
+3. 调用 `torch.distributed.new_group` 创建组。
+
+### 示例
+
+假设配置为 TP=2, PP=2, DP=2（共 8 个 GPU），顺序为 `"tp-dp-pp"`：
+
+- `generator_wrapper('tp')` 会生成 4 个 TP 组：`[0,1]`, `[2,3]`, `[4,5]`, `[6,7]`
+- `generator_wrapper('pp')` 会生成 4 个 PP 组：`[0,2]`, `[1,3]`, `[4,6]`, `[5,7]`
+- `generator_wrapper('dp')` 会生成 4 个 DP 组：`[0,4]`, `[1,5]`, `[2,6]`, `[3,7]`
+
+### 与 `new_group` 的关系
+
+`generator_wrapper` 是 Megatron 的**高层抽象**，它基于并行配置自动计算 ranks，然后调用 `new_group` 创建组。而 `new_group` 是 PyTorch 的底层 API。
+
+---
+
+## 4. `get_tensor_model_parallel_group()` – 获取当前 rank 的 TP 组
+
+### 作用
+
+返回当前 rank 所属的**张量模型并行组**（一个 `ProcessGroup` 对象）。该组在 `initialize_model_parallel` 中通过 `generator_wrapper('tp')` 创建并存储在全局变量 `_TENSOR_MODEL_PARALLEL_GROUP` 中。
+
+### 特点
+
+- **与 rank 绑定**：每个 rank 调用此函数返回的是自己所属的 TP 组。
+- **惰性获取**：如果组尚未初始化，会触发断言错误（除非 `check_initialized=False`）。
+
+### 示例代码
+
+```python
+from megatron.core.parallel_state import get_tensor_model_parallel_group
+
+tp_group = get_tensor_model_parallel_group()  # 返回当前 rank 的 TP 组
+```
+
+### 与 `new_group` 和 `generator_wrapper` 的关系
+
+- `generator_wrapper('tp')` 生成所有 TP 组的 ranks 列表，并调用 `new_group` 创建组。
+- `get_tensor_model_parallel_group()` 返回当前 rank 对应的那个组。
+
+**关系链**：
+`generator_wrapper` → `new_group` 创建组 → 存储在全局变量 → `get_tensor_model_parallel_group` 读取。
+
+---
+
+## 5. `torch.distributed.all_reduce` 传入的进程组是什么？
+
+### 函数签名
+
+```python
+torch.distributed.all_reduce(tensor, op=ReduceOp.SUM, group=..., async_op=False)
+```
+
+### `group` 参数
+
+- **作用**：指定在哪个进程组内进行 all‑reduce。
+- **默认值**：如果为 `None`，则使用**默认组**（即全局组）。
+- **在 Megatron 中的典型用法**：传入 `get_tensor_model_parallel_group()` 返回的组，在 TP 组内进行梯度或激活值的同步。
+
+### 示例
+
+```python
+import torch.distributed as dist
+from megatron.core.parallel_state import get_tensor_model_parallel_group
+
+# 在张量并行组内对梯度进行 all‑reduce
+gradient = torch.randn(1024, 1024).cuda()
+dist.all_reduce(gradient, group=get_tensor_model_parallel_group())
+```
+
+### 为什么需要指定组？
+
+- **效率**：只在必要的 rank 之间通信，减少通信量。
+- **正确性**：不同并行维度需要不同的通信模式。例如：
+  - TP 组内 all‑reduce 是为了聚合切分的参数。
+  - DP 组内 all‑reduce 是为了平均梯度。
+  - PP 组内使用 send/recv 传递激活值和梯度。
+
+---
+
+## 6. 综合示例：一次训练迭代中的通信
+
+假设配置为 TP=2, PP=2, DP=2（8 个 GPU），以 rank0 为例：
+
+| 并行维度   | rank0 所属组 | 通信操作                                              | 目的           |
+| ---------- | ------------ | ----------------------------------------------------- | -------------- |
+| 张量并行   | `[0,1]`      | `all_reduce(group=get_tensor_model_parallel_group())` | 聚合线性层输出 |
+| 流水线并行 | `[0,2]`      | `send(tensor, dst=2)`                                 | 向前传递激活值 |
+| 数据并行   | `[0,4]`      | `all_reduce(grad, group=get_data_parallel_group())`   | 平均梯度       |
+
+**代码片段**：
+
+```python
+# 前向传播中的张量并行 all‑reduce
+output = linear_layer(input)
+torch.distributed.all_reduce(output, group=get_tensor_model_parallel_group())
+
+# 流水线并行 send
+if not is_pipeline_last_stage():
+    torch.distributed.send(activation, dst=get_pipeline_model_parallel_next_rank())
+
+# 后向传播中的数据并行 all‑reduce
+torch.distributed.all_reduce(gradient, group=get_data_parallel_group())
+```
+
+---
+
+## 7. 总结
+
+| 概念                              | 层级          | 作用                                | 示例                                |
+| --------------------------------- | ------------- | ----------------------------------- | ----------------------------------- |
+| `torch.distributed.new_group`     | PyTorch 底层  | 创建任意 ranks 的进程组             | `new_group(ranks=[0,1])`            |
+| `generator_wrapper`               | Megatron 中层 | 根据并行配置生成 ranks 列表并创建组 | `generator_wrapper('tp')`           |
+| `get_tensor_model_parallel_group` | Megatron 高层 | 获取当前 rank 的 TP 组              | `get_tensor_model_parallel_group()` |
+| `all_reduce` 的 `group` 参数      | 通信操作      | 指定在哪个组内进行集体通信          | `all_reduce(..., group=tp_group)`   |
+
+**核心思想**：
+
+1. Megatron 使用 `generator_wrapper` 基于并行配置自动生成所有需要的进程组。
+2. 通过 `get_tensor_model_parallel_group` 等函数提供便捷的组访问。
+3. 在集体通信中传入对应的组，实现精确的、高效的跨 rank 同步。
+
+这种设计使得 Megatron 能够灵活地组合多种并行维度，高效地训练万亿参数模型。
+
+---
+
+*本文基于 Megatron-LM 源码分析，适用于希望深入理解分布式训练通信机制的开发者。*
+
+
+

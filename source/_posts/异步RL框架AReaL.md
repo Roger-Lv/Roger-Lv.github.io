@@ -35,6 +35,8 @@ https://www.zhihu.com/question/1890112252100703430/answer/1890177974956970468
 
 转自：https://zhuanlan.zhihu.com/p/1916441720817714438
 
+
+
 ## 一、异步的含义   
 
 ![img](https://pic1.zhimg.com/v2-96a90449589588944ea5b44357a05dba_1440w.jpg)

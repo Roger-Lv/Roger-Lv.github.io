@@ -57,6 +57,10 @@ abcjs:
 
 这里给不太熟悉 Ray 工作模式的同学普及一下基本概念。
 
+ray详解：https://zhuanlan.zhihu.com/p/460600694
+
+源码分析：https://zhuanlan.zhihu.com/p/14075071550
+
 ### 1. 启动方式
 
 Ray 提供了多种语言的调用接口，但我们用的最多的还是 Python 接口，一般我们会运行一个 Python 脚本，并在这个脚本中运行`ray.init()`就自动创建了一个 Ray 集群，通常这个脚本的运行进程叫做 **driver** process。除此之外，我们也可以通过在命令行运行`ray start`手动启动 Ray 集群，并在脚本中去 attach 到这个集群上。
@@ -179,7 +183,7 @@ OpenRLHF 提供了三种 colocate 方式：`colocate_actor_ref`，`colocate_crit
 
 不做 colocate 的模块则在 Group 内部新建资源组并分配 bundle，每个 DP 分片独占 1 个 GPU，因此也不会抢占其他 colocate 模块的 GPU 资源。
 
-**这里需要尤其关注 Actor 和 Rollout colocate 的情况。**在 OpenRLHF 中，Actor 和 Rollout 是独立的两个模型，一个放在 deepspeed 训练引擎，一个放在 vLLM 中，它们需要保持权重的同步。因此当 Actor 更新时，需要[将新权重 broadcast 到 Rollout 上](https://link.zhihu.com/?target=https%3A//github.com/OpenRLHF/OpenRLHF/blob/17bbb313551a3af3cdd213d8b9e7522fe9c6271b/openrlhf/trainer/ray/ppo_actor.py%23L167)。由于两个模块时 colocate 到一张卡上的，而 NCCL 无法做同一张卡上两个进程的通信，所以需要[用 CUDA IPC 做进程间通信](https://link.zhihu.com/?target=https%3A//github.com/OpenRLHF/OpenRLHF/blob/17bbb313551a3af3cdd213d8b9e7522fe9c6271b/openrlhf/trainer/ray/ppo_actor.py%23L223-L232)。通信组是在 Actor 的 worker0 和所有 vLLM engine 的所有 worker 之间[建立](https://link.zhihu.com/?target=https%3A//github.com/OpenRLHF/OpenRLHF/blob/17bbb313551a3af3cdd213d8b9e7522fe9c6271b/openrlhf/trainer/ray/ppo_actor.py%23L78-L118)的，权重同步[分两步](https://link.zhihu.com/?target=https%3A//github.com/OpenRLHF/OpenRLHF/blob/17bbb313551a3af3cdd213d8b9e7522fe9c6271b/openrlhf/trainer/ray/ppo_actor.py%23L209-L235)：一是在 Actor workers 内部 all_gather 权重，二是由 worker0 代表 Actor 向所有 Rollout 实例 broadcast 权重。
+**这里需要尤其关注 Actor 和 Rollout colocate 的情况。**在 OpenRLHF 中，Actor 和 Rollout 是独立的两个模型，一个放在 deepspeed 训练引擎，一个放在 vLLM 中，它们需要保持权重的同步。因此当 Actor 更新时，需要[将新权重 broadcast 到 Rollout 上](https://link.zhihu.com/?target=https%3A//github.com/OpenRLHF/OpenRLHF/blob/17bbb313551a3af3cdd213d8b9e7522fe9c6271b/openrlhf/trainer/ray/ppo_actor.py%23L167)。由于两个模块是 colocate 到一张卡上的，而 NCCL 无法做同一张卡上两个进程的通信，所以需要[用 CUDA IPC 做进程间通信](https://link.zhihu.com/?target=https%3A//github.com/OpenRLHF/OpenRLHF/blob/17bbb313551a3af3cdd213d8b9e7522fe9c6271b/openrlhf/trainer/ray/ppo_actor.py%23L223-L232)。通信组是在 Actor 的 worker0 和所有 vLLM engine 的所有 worker 之间[建立](https://link.zhihu.com/?target=https%3A//github.com/OpenRLHF/OpenRLHF/blob/17bbb313551a3af3cdd213d8b9e7522fe9c6271b/openrlhf/trainer/ray/ppo_actor.py%23L78-L118)的，权重同步[分两步](https://link.zhihu.com/?target=https%3A//github.com/OpenRLHF/OpenRLHF/blob/17bbb313551a3af3cdd213d8b9e7522fe9c6271b/openrlhf/trainer/ray/ppo_actor.py%23L209-L235)：一是在 Actor workers 内部 all_gather 权重，二是由 worker0 代表 Actor 向所有 Rollout 实例 broadcast 权重。
 
 
 

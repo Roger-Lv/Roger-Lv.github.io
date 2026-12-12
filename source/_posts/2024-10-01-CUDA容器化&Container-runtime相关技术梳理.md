@@ -49,9 +49,9 @@ CUDA Libraries: 更高层的封装，包含一些成熟的高效函数库。
 
 ![image-20240927223237338.png](https://s2.loli.net/2024/09/27/ZEfkCY5nV1hXo7z.png)
 
-[GPU 容器底层实现](https://infinigence.feishu.cn/docx/CjgqdgeFkoFT8vxh8OxcwnUCnKd)
+[GPU 容器底层实现](/2024/09/28/2024-09-28-GPU-容器底层实现/)
 
-[GPU 容器相关概念](https://infinigence.feishu.cn/docx/Sha4dDAThon7EyxCSBIcKVofnYe)
+[GPU 容器相关概念](/2024/09/28/2024-09-28-GPU-容器相关概念/)
 
 #### 一些背景知识
 
@@ -108,7 +108,7 @@ CUDA Libraries: 更高层的封装，包含一些成熟的高效函数库。
       2.   libnvidia-container 的主要组件包括：
       3. **库文件** (`libnvidia-container1`): 提供核心功能，供其他程序调用。
       4. **命令行工具** (`nvidia-container-cli`): 用于配置 Linux 容器对 GPU 硬件的使用。
-      5.   [NVIDIA device plugin for Kubernetes 原理分析](https://infinigence.feishu.cn/docx/Cb4tdK3N4o1ziUxloTWcqOVvnHc)
+      5.   [NVIDIA device plugin for Kubernetes 原理分析](/2024/09/28/2024-09-28-NVIDIA-device-plugin-for-Kubernetes原理分析/)
 
 ## 容器启动流程（kubelet、containerd、container-runtime、device-plugin、runc）
 
@@ -128,7 +128,7 @@ containerd 作为一个 api 服务，提供了一系列的接口供外部调用�
 
 ### **Device plugin & 具体分配example:**
 
-[NVIDIA device plugin for Kubernetes 原理分析](https://infinigence.feishu.cn/docx/Cb4tdK3N4o1ziUxloTWcqOVvnHc)
+[NVIDIA device plugin for Kubernetes 原理分析](/2024/09/28/2024-09-28-NVIDIA-device-plugin-for-Kubernetes原理分析/)
 
 ![image-20241001004338132.png](https://s2.loli.net/2024/10/01/e5RqIZdCiHEftM7.png)
 

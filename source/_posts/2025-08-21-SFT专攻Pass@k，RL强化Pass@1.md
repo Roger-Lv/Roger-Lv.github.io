@@ -3,7 +3,7 @@ title: SFT专攻Pass@k，RL强化Pass@1?
 date: 2025-08-21
 updated:
 tags: [LLM,RL,SFT]
-categories: LLM
+categories: 大模型
 keywords:
 description:
 top_img: /img/default_top_img.jpg

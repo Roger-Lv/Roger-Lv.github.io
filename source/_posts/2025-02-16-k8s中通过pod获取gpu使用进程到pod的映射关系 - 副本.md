@@ -3,7 +3,7 @@ title: k8s中通过pod获取gpu使用进程到pod的映射关系
 date: 2025-02-16
 updated:
 tags: [NVIDIA,GPU,k8s,pod,nvml]
-categories: k8s
+categories: Kubernetes
 keywords:
 description:
 top_img: /img/default_top_img.jpg

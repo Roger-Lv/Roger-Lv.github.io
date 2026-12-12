@@ -35,6 +35,33 @@
     return [parallel * Math.cos(lon * rad), Math.sin(lat * rad), parallel * Math.sin(lon * rad)]
   }
 
+  // A low-order solar declination and equation of time are enough at this scale.
+  function daylight(cx, cy, radius, sinLon, cosLon, sinLat, cosLat) {
+    const now = new Date()
+    const day = (now - Date.UTC(now.getUTCFullYear(), 0, 1)) / 86400000
+    const angle = 2 * Math.PI * (day - 80) / 365.2422
+    const correction = 9.87 * Math.sin(2 * angle) - 7.53 * Math.cos(angle) - 1.5 * Math.sin(angle)
+    const [x, y, z] = vector(23.44 * Math.sin(angle), 180 - 360 * (day % 1) - correction / 4)
+    const horizontal = x * cosLon + z * sinLon
+    const depth = y * sinLat + horizontal * cosLat
+    const dx = z * cosLon - x * sinLon
+    const dy = horizontal * sinLat - y * cosLat
+    context.save()
+    context.translate(cx, cy)
+    context.rotate(Math.atan2(dy, dx))
+    context.beginPath()
+    context.arc(0, 0, radius, Math.PI / 2, 1.5 * Math.PI)
+    for (let i = 0; i <= 90; i++) {
+      const theta = i * Math.PI / 90
+      context.lineTo(-radius * depth * Math.sin(theta), -radius * Math.cos(theta))
+    }
+    context.closePath()
+    context.fillStyle = '#101d30'
+    context.globalAlpha = .21
+    context.fill()
+    context.restore()
+  }
+
   function draw() {
     if (!points) return
     const width = sky.clientWidth, height = sky.clientHeight
@@ -96,6 +123,7 @@
     }
 
     context.globalAlpha = 1
+    daylight(cx, cy, radius, sinLon, cosLon, sinLat, cosLat)
     // A filled pin denotes a verified visit. A hollow ring locates a selection.
     function drawPin({ code, position }, verified) {
       const projected = project(position)
@@ -186,6 +214,10 @@
       longitude = location[1] * rad
       paused = true
     }
+    const note = card.querySelector('.visitor-atlas__location')
+    note.textContent = selection
+      ? picker.selectedOptions[0].textContent + (confirmedPins.some(pin => pin.code === selection.code) ? ' · verified visit' : ' · reference only')
+      : ''
     sync()
   })
   canvas.addEventListener('pointerdown', event => {

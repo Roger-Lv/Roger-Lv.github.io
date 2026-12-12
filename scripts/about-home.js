@@ -38,8 +38,13 @@ hexo.extend.filter.register('after_render:html', function (html) {
   if (!html.includes('class="profile-opening"')) return html
   const home = new URL(this.config.url).href.replace(/\/?$/, '/')
   return html
+    .replace('<a class="profile-portrait"', `<div class="profile-field">
+      <canvas width="900" height="540" aria-hidden="true"></canvas>
+      <div class="field-caption"><a href="/lab/#terrain">Latent landscape ↗</a><button type="button" hidden>Pause</button></div>
+    </div><a class="profile-portrait"`)
+    .replace(/<img src="\/about\/portrait\.webp"[^>]+>/, tag => tag.replace('loading="lazy"', 'loading="eager" fetchpriority="high"'))
     .replace(/(<link rel="canonical" href=")[^"]*(")/, '$1' + home + '$2')
     .replace(/(<meta property="og:url" content=")[^"]*(")/, '$1' + home + '$2')
     .replace(/<a class="profile-contact"([^>]*>LinkedIn<\/a>)/,
-      '<nav class="profile-contact" aria-label="Profile links"><a href="/articles/">Browse articles →</a>　<a$1</nav>')
+      '<nav class="profile-contact" aria-label="Profile links"><a href="/articles/">Browse articles →</a><a href="/atlas/">Knowledge atlas</a><a$1</nav>')
 }, 20)

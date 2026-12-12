@@ -3,7 +3,7 @@ title: ray accelerate trainer lightning pytorch
 date: 2025-08-15
 updated:
 tags: [人工智能,AIInfra,LLM]
-categories: AIInfra
+categories: AI Infra
 keywords:
 description:
 top_img: /img/default_top_img.jpg
