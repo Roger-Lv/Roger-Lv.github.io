@@ -7,6 +7,10 @@ const path = require('node:path')
 let version
 hexo.extend.filter.register('before_generate', function () {
   const menu = this.theme.config.menu
+  // The theme can supply the former guestbook under a localized label.
+  for (const [label, item] of Object.entries(menu)) {
+    if (typeof item === 'string' && item.split('||')[0].trim() === '/messageboard/') delete menu[label]
+  }
   menu.Atlas = '/atlas/ || fas fa-project-diagram'
   menu.Lab = '/lab/ || fas fa-flask'
   const hash = createHash('sha256')
@@ -27,7 +31,7 @@ hexo.extend.filter.register('after_render:html', function (html) {
   const plainNav = `<noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
     <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
     <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
-    <a href="/messageboard/">Guestbook</a></nav></noscript>`
+    </nav></noscript>`
   html = html.replace('<body>', '<body>' + plainNav)
     // Reuse the navigation emblem for the small sidebar avatar. Keep the
     // full-size social preview in Open Graph and Twitter metadata.
