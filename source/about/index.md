@@ -13,6 +13,10 @@ profile:
   portrait: /about/portrait.webp
 ---
 
+<h2 id="news">News</h2>
+
+<time class="trajectory-date" datetime="2026-12">December 2026</time> At Infinigence AI, I helped develop [**MEGA**](https://www.infinigence-ai.com/news-updates/267.html), a framework for self-evolving agents. Building on this work, [Infini-AI DeepResearch](https://zhidx.com/p/618855.html) scored **68.85** and ranked first on the [DeepResearch Bench II leaderboard](https://huggingface.co/spaces/muset-ai/DeepResearch-Bench-Leaderboard/blob/1fa4eb5b4b4fa68deebf06282da14af3c05d2ed1/data_drb2/leaderboard.csv) (GPT-5.5 Text-only Eval).
+
 ## 2. Education Experience
 
 - **Peking University (2024.09- 2027.06)**
