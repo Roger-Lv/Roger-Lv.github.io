@@ -21,14 +21,14 @@
       readMode.click()
       const exit = document.querySelector('.exit-readmode')
       if (!exit) return
-      exit.setAttribute('aria-label', '退出阅读模式')
+      exit.setAttribute('aria-label', 'Exit reading mode')
       exit.focus({preventScroll: true})
       exit.addEventListener('click', () => reader.focus({preventScroll: true}), {once: true})
     })
   }
 
   if (card && button) {
-    button.textContent = button.title || '目录'
+    button.textContent = button.title || 'Contents'
     menus.prepend(button)
 
     function setOpen (open) {

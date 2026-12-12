@@ -74,11 +74,11 @@ function resume() {
   }
 }
 const atlasURL = (post) => '/atlas/?post=' + encodeURIComponent(post.url)
-const control = button('folio-key', '叠读文章', layerIcon + '<span>Layers</span>', () => openStack())
+const control = button('folio-key', 'Open article layers', layerIcon + '<span>Layers</span>', () => openStack())
 control.setAttribute('aria-haspopup', 'dialog')
 menu.prepend(control)
 function previewButton(path) {
-  return button('folio-open', '叠读文章', layerIcon + '<span>叠读</span>', () => openStack(path()))
+  return button('folio-open', 'Open article layers', layerIcon + '<span>Layers</span>', () => openStack(path()))
 }
 for (const link of all(
   'a.article-title,.archive-month li a,.article-sort-item-title,.topic-register a',
@@ -86,13 +86,13 @@ for (const link of all(
   if (!/^\/20\d\d\//.test(link.pathname)) continue
   const row = link.closest('.recent-post-item,.article-sort-item,li')
   if (!row || $('.folio-open', row)) continue
-  const slot = $('.article-meta-wrap,.article-sort-item-time', row) || row
+  const slot = $('.article-meta-wrap,.article-sort-item-info', row) || row
   row.classList.add('has-folio')
   slot.append(previewButton(() => link.pathname))
 }
 if (detail) {
   const related = node('span', 'folio-meta')
-  const link = node('a', 'folio-locate', '图谱定位 ↗')
+  const link = node('a', 'folio-locate', 'In Atlas ↗')
   link.href = atlasURL({ url: location.pathname })
   related.append(
     previewButton(() => location.pathname),
@@ -126,14 +126,14 @@ async function city() {
     catalogue(),
   ])
   const scene = node('section', 'city-view')
-  scene.setAttribute('aria-label', '文章折叠地图')
+  scene.setAttribute('aria-label', 'Folding article map')
   const canvas = node('canvas', 'city-model')
   canvas.setAttribute('aria-hidden', 'true')
   const caption = node('div', 'city-caption')
   const label = node('output', 'city-coordinate')
   const entry = button(
     'city-entry',
-    '打开文章叠页',
+    'Explore article layers',
     layerIcon + '<span>' + posts.length + ' articles</span>',
     () => openStack(),
   )
@@ -146,7 +146,7 @@ async function city() {
     renderer.shot(i)
   }
   const controls = labels.map((name, i) =>
-    button('city-step', ['折叠城市', '分层剖面', '平面总览'][i], name, () => {
+    button('city-step', ['Fold the city', 'Separate the layers', 'View from above'][i], name, () => {
       active = i
       setShot(i)
     }),
@@ -154,11 +154,11 @@ async function city() {
   modes.append(...controls)
   function transport() {
     toggle.innerHTML = paused ? ico('M7 4v16l12-8Z') : ico('M8 5v14M16 5v14')
-    toggle.title = paused ? '播放' : '暂停'
+    toggle.title = paused ? 'Play' : 'Pause'
     toggle.setAttribute('aria-label', toggle.title)
     renderer.pause(paused)
   }
-  const toggle = button('city-pause', '暂停', '', () => {
+  const toggle = button('city-pause', 'Pause', '', () => {
     paused = !paused
     transport()
   })
@@ -237,20 +237,20 @@ function plateURL(p, i) {
 }
 function initialise() {
   desk = node('dialog', 'folio-desk')
-  desk.setAttribute('aria-label', '叠读文章')
+  desk.setAttribute('aria-label', 'Article layers')
   desk.innerHTML =
-    '<div class="folio-overline"><div class="folio-depth"></div><span class="folio-position" aria-live="polite"></span></div><div class="folio-track"></div><div class="folio-transport"><div class="folio-scale"><input type="range" min="0" step="1" aria-label="按发表顺序选择文章"></div></div>'
+    '<div class="folio-overline"><div class="folio-depth"></div><span class="folio-position" aria-live="polite"></span></div><div class="folio-track"></div><div class="folio-transport"><div class="folio-scale"><input type="range" min="0" step="1" aria-label="Choose an article by date"></div></div>'
   document.body.append(desk)
   track = $('.folio-track', desk)
   place = $('.folio-position', desk)
   const head = $('.folio-overline', desk)
-  back = button('folio-back', '退回上一层', prevIcon + ' 上一层', () => show(trail.pop(), 'back'))
-  const close = button('folio-close', '关闭叠读', ico('M5 5l14 14M5 19 19 5'), dismiss)
+  back = button('folio-back', 'Return to the previous layer', prevIcon + ' Back', () => show(trail.pop(), 'back'))
+  const close = button('folio-close', 'Close layers', ico('M5 5l14 14M5 19 19 5'), dismiss)
   head.prepend(back)
   head.append(close)
   const footer = $('.folio-transport', desk)
-  footer.prepend(button('folio-prev', '较新一篇', prevIcon, () => show(current - 1)))
-  footer.append(button('folio-next', '较早一篇', nextIcon, () => show(current + 1)))
+  footer.prepend(button('folio-prev', 'Newer article', prevIcon, () => show(current - 1)))
+  footer.append(button('folio-next', 'Older article', nextIcon, () => show(current + 1)))
   range = $('input', desk)
   range.max = posts.length - 1
   const bars = document.createDocumentFragment()
@@ -351,10 +351,10 @@ function makeSheet(id) {
   copy.append(tags)
   body.append(copy, drawing)
   const foot = node('div', 'folio-links')
-  const read = node('a', 'folio-read', '阅读全文')
+  const read = node('a', 'folio-read', 'Read article')
   read.href = p.url
   read.insertAdjacentHTML('beforeend', nextIcon)
-  const atlas = node('a', 'folio-map', '图谱定位 ↗')
+  const atlas = node('a', 'folio-map', 'In Atlas ↗')
   atlas.href = atlasURL(p)
   foot.append(read, atlas)
   sheet.append(corner, body, node('div', 'folio-threads'), foot, jump)
@@ -376,7 +376,7 @@ function relations(sheet, id) {
   for (const { i, other, tags } of shared) {
     const jump = node('button', 'folio-follow')
     jump.type = 'button'
-    jump.title = '共享标签 · ' + tags.join(' / ')
+    jump.title = 'Shared tags · ' + tags.join(' / ')
     jump.append(node('small', '', tags[0]), node('span', '', other.title))
     jump.insertAdjacentHTML('beforeend', ico('M6 6h12v12M5 19 18 6'))
     jump.onclick = () => {

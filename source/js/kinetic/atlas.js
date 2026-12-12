@@ -16,6 +16,7 @@ const scales = [...root.querySelectorAll('[data-scale]')]
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const tau = Math.PI * 2
 const camera = { x: 0, y: 0, zoom: 1 }
+const topicName = name => (typeof GLOBAL_CONFIG !== 'undefined' && GLOBAL_CONFIG.localSearch?.topicNames?.[name]) || name
 const fold = value => value.normalize('NFKC').toLowerCase()
 const shared = (a, b) => a.tags.filter(t => b.tags.includes(t))
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x))
@@ -367,7 +368,7 @@ function draw ({ ctx, width: w, height: h, dark }) {
     if (progress<.85) return
     ctx.globalAlpha = (progress-.85)/.15
     if (!active.length) {
-      type('筛选范围内没有同标签文章',w/2,h*.64,'14px sans-serif')
+      type('No shared tags in this selection',w/2,h*.64,'14px sans-serif')
       return
     }
     if (small) {
@@ -451,7 +452,7 @@ function preview (node, center = false, preserveTag = false) {
   }
   find('.record-index').textContent = String(node.id+1).padStart(3,'0')+' / '+posts.length
   picker.value = node.id
-  find('time').textContent = node.date + '  ·  ' + node.categories.join(' / ')
+  find('time').textContent = node.date + '  ·  ' + node.categories.map(topicName).join(' / ')
   const title = find('.record-title')
   title.textContent = node.title + ' ↗'
   title.href = node.url
@@ -477,7 +478,7 @@ function preview (node, center = false, preserveTag = false) {
 function neighbours () {
   const slot = find('.star-neighbours')
   const related = selected.related.filter(n => !tag || n.tags.includes(tag))
-  slot.textContent = related.length ? '共享标签 · ' + related.length + ' 篇' : '筛选范围内没有同标签文章'
+  slot.textContent = related.length ? 'Shared tags · ' + related.length : 'No shared tags in this selection'
   for (const other of related.slice(0, 3)) {
     const link = document.createElement('button')
     link.type = 'button'
@@ -491,10 +492,10 @@ function neighbours () {
 function updateStatus () {
   const overview = camera.zoom < .74
   canvas.style.touchAction = !lens && camera.zoom>1 ? 'none' : 'pan-y'
-  local.textContent = lens ? '返回星图' : '查看关联'
+  local.textContent = lens ? 'Back to map' : 'Explore links'
   const count = lens && selected ? selected.related.filter(n => !tag || n.tags.includes(tag)).length : 0
-  status.textContent = !nodes.length ? '暂无匹配' : lens ? '直接关联 · ' + count + ' 篇'
-    : overview ? plots.length + ' 区 · ' + matches.length + ' 篇' : '图中 ' + nodes.length + ' / ' + matches.length + ' 篇'
+  status.textContent = !nodes.length ? 'No matches' : lens ? count + (count === 1 ? ' link' : ' links')
+    : overview ? plots.length + (plots.length === 1 ? ' field' : ' fields') + ' · ' + matches.length : nodes.length + ' / ' + matches.length
   for (const button of scales) {
     const level = overview ? .5 : camera.zoom < 1.65 ? 1 : camera.zoom < 3.2 ? 2 : 4
     button.setAttribute('aria-pressed', String(!lens && level === Number(button.dataset.scale)))
@@ -617,7 +618,7 @@ async function init () {
   groups = data.groups
   posts = data.posts.map((p, id) => ({
     ...p, id, color: groups.indexOf(p.group), month: p.date.slice(0, 7),
-    text: fold([p.title, ...p.categories, ...p.tags].join(' '))
+    text: fold([p.title, ...p.categories, ...p.categories.map(topicName), ...p.tags].join(' '))
   }))
   months = [...new Set(posts.map(n => n.month))].sort()
   for (const name of groups) group.add(new Option(name, name))
@@ -718,5 +719,5 @@ async function init () {
 init().catch(() => {
   root.classList.add('failed')
   find('.atlas-error').hidden=false
-  find('.atlas-error').textContent='星图暂时无法载入。'
+  find('.atlas-error').textContent='The map could not load. Please try again.'
 })
