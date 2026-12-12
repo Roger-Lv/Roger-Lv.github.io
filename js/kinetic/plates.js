@@ -1,10 +1,10 @@
 // The poster is frame zero of the same Cycles sequence. No second drawing layer.
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const captions = {
-  gpu: '四枚芯片沿接点升起，铜色标出已分配的计算单元。沿着芯片间的短总线，可以看到数据依次传递。',
-  cloud: '上层给出期望副本数。第三个槽位补齐后，中间的副本失效。上层仍要求三个副本，控制器把它补回。',
-  agents: '末端的细线将结果送回中心。下一轮从中心重新分派任务，先分出四个方向，各自再展开三条支线。',
-  tokens: '左侧六组向量汇入金色输出。线束粗细与注意力权重同步变化，输出的五个分量按同一组权重加权求和。'
+  gpu: 'The copper markers show which processors are in use. Follow the transfer across the short buses between them.',
+  cloud: 'The controller requests three replicas. When the middle one fails, the controller restores the missing replica.',
+  agents: 'The outer branches send results back to the center. Each new round divides a task into four branches, then three smaller tasks per branch.',
+  tokens: 'Six vectors contribute to the gold output. The width of each line shows its attention weight. Each output component uses the same set of weights.'
 }
 const studies = []
 const heading = document.querySelector('.topic-atlas .index-heading')
@@ -84,15 +84,15 @@ if (studies.length && dialog.showModal && studies[0].video.canPlayType('video/mp
   dialog.className = 'plate-view'
   dialog.setAttribute('aria-labelledby', 'plate-title')
   dialog.innerHTML = `<header><small></small><h2 id="plate-title"></h2>
-    <button type="button" aria-label="关闭" data-close>×</button></header>
+    <button type="button" aria-label="Close" data-close>×</button></header>
     <video playsinline muted preload="metadata" aria-describedby="plate-caption"></video>
     <div class="plate-transport">
-      <button data-toggle>播放</button>
-      <input type="range" aria-label="图版播放位置" min="0" max="4" step="0.04" value="0">
+      <button data-toggle>Play</button>
+      <input type="range" aria-label="Playback position" min="0" max="4" step="0.04" value="0">
       <small aria-hidden="true">0.0 / 4 s</small>
     </div>
-    <p id="plate-caption"></p><footer><button data-prev aria-label="上一幅">←</button>
-    <a></a><button data-next aria-label="下一幅">→</button></footer>`
+    <p id="plate-caption"></p><footer><button data-prev aria-label="Previous plate">←</button>
+    <a></a><button data-next aria-label="Next plate">→</button></footer>`
   document.body.append(dialog)
   let index = 0
   const player = dialog.querySelector('video')
@@ -105,12 +105,12 @@ if (studies.length && dialog.showModal && studies[0].video.canPlayType('video/mp
     const time = player.currentTime || 0
     scrub.value = time
     elapsed.textContent = time.toFixed(1) + ' / 4 s'
-    scrub.setAttribute('aria-valuetext', time.toFixed(1) + ' 秒')
+    scrub.setAttribute('aria-valuetext', time.toFixed(1) + ' seconds')
     if (!player.paused && !player.ended && dialog.open) frame = requestAnimationFrame(update)
   }
   function transport () {
     cancelAnimationFrame(frame)
-    toggle.textContent = player.ended ? '重播' : player.paused ? '播放' : '暂停'
+    toggle.textContent = player.ended ? 'Replay' : player.paused ? 'Play' : 'Pause'
     update()
   }
   for (const event of ['play','pause','ended','loadedmetadata']) player.addEventListener(event, transport)
@@ -124,7 +124,7 @@ if (studies.length && dialog.showModal && studies[0].video.canPlayType('video/mp
   player.onclick = () => toggle.click()
   player.onerror = () => {
     if (!dialog.open) return
-    toggle.textContent = '暂不可用'
+    toggle.textContent = 'Unavailable'
     toggle.disabled = scrub.disabled = true
   }
   function select (i) {

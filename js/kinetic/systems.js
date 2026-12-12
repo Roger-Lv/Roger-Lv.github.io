@@ -16,7 +16,7 @@ function mount (figure) {
   function stop () {
     clearInterval(timer)
     timer = undefined
-    play.textContent = index === events.length - 1 ? '重播' : '播放'
+    play.textContent = index === events.length - 1 ? 'Replay' : 'Play'
   }
   function show () {
     const [, updates, explanation] = events[index]
@@ -54,7 +54,7 @@ function mount (figure) {
         }
         line.append(mark)
       }
-      line.append(element('span', 'lane-state', lane ? '' : '当前状态'))
+      line.append(element('span', 'lane-state', lane ? '' : 'State'))
       score.append(line)
     }
     show()
@@ -66,7 +66,7 @@ function mount (figure) {
   play.addEventListener('click', () => {
     if (timer) return stop()
     if (index === events.length - 1) initialise()
-    play.textContent = '暂停'
+    play.textContent = 'Pause'
     timer = setInterval(advance, 3400)
   })
   step.addEventListener('click', () => { stop(); advance() })
