@@ -11,7 +11,7 @@ const urls = {
   about: '/about/',
   legacyProjects: '/research/',
   map: '/visitor-map/',
-  lab: '/lab/',
+  legacyLab: '/lab/',
   atlas: '/atlas/',
   guest: '/messageboard/',
   links: '/link/',
@@ -57,13 +57,14 @@ async function main() {
       for (const key of Object.keys(urls)) {
         console.log(touch ? 'mobile' : 'desktop', key)
         await goto(key)
-        assert.equal(await p.locator('a[href="/research/"]').count(), 0)
+        assert.equal(await p.locator('a[href="/research/"], a[href="/lab/"]').count(), 0)
         if (key === 'legacyProjects') {
           await p.waitForURL('**/about/#5-Projects')
           await visible('[id="5-Projects"]')
         }
         if (key === 'home') {
-          assert.deepEqual(await p.locator('.overview a').allTextContents(), ['Atlas', 'Motion Lab'])
+          assert.deepEqual(await p.locator('.mast nav a').allTextContents(), ['Articles', 'Atlas', 'About'])
+          assert.equal(await p.locator('.overview').count(), 0)
           const hasWebGL = await p.evaluate(() => !!document.querySelector('#weave.ready'))
           report.push({ touch, hasWebGL })
           if (hasWebGL) {
@@ -122,17 +123,9 @@ async function main() {
           await p.selectOption('.visitor-atlas__tools select', 'FR')
           assert((await p.locator('.visitor-atlas__location').innerText()).includes('reference'))
         }
-        if (key === 'lab') {
-          await act('[data-play]')
-          for (const type of ['flow', 'lorenz', 'terrain', 'fourier', 'diffusion', 'braid']) {
-            await act('.lab-desk a[href="#' + type + '"]')
-            await p.locator('.lab-controls input').press('ArrowRight')
-            await act('[data-reset]')
-            assert.equal(
-              await p.locator('.lab-desk [aria-current=true]').getAttribute('href'),
-              '#' + type,
-            )
-          }
+        if (key === 'legacyLab') {
+          await p.waitForURL('**/atlas/')
+          await visible('.record-title')
         }
         if (key === 'atlas') {
           await visible('.record-title')
@@ -171,8 +164,6 @@ async function main() {
       await goto('home')
       if (await p.locator('.motion').isVisible())
         assert.equal(await p.locator('.motion').getAttribute('data-paused'), 'true')
-      await goto('lab')
-      assert.equal(await p.locator('[data-play]').innerText(), '播放')
       await context.close()
     }
     console.log(JSON.stringify({ browser: b.version(), report, errors }))

@@ -52,14 +52,3 @@ hexo.extend.filter.register('after_render:html', function (html) {
   }
   return html.replace(heading, title => title + figure(key))
 }, 28)
-
-hexo.extend.filter.register('after_render:html', function (html) {
-  if (!html.includes('class="lab-desk"')) return html
-  const posts = this.locals.get('posts').toArray()
-  const links = placements.map(([key, prefix]) => {
-    const article = posts.find(p => p.slug.startsWith(prefix) && !p.hidden && p.indexing !== false && !p.password)
-    if (!article) return ''
-    return `<a href="/${escapeHTML(article.path)}#study-${key}">${models[key].title} ↗</a>`
-  })
-  return html.replace('<!-- living-systems -->', '<section class="study-index"><h2>Living Systems</h2>' + links.join('') + '</section>')
-}, 28)
