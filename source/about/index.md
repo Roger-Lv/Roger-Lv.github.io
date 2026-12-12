@@ -31,7 +31,7 @@ At Infinigence AI, I helped develop [**MEGA**](https://www.infinigence-ai.com/ne
   <span class="trajectory-date"><time datetime="2026-05">May</time> – <time datetime="2026-08">August 2026</time></span>
 </div>
 
-At **MiniMax**, I managed model checkpoints and built the evaluation pipeline for [M3](https://www.minimax.io/blog/minimax-m3), [M3.1 Flash](https://www.minimax.io/blog/minimax-m31f), and [M4](https://www.minimax.io/blog/m4).
+At **MiniMax**, I built checkpoint storage and automated evaluation pipelines for [M3](https://www.minimax.io/blog/minimax-m3), [M3.1 Flash](https://www.minimax.io/blog/minimax-m31f), and [M4](https://www.minimax.io/blog/m4).
 
 ## 2. Education Experience
 
