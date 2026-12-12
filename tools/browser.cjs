@@ -63,7 +63,11 @@ async function main() {
           await visible('[id="5-Projects"]')
         }
         if (key === 'home') {
-          assert.deepEqual(await p.locator('.mast nav a').allTextContents(), ['Articles', 'Atlas', 'About'])
+          assert.deepEqual(await p.locator('.mast nav a').allTextContents(), [
+            'Articles',
+            'Atlas',
+            'About',
+          ])
           assert.equal(await p.locator('.overview').count(), 0)
           const hasWebGL = await p.evaluate(() => !!document.querySelector('#weave.ready'))
           report.push({ touch, hasWebGL })
@@ -76,9 +80,26 @@ async function main() {
             await act('.motion')
             await p.waitForTimeout(320)
             assert(!(await shot()).equals(frame), 'canvas did not animate')
+            await act('button.scan')
+            assert.equal(await p.locator('#weave').getAttribute('aria-pressed'), 'true')
+            await p.waitForTimeout(1350)
+            const cloud = await shot()
+            assert(!cloud.equals(frame), 'point cloud did not appear')
+            await act('.motion')
+            await p.waitForTimeout(150)
+            const paused = await shot()
+            await p.waitForTimeout(225)
+            assert((await shot()).equals(paused), 'cloud changed after pause')
+            await act('button.scan')
+            assert.equal(await p.locator('#weave').getAttribute('aria-pressed'), 'false')
+          }
+          {
             await act('.forward')
             await visible('.pick-title')
-            assert((await p.locator('.pick-title').textContent()).includes('Worker'))
+            assert.equal(
+              await p.locator('.pick-title').textContent(),
+              await p.locator('.recent .row span').first().textContent(),
+            )
             await act('.pick-map')
             await visible('.record-title')
             await p.waitForTimeout(650)
@@ -103,6 +124,9 @@ async function main() {
           await p.waitForTimeout(650)
           assert.equal(await p.locator('html').getAttribute('data-theme'), 'light')
           await act('[data-theme-switch]')
+        }
+        if (key === 'about') {
+          assert.equal(await p.locator('.portraits a img').evaluate((el) => el.naturalWidth), 447)
         }
         if (key === 'list') {
           await act('.pagination .next')

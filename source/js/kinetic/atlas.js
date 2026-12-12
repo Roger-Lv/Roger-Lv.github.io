@@ -142,9 +142,9 @@ function draw ({ ctx, width: w, height: h, dark }) {
   arrange(w,h)
   const ink = inks(dark)[0]
   const colors = dark
-    ? ['#ff8867','#ffbf85','#b194ff','#7da4ff','#76d4ff','#df99bf']
-    : ['#aa391c','#914720','#6232bf','#3351ad','#08628e','#8f3163']
-  const paper = dark ? '#12141f' : '#ebeef5'
+    ? ['#ff8a52','#ffd39f','#cdad9e','#cfceca','#a4c7bd','#beb293']
+    : ['#973409','#804923','#73505a','#474b4c','#245d57','#635431']
+  const paper = dark ? '#161614' : '#e7e6df'
   const z = camera.zoom
   const small = w < 550
   const overview = z < .74 && !lens

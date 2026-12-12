@@ -30,8 +30,8 @@ async function run() {
             }).observe({ type: 'longtask', buffered: true })
             window.frames = []
             const gl = WebGL2RenderingContext.prototype,
-              draw = gl.drawArraysInstanced
-            gl.drawArraysInstanced = function (...args) {
+              draw = gl.drawArrays
+            gl.drawArrays = function (...args) {
               // Both drawing passes belong to a single animation frame.
               if (!window.inFrame) {
                 window.frames.push(performance.now())
@@ -59,26 +59,34 @@ async function run() {
             }))),
           })
           if (port === 4177 && pass === 2) {
-            const intervals = await p.evaluate(async () => {
-              frames = []
-              await new Promise((r) => setTimeout(r, 3000))
-              return frames.slice(1).map((n, i) => n - frames[i])
-            })
-            intervals.sort((a, b) => a - b)
-            const rate = Math.round(((intervals.length + 1) / 3) * 10) / 10
-            const pause = await p.evaluate(async () => {
-              document.querySelector('.motion').click()
-              await new Promise((r) => setTimeout(r, 120))
-              frames = []
-              await new Promise((r) => setTimeout(r, 450))
-              return frames.length
-            })
-            result.frames.push({
-              touch,
-              rate,
-              p95: intervals[Math.floor(intervals.length * 0.95)],
-              pause,
-            })
+            for (const mode of ['drawing', 'cloud']) {
+              if (mode === 'cloud') {
+                await p.click('button.scan')
+                await p.waitForTimeout(1300)
+              }
+              const intervals = await p.evaluate(async () => {
+                frames = []
+                await new Promise((r) => setTimeout(r, 3000))
+                return frames.slice(1).map((n, i) => n - frames[i])
+              })
+              intervals.sort((a, b) => a - b)
+              const rate = Math.round(((intervals.length + 1) / 3) * 10) / 10
+              const pause = await p.evaluate(async () => {
+                document.querySelector('.motion').click()
+                await new Promise((r) => setTimeout(r, 120))
+                frames = []
+                await new Promise((r) => setTimeout(r, 450))
+                return frames.length
+              })
+              result.frames.push({
+                touch,
+                mode,
+                rate,
+                p95: intervals[Math.floor(intervals.length * 0.95)],
+                pause,
+              })
+              await p.click('.motion')
+            }
           }
           await p.close()
         }
@@ -87,6 +95,6 @@ async function run() {
   } finally {
     await b.close()
   }
-  fs.writeFileSync('review/metrics.json', JSON.stringify(result, null, 2))
+  fs.writeFileSync('review/silicon-metrics.json', JSON.stringify(result, null, 2))
 }
 run()

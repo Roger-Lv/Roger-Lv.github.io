@@ -64,14 +64,12 @@
       ],
       { duration: 420, easing },
     )
-    // A score opens from a single strand into the destination's full envelope.
-    document.querySelectorAll('main .heading .score path').forEach((path, i) => {
-      path.style.transformOrigin = 'center'
-      path.animate([{ transform: 'scaleY(.02)' }, { transform: 'scaleY(1)' }], {
-        duration: 430 + i * 9,
+    const specimen = $('.specimen')
+    if (specimen)
+      specimen.animate([{ clipPath: 'inset(0 99% 0 0)' }, { clipPath: 'inset(0)' }], {
+        duration: 560,
         easing,
       })
-    })
   }
   enter()
   const production = location.hostname === 'roger-lv.github.io'
@@ -83,7 +81,7 @@
   )
     location.replace('/about/' + location.hash)
   function theme() {
-    $('meta[name=theme-color]').content = root.dataset.theme === 'dark' ? '#080910' : '#f7f7f9'
+    $('meta[name=theme-color]').content = root.dataset.theme === 'dark' ? '#090908' : '#f4f3ed'
     $('[data-theme-switch]').setAttribute('aria-pressed', String(root.dataset.theme === 'light'))
   }
   theme()
@@ -288,7 +286,11 @@
     show()
   }
   addEventListener('keydown', (e) => {
-    if (e.isComposing || e.target.closest('input,textarea,select,[contenteditable]') || $('dialog[open]'))
+    if (
+      e.isComposing ||
+      e.target.closest('input,textarea,select,[contenteditable]') ||
+      $('dialog[open]')
+    )
       return
     if (e.key === '/') open(e)
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
