@@ -12,16 +12,18 @@ hexo.extend.generator.register('author-home', function (locals) {
       layout: 'index',
       data: { type: 'home', profile: about.profile, description: about.description },
     },
-    ...['research', 'search', 'visitor-map'].map((type, i) => ({
-      path: type + '/index.html',
-      layout: 'index',
-      data: {
-        title: ['Research & projects', 'Search', 'Visitor map'][i],
-        type,
-        content:
-          type === 'research' ? about.content.slice(about.content.indexOf('<h2 id="5-Projects"')) : '',
-      },
-    })),
+    // Preserve old bookmarks, including links to individual projects.
+    {
+      path: 'research/index.html',
+      data: `<!doctype html><html lang="en"><head><meta charset="utf-8">
+        <title>Projects · Roger Lyu</title>
+        <link rel="canonical" href="${new URL('/about/', this.config.url).href}">
+        <script>location.replace('/about/' + (location.hash || '#5-Projects'))</script>
+        <noscript><meta http-equiv="refresh" content="0;url=/about/#5-Projects"></noscript>
+        </head><body><a href="/about/#5-Projects">Projects</a></body></html>`,
+    },
+    { path: 'search/index.html', layout: 'index', data: { type: 'search', title: 'Search' } },
+    { path: 'visitor-map/index.html', layout: 'index', data: { type: 'visitor-map', title: 'Visitor map' } },
     { path: '404.html', layout: 'index', data: { type: '404', title: '404' } },
   ]
 })

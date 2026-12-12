@@ -9,7 +9,7 @@ const urls = {
   tags: '/tags/',
   categories: '/categories/',
   about: '/about/',
-  research: '/research/',
+  legacyProjects: '/research/',
   map: '/visitor-map/',
   lab: '/lab/',
   atlas: '/atlas/',
@@ -57,7 +57,13 @@ async function main() {
       for (const key of Object.keys(urls)) {
         console.log(touch ? 'mobile' : 'desktop', key)
         await goto(key)
+        assert.equal(await p.locator('a[href="/research/"]').count(), 0)
+        if (key === 'legacyProjects') {
+          await p.waitForURL('**/about/#5-Projects')
+          await visible('[id="5-Projects"]')
+        }
         if (key === 'home') {
+          assert.deepEqual(await p.locator('.overview a').allTextContents(), ['Atlas', 'Motion Lab'])
           const hasWebGL = await p.evaluate(() => !!document.querySelector('#weave.ready'))
           report.push({ touch, hasWebGL })
           if (hasWebGL) {

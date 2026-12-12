@@ -57,14 +57,14 @@ npm run preview
 | 搜索 | 主题弹层与 XML | 独立地址 /search/?q=PyTorch 和随处按 / 打开的面板。先检索轻量索引，输入后加载全文 |
 | [图谱](review/before-atlas.webp) | 按领域分区的星图 | [时间谱](review/after-atlas.webp) 与星图切换。时间谱横向等距代表文章顺序，波幅表示局部密度，点的纵向偏移仅用于分辨。关系只取共享规范标签 |
 | [实验室](review/before-lab.webp) | 五个数学实验 | [新环面绕行实验](review/after-lab.webp)与原有五项、六个正文事件模型互通 |
-| 作者 | About 与首页重复 | [履历](review/after-about.webp)、[三个原项目](review/after-research.webp)、[地图](review/after-map.webp)有单独入口，完整内容沿用 About 原稿 |
+| 作者 | About 与首页重复 | 三个原项目保留在 [About 的 Projects 章节](https://roger-lv.github.io/about/#5-Projects)，原研究页书签跳转到该章节。[地图](review/after-map.webp)有独立入口 |
 | [手机首页](review/before-mobile.webp) | 单列履历 | [上下构图](review/mobile-home.webp)，[逐篇触控选择](review/mobile-pick.webp)，[阅读目录](review/mobile-read.webp)跟随滚动 |
 
 ## 构建、验证与限制
 
 文章和作者原稿相对基线没有修改。新模板在 themes/polyphony，图形和阅读行为在 source/polyphony，时间谱和实验在 source/js/kinetic。没有迁移文章库，也没有改动部署目标。原主题的本机修改随基线保留，其中公开的 Valine 客户端设置仍用于同路径评论。第三方 Mermaid 11.8.0 与许可在 vendor，KaTeX 由构建时安装的版本提供。预览不发送正式站点访问计数。
 
-- [路由审计](review/audit.json) 对照上一版部署，1,269 个 HTML 文件保留全部原页面，包括 383 篇文章和历史别名，增加研究、搜索、访客地图三个独立页面。逐篇比对正文标题锚点、代码、图解、事件、测验和公式数量，检查本地静态地址及 canonical。没有对每个外链做可用性承诺。
+- [路由审计](review/audit.json) 对照上一版部署，1,269 个 HTML 文件保留全部原页面，包括 383 篇文章和历史别名，增加搜索、访客地图两个独立页面和旧研究页的跳转地址。逐篇比对正文标题锚点、代码、图解、事件、测验和公式数量，检查本地静态地址及 canonical。没有对每个外链做可用性承诺。
 - [无障碍检查](review/access.txt) 使用 axe-core 4.10.3 对 7 个代表页面检查 WCAG 2.0/2.1 A、AA 规则。自动检查不能替代人工读屏测试。
 - [运行数据](review/metrics.json) 为本机 Chrome、回环 HTTP、关闭外部请求、每种条件三个新浏览器上下文的观察值。未限速，统计到载入后 900 ms，旧版远程字体、图床等均未计入。不能据此预测公网首屏。
 - 访客地图保留 2026-12-07 核实的 SG。选择其他地区只作定位，实时 Flag Counter 与该快照独立。留言和计数需要第三方服务，验收没有发送留言。旧文 Nano-vLLM 的一张图片只有失效的本机路径，生成页显示缺图提示。无元数据的 RL 笔记按原发布日固定网址，标题取正文首行。
