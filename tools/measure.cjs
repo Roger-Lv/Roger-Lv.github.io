@@ -29,6 +29,12 @@ async function run() {
               for (const e of list.getEntries()) metric.work += Math.max(0, e.duration - 50)
             }).observe({ type: 'longtask', buffered: true })
             window.frames = []
+            const prototype = CanvasRenderingContext2D.prototype,
+              clear = prototype.clearRect
+            prototype.clearRect = function (...args) {
+              if (this.canvas.id === 'horizon') window.frames.push(performance.now())
+              return clear.apply(this, args)
+            }
             const gl = WebGL2RenderingContext.prototype,
               draw = gl.drawArrays
             gl.drawArrays = function (...args) {
@@ -59,8 +65,10 @@ async function run() {
             }))),
           })
           if (port === 4177 && pass === 2) {
-            for (const mode of ['drawing', 'cloud']) {
+            for (const mode of ['corona', 'cloud']) {
               if (mode === 'cloud') {
+                await p.click('.filmstrip [data-index="3"]')
+                await p.waitForTimeout(1500)
                 await p.click('button.scan')
                 await p.waitForTimeout(1300)
               }
@@ -95,6 +103,6 @@ async function run() {
   } finally {
     await b.close()
   }
-  fs.writeFileSync('review/silicon-metrics.json', JSON.stringify(result, null, 2))
+  fs.writeFileSync('review/eclipse-metrics.json', JSON.stringify(result, null, 2))
 }
 run()

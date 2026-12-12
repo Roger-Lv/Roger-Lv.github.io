@@ -1,3 +1,4 @@
+import { orbits } from './orbits.js?v=1'
 import { score } from './score.js'
 import { stage, inks } from './stage.js'
 import { contours } from './terrain.js?v=isolines1'
@@ -16,7 +17,7 @@ const local = find('.atlas-local')
 const scales = [...root.querySelectorAll('[data-scale]')]
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const tau = Math.PI * 2
-let timeline=true
+let timeline=true, orbital=true, angle=0
 const camera = { x: 0, y: 0, zoom: 1 }
 const fold = value => value.normalize('NFKC').toLowerCase()
 const shared = (a, b) => a.tags.filter(t => b.tags.includes(t))
@@ -139,7 +140,7 @@ function draw ({ ctx, width: w, height: h, dark }) {
   hits = []
   labels = []
   if (!nodes?.length) return
-  arrange(w,h)
+  if(!timeline || lens) arrange(w,h)
   const ink = inks(dark)[0]
   const colors = dark
     ? ['#ff8a52','#ffd39f','#cdad9e','#cfceca','#a4c7bd','#beb293']
@@ -149,7 +150,7 @@ function draw ({ ctx, width: w, height: h, dark }) {
   const small = w < 550
   const overview = z < .74 && !lens
   if(timeline && !lens){
-    hits=score(ctx,w,h,plots,matches,selected,tag,colors,ink)
+    hits=orbital?orbits(ctx,w,h,plots,selected,tag,colors,ink,angle):score(ctx,w,h,plots,matches,selected,tag,colors,ink)
     return
   }
   const active = selected.related.filter(n => !tag || n.tags.includes(tag))
@@ -417,7 +418,7 @@ function neighbours () {
 function updateStatus () {
   const overview = camera.zoom < .74
   canvas.style.touchAction = !lens && camera.zoom>1 ? 'none' : 'pan-y'
-  local.textContent = lens ? (timeline?'返回时间谱':'返回星图') : '查看关联'
+  local.textContent = lens ? (orbital?'返回轨道':timeline?'返回时间谱':'返回星图') : '查看关联'
   const count = lens && selected ? selected.related.filter(n => !tag || n.tags.includes(tag)).length : 0
   status.textContent = !nodes.length ? '暂无匹配' : lens ? '直接关联 · ' + count + ' 篇'
     : overview ? plots.length + ' 区 · ' + matches.length + ' 篇' : '图中 ' + nodes.length + ' / ' + matches.length + ' 篇'
@@ -429,6 +430,7 @@ function updateStatus () {
   }
 }
 function reset () {
+  angle=0
   cancelAnimationFrame(zoomFrame)
   zoomFrame = 0
   lens = false
@@ -571,7 +573,7 @@ async function init () {
   canvas.addEventListener('pointerdown', e => {
     if (e.button !== 0 || !e.isPrimary) return
     canvas.setPointerCapture(e.pointerId)
-    drag = { x:e.clientX, y:e.clientY, left:camera.x, top:camera.y, moved:false }
+    drag = { angle, x:e.clientX, y:e.clientY, left:camera.x, top:camera.y, moved:false }
   })
   canvas.addEventListener('pointermove', e => {
     if (!e.isPrimary) return
@@ -579,6 +581,11 @@ async function init () {
       const dx = e.clientX-drag.x, dy = e.clientY-drag.y
       if (!drag.moved && Math.hypot(dx,dy)<5) return
       drag.moved = true
+      if (orbital && !lens) {
+        angle=drag.angle+tau*dx/canvas.clientWidth
+        clock.redraw()
+        return
+      }
       if (timeline || lens || camera.zoom<.74) return
       cancelAnimationFrame(zoomFrame)
       zoomFrame = 0
@@ -620,7 +627,8 @@ async function init () {
     e.preventDefault()
   })
   for(const control of root.querySelectorAll('[data-mode]'))control.onclick=()=>{
-    timeline=control.dataset.mode==='score'
+    orbital=control.dataset.mode==='orbit'
+    timeline=control.dataset.mode!=='map'
     for(const b of root.querySelectorAll('[data-mode]'))b.setAttribute('aria-pressed',String(control===b))
     const previous=selected
     filter()

@@ -99,9 +99,7 @@ const $ = (selector) => document.querySelector(selector)
 const canvas = $('#weave'),
   motion = $('.motion'),
   scan = $('button.scan')
-const reduced = matchMedia('(prefers-reduced-motion: reduce)')
-let playing = !reduced.matches
-let signal = -1
+let playing = motion.dataset.paused === 'false'
 let wake = () => {}
 
 function optics(gl, image) {
@@ -114,7 +112,8 @@ function optics(gl, image) {
       const shader = gl.createShader(kind)
       gl.shaderSource(shader, code)
       gl.compileShader(shader)
-      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(shader))
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS))
+        throw Error(gl.getShaderInfoLog(shader))
       gl.attachShader(program, shader)
       gl.deleteShader(shader)
     }
@@ -157,7 +156,9 @@ function optics(gl, image) {
     },
     draw(time, progress, x, y, yaw, pitch) {
       const reveal = -0.09 + 1.19 * progress * progress * (3 - 2 * progress)
-      const sweep = signal >= 0 ? 0.055 + 0.89 * signal : ((time + 0.7) % 8) * 0.22 - 0.32
+      // Start each pass at the selected sample's longitude on the tape.
+      const phase = Number(canvas.dataset.phase || 0)
+      const sweep = ((time + 1.7 + phase * 4) % 8) * 0.22 - 0.32
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
       if (progress < 1) {
         gl.disable(gl.DEPTH_TEST)
@@ -227,8 +228,6 @@ async function portrait() {
     if (!id) id = requestAnimationFrame(animate)
   }
   function sync() {
-    motion.dataset.paused = String(!playing)
-    motion.setAttribute('aria-label', playing ? '暂停动画' : '播放动画')
     last = 0
     wake()
   }
@@ -243,10 +242,6 @@ async function portrait() {
     scan.querySelector('span').textContent = scanning ? 'Return' : 'Scan'
     offset = 0
     wake()
-  }
-  motion.onclick = () => {
-    playing = !playing
-    sync()
   }
   scan.onclick = toggle
   canvas.onkeydown = (e) => {
@@ -293,110 +288,43 @@ async function portrait() {
   canvas.onpointerleave = () => {
     if (playing && !drag) tx = ty = 0
   }
-  reduced.addEventListener('change', () => {
-    playing = !reduced.matches
-    if (reduced.matches) progress = Number(scanning)
+  window.addEventListener('eclipse-motion', () => {
+    playing = motion.dataset.paused === 'false'
+    if (!playing) progress = Number(scanning)
     sync()
   })
   canvas.addEventListener('webglcontextlost', (e) => {
     e.preventDefault()
     canvas.classList.remove('ready')
     canvas.tabIndex = -1
-    scan.hidden = motion.hidden = true
+    scan.hidden = true
   })
   canvas.addEventListener('webglcontextrestored', () => {
     view = optics(gl, image)
     canvas.tabIndex = 0
-    scan.hidden = motion.hidden = false
+    scan.hidden = false
     resize()
   })
   document.addEventListener('visibilitychange', sync)
+  new MutationObserver(() => {
+    const on = getComputedStyle(canvas).visibility !== 'hidden'
+    if (visible !== on) {
+      visible = on
+      sync()
+    }
+  }).observe(canvas.closest('.scene'), { attributes: true, attributeFilter: ['style'] })
   new IntersectionObserver(([entry]) => {
-    visible = entry.isIntersecting
+    visible = entry.isIntersecting && getComputedStyle(canvas).visibility !== 'hidden'
     sync()
   }).observe(canvas)
   new ResizeObserver(resize).observe(canvas)
   for (const d of document.querySelectorAll('dialog'))
     new MutationObserver(sync).observe(d, { attributes: true, attributeFilter: ['open'] })
-  scan.hidden = motion.hidden = false
+  scan.hidden = false
   resize()
 }
 
-// One sample per real post, newest first. The lens and the tape still work
-// independently when either WebGL or the article catalogue is unavailable.
-function receiver({ posts }) {
-  if (!posts.length) return
-  const tape = $('.tape'),
-    picker = $('.picker'),
-    count = posts.length
-  let chosen = -1
-  function select(i) {
-    chosen = i
-    const p = posts[i]
-    picker.hidden = !p
-    signal = p ? (i + 0.5) / count : -1
-    tape.querySelector('[aria-current]')?.removeAttribute('aria-current')
-    tape.setAttribute('aria-valuenow', String(p ? i + 1 : 1))
-    if (p) {
-      $('.pick-title').textContent = p.title
-      $('.pick-title').href = p.url
-      $('.pick-map').href = '/atlas/?post=' + encodeURIComponent(p.url)
-      $('.notes').textContent = p.date
-      tape.setAttribute('aria-valuetext', p.title)
-      tape.children[i].setAttribute('aria-current', 'true')
-    } else {
-      $('.notes').textContent = 'Drag to tune'
-      tape.removeAttribute('aria-valuetext')
-    }
-    wake()
-  }
-  const step = (d) => select(chosen < 0 ? (d > 0 ? 0 : count - 1) : (chosen + d + count) % count)
-  $('.prev').onclick = () => step(-1)
-  $('.forward').onclick = () => step(1)
-  $('.picker button').onclick = () => {
-    select(-1)
-    tape.focus({ preventScroll: true })
-  }
-  const bars = document.createDocumentFragment()
-  for (const p of posts) {
-    const bar = document.createElement('i')
-    bar.style.height = Math.min(42, 3 + 1.8 * p.tags.length + 0.21 * p.title.length) + 'px'
-    bars.append(bar)
-  }
-  tape.replaceChildren(bars)
-  function scrub(e) {
-    const box = tape.getBoundingClientRect()
-    const i = Math.min(count - 1, Math.max(0, Math.floor((count * (e.clientX - box.left)) / box.width)))
-    if (i !== chosen) select(i)
-  }
-  tape.onpointerdown = (e) => {
-    if (e.button === 0) {
-      tape.setPointerCapture(e.pointerId)
-      scrub(e)
-    }
-  }
-  tape.onpointermove = (e) => {
-    if (tape.hasPointerCapture(e.pointerId)) scrub(e)
-  }
-  tape.onkeydown = (e) => {
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-      e.preventDefault()
-      step(e.key === 'ArrowLeft' ? -1 : 1)
-    }
-    if (e.key === 'Home' || e.key === 'End') {
-      e.preventDefault()
-      select(e.key === 'Home' ? 0 : count - 1)
-    }
-    if (e.key === 'Enter') location.assign(posts[Math.max(0, chosen)].url)
-    if (e.key === 'Escape') select(-1)
-  }
-  $('.strands').hidden = false
-}
 portrait().catch((error) => {
   canvas.hidden = true
   console.warn('Static portrait', error.message)
 })
-fetch('/atlas/posts.json')
-  .then((r) => r.json())
-  .then(receiver)
-  .catch(() => {})

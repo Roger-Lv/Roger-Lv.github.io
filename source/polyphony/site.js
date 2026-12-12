@@ -1,83 +1,79 @@
 ;(() => {
   const root = document.documentElement
   const $ = (q) => document.querySelector(q)
-  // Keep native links, history, scroll restoration and fragment navigation.
-  // A link's position sets the direction of the next page's opening stroke.
   const motion = matchMedia('(prefers-reduced-motion: no-preference)')
-  const handoff = 'polyphony-entry'
-  addEventListener('click', (e) => {
-    const link = e.target.closest('a[href]')
-    if (
-      !motion.matches ||
-      !link ||
-      e.defaultPrevented ||
-      e.button !== 0 ||
-      e.metaKey ||
-      e.ctrlKey ||
-      e.shiftKey ||
-      e.altKey ||
-      link.target ||
-      link.origin !== location.origin ||
-      link.hash ||
-      link.hasAttribute('download')
-    )
-      return
-    const box = link.getBoundingClientRect()
-    try {
-      sessionStorage.setItem(
-        handoff,
-        JSON.stringify({
-          to: link.pathname,
-          at: Date.now(),
-          x: box.left + box.width / 2,
-          y: box.top + box.height / 2,
-        }),
-      )
-    } catch {}
+  // Assign the same name only to the article being opened. Clear it before
+  // this document can be restored from the back/forward cache.
+  let heading
+  addEventListener('pageswap', (e) => {
+    if (!e.viewTransition || !heading || !motion.matches) return
+    const el = heading
+    el.style.viewTransitionName = 'story'
+    e.viewTransition.finished.finally(() => el.style.removeProperty('view-transition-name'))
   })
-  function enter() {
-    let from
-    try {
-      from = JSON.parse(sessionStorage.getItem(handoff))
-      sessionStorage.removeItem(handoff)
-    } catch {
-      return
-    }
-    if (
-      !motion.matches ||
-      !from ||
-      from.to !== location.pathname ||
-      Date.now() - from.at > 4000 ||
-      location.hash
-    )
-      return
-    const title = $('main h1')
-    if (!title?.animate) return
-    const target = title.getBoundingClientRect()
-    const dx = Math.max(-60, Math.min(60, (from.x - target.left) * 0.095))
-    const dy = Math.max(-36, Math.min(36, (from.y - target.top) * 0.09))
-    const easing = 'cubic-bezier(.16,.78,.25,1)'
-    title.animate(
-      [
-        { transform: 'translate(' + dx + 'px,' + dy + 'px)', opacity: 0.32 },
-        { transform: 'none', opacity: 1 },
-      ],
-      { duration: 420, easing },
-    )
-    const specimen = $('.specimen')
-    if (specimen)
-      specimen.animate([{ clipPath: 'inset(0 99% 0 0)' }, { clipPath: 'inset(0)' }], {
-        duration: 560,
-        easing,
-      })
+  addEventListener('pageshow', () => {
+    heading?.style.removeProperty('view-transition-name')
+    heading = null
+  })
+  const choices = [...document.querySelectorAll('.stills img')]
+  function select(i) {
+    choices.forEach((img, j) => img.classList.toggle('active', j === i))
   }
-  enter()
+  $('[data-menu]').onclick = () => {
+    choices.forEach((img) => {
+      if (!img.src) img.src = img.dataset.src
+    })
+    select(0)
+    $('#directory').showModal()
+  }
+  for (const el of document.querySelectorAll('[data-lane]')) {
+    el.onfocus = el.onpointerenter = () => select(Number(el.dataset.lane))
+  }
+  if ($('.catalog')) {
+    const lead = $('.lead'),
+      map = $('.feature .portal')
+    for (const link of document.querySelectorAll('.row')) {
+      link.onfocus = link.onpointerenter = () => {
+        if (lead.href === link.href) return
+        lead.href = link.href
+        map.href = '/atlas/?post=' + encodeURIComponent(link.getAttribute('href'))
+        $('.feature .eyebrow').textContent = link.querySelector('time').textContent
+        $('.lead h2').textContent = link.querySelector('span').textContent
+        $('.lead p').textContent = link.dataset.summary
+        if (motion.matches)
+          lead.parentElement.animate(
+            [
+              { transform: 'perspective(800px) rotateY(12deg) translateZ(-50px)', opacity: 0.45 },
+              { transform: 'none', opacity: 1 },
+            ],
+            { duration: 370, easing: 'ease-out' },
+          )
+      }
+    }
+  }
+  addEventListener('click', (e) => {
+    if (e.button !== 0 || e.defaultPrevented || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey)
+      return
+    const a = e.target.closest('a[href]')
+    heading =
+      root.dataset.polyphony === 'post'
+        ? null
+        : a?.querySelector('.row span, .leaf span, .lead h2, .results strong') ||
+          a?.closest('.pick-title, .record-title')
+    if (a?.origin === location.origin && /^\/\d{4}\//.test(a.pathname)) {
+      try {
+        sessionStorage.setItem('selected-post', a.pathname)
+      } catch {}
+    }
+  })
   const production = location.hostname === 'roger-lv.github.io'
   // Keep deep links to the old home profile working.
   if (
     root.dataset.polyphony === 'home' &&
     location.hash &&
-    !['#body-wrap', '#content', '#writing'].includes(location.hash)
+    !['#body-wrap', '#content', '#writing', '#arrival', '#profile', '#network'].includes(
+      location.hash,
+    )
   )
     location.replace('/about/' + location.hash)
   function theme() {
@@ -92,7 +88,7 @@
     } catch {}
     theme()
   }
-  $('[data-menu]').onclick = () => $('#directory').showModal()
+
   for (const dialog of document.querySelectorAll('dialog.drawer')) {
     dialog.querySelector('[data-close]').onclick = () => dialog.close()
     dialog.onclick = (e) => {
@@ -203,7 +199,13 @@
     for (const p of articles) {
       let rank = 0
       for (const w of words) {
-        const score = p.head.includes(w) ? 12 : p.topics.includes(w) ? 8 : p.body.includes(w) ? 1 : 0
+        const score = p.head.includes(w)
+          ? 12
+          : p.topics.includes(w)
+            ? 8
+            : p.body.includes(w)
+              ? 1
+              : 0
         if (!score) {
           rank = -1
           break
@@ -230,7 +232,9 @@
         const text = p.text && p.body.includes(words[0]) ? p.text : p.summary
         mark(
           snippet,
-          (start ? '…' : '') + text.slice(start, start + 98) + (text.length > start + 98 ? '…' : ''),
+          (start ? '…' : '') +
+            text.slice(start, start + 98) +
+            (text.length > start + 98 ? '…' : ''),
           words,
         )
         a.append(snippet)
@@ -243,7 +247,8 @@
     const stamp = ++generation
     const q = field.value.trim(),
       words = fold(q).split(/\s+/).filter(Boolean)
-    if (!search) history.replaceState(null, '', q ? '?q=' + encodeURIComponent(q) : location.pathname)
+    if (!search)
+      history.replaceState(null, '', q ? '?q=' + encodeURIComponent(q) : location.pathname)
     try {
       await (ready ||= catalogue())
       if (stamp !== generation) return

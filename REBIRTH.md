@@ -1,4 +1,46 @@
-# Silicon · 硅基来信
+# Eclipse · 日食
+
+[线上首页](https://roger-lv.github.io/) · [前后对比](http://127.0.0.1:4177/review/) · [六个早期原型](http://127.0.0.1:4177/studies/) · [场景生成记录](review/eclipse-prompts.md)
+
+![日食、倒悬的城市与站在地平线上的人](review/eclipse/after-home.webp)
+
+## 从背影到正面
+
+这张 [GitHub 头像](source/polyphony/roger.png) 一直在看着读者。把镜头放到它的身后，会看见什么？
+
+在第一层，读者和它并肩，面前是被日食照亮的硅晶城市。楼群在头顶倒悬。向下滚动，刚才的地面也会折到头顶。穿过[档案库](review/eclipse/after-writing.webp)，文章按日期排在近处。再下一层，被选中的那一篇会出现在[星轨](review/eclipse/after-network.webp)旁边。直到第四层，读者才与[头像中的外星人](review/eclipse/after-profile.webp)面对面。按下 Scan，石墨线条散成可转动的采样点。进入 [About](review/eclipse/after-about.webp)，原头像、真人照片与项目经历同时出现。
+
+[原绘字标](themes/polyphony/layout/wordmark.pug) 用宽扁的几何字形、切口和共用的基线。大标题与叙述用 Newsreader，舱内标识用 Michroma，日期与刻度用 IBM Plex Mono。中文依设备使用系统衬线与无衬线字体。署名统一用 Roger Lyu，保留资料中的全名 Zhongrenjie (Roger) Lyu 和实际 GitHub 地址 Roger-Lv。桌面与[竖屏](review/eclipse/mobile-home.webp)采用分开生成的取景。浅色状态将首页改为冷蓝光，进入正文后使用浅底深字。
+
+![四层的九个连续位置](review/eclipse/sequence.webp)
+
+## 入口之间怎样联动
+
+- [折叠](source/polyphony/journey.js)直接读取原生滚动位置，把前景绕顶部转向纵深，让下一层从远处升起。底片可直达四层。浏览器支持跨文档转场时，头像保持在原位，选中的标题从列表进入正文。低矮横屏回到连续文档。使用减少动态效果时默认静止，关闭自动折叠动画。环境音需要手动开启，四个振荡器的基频随所在层变化。
+- [文章](review/eclipse/after-list.webp)、归档、分类、标签的同一篇文章可以经左侧预览进入图谱。首页文章刻度从左到右由新到旧，长度取决于标题字数与标签数量。在当前标签页内，回到首页会记住最近选择。搜索先返回标题、摘要与标签，再按需加载全文索引。
+- [图谱](review/eclipse/after-atlas.webp)保留时间谱、星图和局部关联。新增的[轨道](source/js/kinetic/orbits.js)按方向分层，按发布时间顺序等距放置文章。水平拖动可转动，方向键、下拉框和搜索可精确定位。连线仅表示共享标签。访客地图仍将已核实记录、地理参考点与第三方访问统计分开。
+- [正文](review/eclipse/after-read.webp)的光逐渐退到题头和目录边缘。章节刻度按实际渲染长度绘制。保留专注阅读、字号、代码复制、数学公式、交互图、关联文章、评论与旧链接。项目在 About 的 Projects。原有 Research 与 Lab 地址分别兼容跳转至项目和图谱。
+- 两轮调整先处理了超宽屏与短屏构图、文章题头亮度、长标题占位，再处理跨页动画声明的加载顺序、滚轮吸附、字体体积与离屏渲染。最初尝试的浏览器吸附让小幅滚动回到起点，已移除。首屏只需日食与档案库的大图。滚动后再请求完整星轨、肖像和文章索引，接近第四层才初始化 WebGL。
+
+## 验证与限制
+
+| 取样项目 | 重构前桌面 | Eclipse 桌面 | 重构前手机模拟 | Eclipse 手机模拟 |
+| --- | ---: | ---: | ---: | ---: |
+| 传输量 | 816 KiB | 654 KiB | 816 KiB | 611 KiB |
+| FCP / LCP | 64 / 64 ms | 64 / 64 ms | 68 / 68 ms | 60 / 60 ms |
+| CLS | 0.011 | 0.001 | 0 | 0 |
+
+[原始记录](review/eclipse-metrics.json)来自本机 Chrome，回环 HTTP，禁用外部请求，每种视口三个新上下文取中位数，统计至加载后 900 ms。对照组为最初重构前保留的版本。日冕与点云各采样 3 秒，绘制频率约每秒 30 次，帧间隔 P95 为 34.0 至 34.3 ms。暂停 120 ms 后的 450 ms 内没有新绘制。这些结果不包含公网延迟、第三方服务和真机功耗。
+
+- [整站审计](review/audit.json)核对 1,269 个 HTML 页面、383 篇文章和 69,740 处本地引用，逐篇比较原锚点与图解、代码、公式等元素数量，并检查文章规范网址和全文索引。原稿与个人资料文件未改。
+- [Chrome](review/eclipse/chrome.json) 与 [WebKit](review/eclipse/webkit.json) 覆盖 1440 × 900 桌面和 390 × 844 触屏模拟。另查 320 至 2560 像素宽的首屏、折叠中间位置、点云、无脚本链接、六个内嵌交互模型的 14 个场景和[七条路径的自动无障碍检验](review/eclipse/access.txt)。仍需真机与读屏人工评估。留言和第三方统计未做写入测试。
+- 背景是生成的虚构场景。动态部分包括实时日冕、页面空间变换、轨道绘制、声场与肖像浮雕。肖像是单视角估算深度，转动范围有限。缺少 WebGL 2 时显示静态肖像。浏览器不支持跨文档转场时会直接打开链接。
+
+使用下方「如何运行」重建与预览。源码分支为 `codex/rebirth`，发布分支为 `main`。如需只退回上一版 Silicon，源码基线为 `300b408c4de8e0235d71e9648756aeca57974c85`，使用文末恢复命令时将 tree 对应的静态提交换成 `c4fea9455f8cfb14806e995b1ecac7825a79e9cd`。后续发布应从含新主题的源码分支构建。下方是先前各阶段的历史记录。
+
+---
+
+# 历史方案 · Silicon · 硅基来信
 
 [线上首页](https://roger-lv.github.io/) · [本地比较台](http://127.0.0.1:4177/review/) · [六个早期原型](http://127.0.0.1:4177/studies/) · [原图来源和生成提示词](review/silicon-prompts.md)
 

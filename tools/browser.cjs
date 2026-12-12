@@ -69,6 +69,45 @@ async function main() {
             'About',
           ])
           assert.equal(await p.locator('.overview').count(), 0)
+          assert.equal(await p.locator('h1').textContent(), 'Roger Lyu')
+          const plane = async (i) => {
+            await act('.filmstrip [data-index="' + i + '"]')
+            await p.waitForFunction(
+              (i) => Math.abs(scrollY - i * document.querySelector('.scenes').offsetHeight) < 2,
+              i,
+            )
+          }
+          const solar = () => p.evaluate(() => document.querySelector('#horizon').toDataURL())
+          const frame0 = await solar()
+          await p.waitForTimeout(280)
+          assert((await solar()) !== frame0)
+          await act('.motion')
+          await p.waitForTimeout(200)
+          const still = await solar()
+          await p.waitForTimeout(200)
+          assert.equal((await solar()) === still, true, 'paused horizon moved')
+          await act('.motion')
+          await act('.sound')
+          assert.equal(await p.locator('.sound').getAttribute('aria-pressed'), 'true')
+          await act('.sound')
+          if (!web && !touch) {
+            await p.mouse.wheel(0, 100)
+            await p.waitForTimeout(440)
+            assert(
+              (await p.evaluate(() => scrollY)) > 75,
+              'a single wheel notch must advance the page',
+            )
+          }
+          await plane(1)
+          await p.locator('.leaf').first().focus()
+          await plane(2)
+          await p.waitForFunction(() => !!document.querySelector('.tape i'))
+          assert.equal(
+            await p.locator('.pick-title').textContent(),
+            await p.locator('.leaf span').first().textContent(),
+          )
+          await plane(3)
+          await p.waitForTimeout(380)
           const hasWebGL = await p.evaluate(() => !!document.querySelector('#weave.ready'))
           report.push({ touch, hasWebGL })
           if (hasWebGL) {
@@ -94,11 +133,12 @@ async function main() {
             assert.equal(await p.locator('#weave').getAttribute('aria-pressed'), 'false')
           }
           {
+            await plane(2)
             await act('.forward')
             await visible('.pick-title')
             assert.equal(
               await p.locator('.pick-title').textContent(),
-              await p.locator('.recent .row span').first().textContent(),
+              await p.locator('.leaf span').nth(1).textContent(),
             )
             await act('.pick-map')
             await visible('.record-title')
@@ -156,6 +196,8 @@ async function main() {
           await act('.atlas-local')
           await act('.star-neighbours button')
           await act('.atlas-local')
+          await act('[data-mode=score]')
+          await act('[data-mode=orbit]')
           await act('[data-mode=map]')
           await act('[data-scale="2"]')
           await p.waitForTimeout(460)
