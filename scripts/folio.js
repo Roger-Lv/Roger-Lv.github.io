@@ -6,6 +6,7 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 let version
+let newsVersion
 
 hexo.extend.filter.register('before_generate', function () {
   const menu = this.theme.config.menu
@@ -21,6 +22,9 @@ hexo.extend.filter.register('before_generate', function () {
     hash.update(fs.readFileSync(path.join(this.source_dir, file)))
   }
   version = hash.digest('hex').slice(0, 12)
+  newsVersion = crypto.createHash('sha256')
+    .update(fs.readFileSync(path.join(this.source_dir, 'about/news.css')))
+    .digest('hex').slice(0, 12)
 })
 
 hexo.extend.filter.register(
@@ -55,10 +59,13 @@ hexo.extend.filter.register(
     const style =
       '<style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style>'
     const css = '<link rel="stylesheet" href="/css/folio.css?v=' + version + '">'
+    const news = html.includes('class="news-heading"')
+      ? '<link rel="stylesheet" href="/about/news.css?v=' + newsVersion + '">'
+      : ''
     const js = '<script type="module" src="/js/folio.js?v=' + version + '"></script>'
     return html
       .replace('</title>', '</title>' + style)
-      .replace('</head>', css + '</head>')
+      .replace('</head>', css + news + '</head>')
       .replace('</body>', js + '</body>')
   },
   60,

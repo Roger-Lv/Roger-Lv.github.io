@@ -15,7 +15,23 @@ profile:
 
 <h2 id="news">News</h2>
 
-<time class="trajectory-date" datetime="2026-12">December 2026</time> At Infinigence AI, I helped develop [**MEGA**](https://www.infinigence-ai.com/news-updates/267.html), a framework for self-evolving agents. Building on this work, [Infini-AI DeepResearch](https://zhidx.com/p/618855.html) scored **68.85** and ranked first on the [DeepResearch Bench II leaderboard](https://huggingface.co/spaces/muset-ai/DeepResearch-Bench-Leaderboard/blob/1fa4eb5b4b4fa68deebf06282da14af3c05d2ed1/data_drb2/leaderboard.csv) (GPT-5.5 Text-only Eval).
+<div class="news-heading">
+  <time class="trajectory-date" datetime="2026-12">December 2026</time>
+  <figure class="news-paper">
+    <a href="/about/mega-title.png" target="_blank" rel="noopener" aria-label="View the full-size MEGA title and author list in a new tab">
+      <img src="/about/mega-title.png" alt="MEGA title and authors, from Infinigence AI’s announcement" width="1312" height="372" decoding="async">
+    </a>
+    <figcaption>MEGA: Trustworthy Closed-Loop Agent Evolution from One-Line Goals through Auditable and Intervenable Prior Experiences</figcaption>
+  </figure>
+</div>
+
+At Infinigence AI, I helped develop [**MEGA**](https://www.infinigence-ai.com/news-updates/267.html), a framework for self-evolving agents. Building on this work, [Infini-AI DeepResearch](https://zhidx.com/p/618855.html) scored **68.85** and ranked first on the [DeepResearch Bench II leaderboard](https://huggingface.co/spaces/muset-ai/DeepResearch-Bench-Leaderboard/blob/1fa4eb5b4b4fa68deebf06282da14af3c05d2ed1/data_drb2/leaderboard.csv) (GPT-5.5 Text-only Eval).
+
+<div class="news-heading">
+  <span class="trajectory-date"><time datetime="2026-05">May</time> – <time datetime="2026-08">August 2026</time></span>
+</div>
+
+At **MiniMax**, I managed model checkpoints and built the evaluation pipeline for [M3](https://www.minimax.io/blog/minimax-m3), [M3.1 Flash](https://www.minimax.io/blog/minimax-m31f), and [M4](https://www.minimax.io/blog/m4).
 
 ## 2. Education Experience
 
