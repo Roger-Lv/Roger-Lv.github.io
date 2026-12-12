@@ -110,16 +110,69 @@ function separate (members, gap, x, y, radius) {
   }
 }
 
+// The edge of each raised plate follows the radial extent of the articles
+// plotted on it. Interpolate the support function to soften sparse regions.
+function plate(plot) {
+  const path=new Path2D()
+  const count=96
+  for(let i=0;i<count;i++){
+    const a=tau*i/count, c=Math.cos(a), s=Math.sin(a)
+    let reach=.64
+    for(const n of plot.members){
+      const dx=(n.x-plot.x)/plot.radius/1.18,dy=(n.y-plot.y)/plot.radius
+      reach=Math.max(reach,dx*c+dy*s)
+    }
+    const r=(reach+.17)*plot.radius
+    const x=plot.x+1.18*c*r,y=plot.y+s*r
+    if(i)path.lineTo(x,y)
+    else path.moveTo(x,y)
+  }
+  path.closePath()
+  return path
+}
+function land(ctx, plot, color, dark, zoom) {
+  const {shape,x,y,radius}=plot
+  const small=radius<60, thickness=small?4:7
+  const paper=dark?'#1b211f':'#faf9f4'
+  ctx.save()
+  ctx.translate(0,thickness)
+  ctx.fillStyle=color
+  ctx.shadowColor='#14191833'
+  ctx.shadowOffsetY=5
+  ctx.shadowBlur=11
+  ctx.fill(shape)
+  ctx.shadowColor='transparent'
+  ctx.lineWidth=.75/zoom
+  for(let i=0;i<3;i++){
+    ctx.fillStyle=paper;ctx.fill(shape)
+    ctx.strokeStyle=color;ctx.globalAlpha=.6;ctx.stroke(shape)
+    ctx.globalAlpha=1
+    ctx.translate(0,-thickness/3)
+  }
+  ctx.fillStyle=paper
+  ctx.fill(shape)
+  const wash=ctx.createLinearGradient(x-radius,y-radius,x+radius,y+radius)
+  wash.addColorStop(0,color+'08')
+  wash.addColorStop(1,color+(dark?'40':'32'))
+  ctx.fillStyle=wash
+  ctx.fill(shape)
+  ctx.lineWidth=1/zoom
+  ctx.strokeStyle=color
+  ctx.globalAlpha=.8
+  ctx.stroke(shape)
+  ctx.restore()
+}
+
 function arrange (w, h) {
   if (cached?.w === w && cached.h === h) return
   const cols = Math.min(plots.length, w < 550 ? 2 : 3)
   const rows = Math.ceil(plots.length / cols)
   const dx = w / cols, dy = h / rows
-  const radius = Math.min(dx * .385, (dy - 44) * .41)
+  const radius = Math.min(dx * .308, (dy - 48) * .386)
   plots.forEach((plot, i) => {
     const count = Math.min(cols, plots.length - Math.floor(i / cols) * cols)
     const x = dx * (i % cols + .5 + (cols - count) / 2)
-    const y = dy * (Math.floor(i / cols) + .5) - 15
+    const y = dy * (Math.floor(i / cols) + .5) - 13
     Object.assign(plot, { x, y, radius })
     const one = plot.members.length === 1
     const spread = Math.min(1.55,1.05 + .4 * (1-plot.members.length/plot.total.length))
@@ -129,6 +182,7 @@ function arrange (w, h) {
     }
     const gap = radius*Math.min(.49, 1.48/Math.sqrt(plot.members.length))
     separate(plot.members,gap,x,y,radius)
+    plot.shape=plate(plot)
   })
   cached = { w, h, paths: relief(w,h,nodes,radius) }
 }
@@ -142,7 +196,7 @@ function draw ({ ctx, width: w, height: h, dark }) {
   const colors = dark
     ? ['#9bd2cb','#ddb783','#b7b0de','#d8997a','#a6bf87','#c696a1']
     : ['#135e63','#864b20','#5d517d','#9b402b','#415f3f','#74505b']
-  const paper = dark ? '#1a1b18' : '#fcfbf7'
+  const paper = dark ? '#1b211f' : '#faf9f4'
   const z = camera.zoom
   const small = w < 550
   const overview = z < .74 && !lens
@@ -174,8 +228,22 @@ function draw ({ ctx, width: w, height: h, dark }) {
     ctx.fillText(text,x,y,max)
   }
   ctx.textAlign = 'center'
+  if(!lens){
+    ctx.save()
+    ctx.strokeStyle=ink
+    ctx.globalAlpha=.24
+    ctx.lineWidth=.9
+    ctx.beginPath()
+    for(let x=w/2%44;x<w;x+=44)for(let y=h/2%44;y<h;y+=44){
+      ctx.moveTo(x-1.8,y);ctx.lineTo(x+1.8,y)
+      ctx.moveTo(x,y-1.8);ctx.lineTo(x,y+1.8)
+    }
+    ctx.stroke()
+    ctx.restore()
+  }
   ctx.lineWidth = 1
   if (overview) {
+    flight = null
     // Width encodes the number of distinct cross-field pairs sharing a tag.
     for (const a of plots) for (const b of plots) {
       const count = a.bridges.get(b.color)
@@ -196,8 +264,8 @@ function draw ({ ctx, width: w, height: h, dark }) {
         circle(p,radius + i*3.2,color,true)
       }
       ctx.globalAlpha = 1
-      type(String(p.total.length),p.x,p.y+6,'18px Georgia',color)
-      type(p.name,p.x,p.y+radius+34,small?'13px Georgia':'17px Georgia',ink, w/2-10)
+      type(String(p.total.length),p.x,p.y+6,'23px FolioBook,serif',color)
+      type(p.name,p.x,p.y+radius+34,small?'500 12px FolioSans,sans-serif':'520 17px FolioSans,sans-serif',ink, w/2-10)
       hits.push({ ...p, plot:p, reach:radius+17 })
     }
     return
@@ -208,8 +276,9 @@ function draw ({ ctx, width: w, height: h, dark }) {
     ctx.translate(w/2+camera.x,h/2+camera.y)
     ctx.scale(z,z)
     ctx.translate(-w/2,-h/2)
+    for(const plot of plots) land(ctx,plot,colors[plot.color],dark,z)
     for (let i=1; i<cached.paths.length; i++) {
-      ctx.globalAlpha = i % 3 ? .16 : .29
+      ctx.globalAlpha = i % 3 ? .15 : .26
       ctx.lineWidth = (i % 3 ? .8 : 1.12) / z
       ctx.strokeStyle = colors[0]
       ctx.stroke(cached.paths[i])
@@ -221,9 +290,8 @@ function draw ({ ctx, width: w, height: h, dark }) {
     ctx.restore()
     if (z < 1.7) for (const p of plots) {
       const { x,y } = project(p)
-      const baseline = y + p.radius*z + 21
-      type(p.name,x,baseline,small?'13px Georgia':'17px Georgia',colors[p.color])
-      if (p.subject && !small) type(p.subject,x,baseline+17,'11px sans-serif')
+      const baseline = y + p.radius*z*1.14 + (small?19:25)
+      type(p.name,x,baseline,small?'560 12px FolioSans,sans-serif':'520 17px FolioSans,sans-serif',colors[p.color], small?w/2-14:Math.max(162,w/3-14))
     }
     hits = nodes.map(node => ({ ...project(node),node }))
   } else {
@@ -248,13 +316,17 @@ function draw ({ ctx, width: w, height: h, dark }) {
     hits.push({x:w/2,y:h/2,node:selected})
   }
   let progress = 1
-  if (flight && lens) {
-    const u = reduced.matches ? 1 : clamp((performance.now()-flight.start)/390,0,1)
-    progress = u*u*(3 - 2*u)
+  if (flight) {
+    const u = reduced.matches ? 1 : clamp((performance.now()-flight.start)/(lens ? 440 : 360),0,1)
+    progress = 1 - (1-u)**3
     for (const p of hits) {
-      const from = flight.points.get(p.node) || flight.seed
-      p.x = from.x + progress*(p.x-from.x)
-      p.y = from.y + progress*(p.y-from.y)
+      // Keep other territories anchored when the focus returns to the map.
+      const from = flight.points.get(p.node) || (lens ? flight.seed : null)
+      if (!from) continue
+      const dx = p.x - from.x, dy = p.y - from.y
+      const arc = (lens ? 1 : -1) * .34 * progress * (1-progress)
+      p.x = from.x + progress*dx - arc*dy
+      p.y = from.y + progress*dy + arc*dx
     }
     if (u<1) requestAnimationFrame(clock.redraw)
     else flight = null
@@ -272,6 +344,12 @@ function draw ({ ctx, width: w, height: h, dark }) {
     ctx.globalAlpha = tag && !active && !current ? .17 : 1
     ctx.lineWidth = 1.35
     if (active || current) circle(p,radius+2,paper)
+    if(current){
+      ctx.globalAlpha=.14
+      circle(p,16,colors[n.color])
+      ctx.globalAlpha=1
+      circle(p,9,paper)
+    }
     circle(p,current ? 5.3 : radius,colors[n.color])
     if (current || (active && !lens)) circle(p,current ? 9.5 : radius+2.5,colors[n.color],true)
   }
@@ -283,7 +361,7 @@ function draw ({ ctx, width: w, height: h, dark }) {
     return glyphs.join('') + '…'
   }
   if (lens) {
-    ctx.font = '600 17px Georgia,serif'
+    ctx.font = '600 17px FolioSans,sans-serif'
     type(shorten(selected.title,w-42), w/2, 32, ctx.font)
     type(selected.date + '   /   ' + selected.group, w/2, 54, '12px monospace', colors[selected.color])
     if (progress<.85) return
@@ -295,7 +373,7 @@ function draw ({ ctx, width: w, height: h, dark }) {
     if (small) {
       const entries = hits.filter(p => p!==center).slice(0,2)
       entries.forEach(({node},i) => {
-        ctx.font = '14px Georgia,serif'
+        ctx.font = '14px FolioSans,sans-serif'
         const y = h-50+26*i
         type(shorten(node.title,w-28),w/2,y,ctx.font,colors[node.color])
         labels.push({node,x:6,y:y-17,w:w-12,h:24})
@@ -314,7 +392,7 @@ function draw ({ ctx, width: w, height: h, dark }) {
           ctx.strokeStyle = colors[node.color]
           bridge(p,{x:x-side*width/2,y},.05)
           ctx.globalAlpha = 1
-          ctx.font = '14px Georgia,serif'
+          ctx.font = '14px FolioSans,sans-serif'
           type(shorten(node.title,width),x,y-4,ctx.font)
           type(tag || shared(node,selected)[0],x,y+16,'12px monospace',colors[node.color],width)
           labels.push({node,x:x-width/2,y:y-23,w:width,h:46})
@@ -334,7 +412,7 @@ function draw ({ ctx, width: w, height: h, dark }) {
     if (x<0 || x>w || y<0 || y>h || labels.length>=(small?5:11)) continue
     if (tag && node!==selected && !activeSet.has(node)) continue
     const detail = z >= 3.2
-    const font = node === selected ? '600 15px Georgia,serif' : '13px Georgia,serif'
+    const font = node === selected ? '600 15px FolioSans,sans-serif' : '13px FolioSans,sans-serif'
     ctx.font = font
     const limit = Math.min(w*.55,detail ? 214 : 144)
     const title = shorten(node.title,limit)
@@ -364,12 +442,14 @@ function preview (node, center = false, preserveTag = false) {
   card.hidden = !node
   updateStatus()
   picker.hidden = !node
+  find('.atlas-record').hidden = !node
   clock.redraw()
   if (!node) return
   if (center && node.x !== undefined) {
     camera.x = (canvas.clientWidth / 2 - node.x) * camera.zoom
     camera.y = (canvas.clientHeight / 2 - node.y) * camera.zoom
   }
+  find('.record-index').textContent = String(node.id+1).padStart(3,'0')+' / '+posts.length
   picker.value = node.id
   find('time').textContent = node.date + '  ·  ' + node.categories.join(' / ')
   const title = find('.record-title')
@@ -447,7 +527,10 @@ function focusNode (node) {
 function returnToMap () {
   if (!lens) return reset()
   lens = false
-  flight = null
+  flight = reduced.matches || camera.zoom < .74 ? null : {
+    points: new Map(hits.filter(p => p.node).map(p => [p.node,p])),
+    start: performance.now()
+  }
   preview(origin)
   origin = null
 }
@@ -455,6 +538,8 @@ function filter () {
   const term = fold(query.value.trim())
   const cutoff = months[date.value]
   find('.atlas-date output').textContent = cutoff
+  date.setAttribute('aria-valuetext',cutoff)
+  find('.atlas-histogram').querySelectorAll('i').forEach((bar,i)=>bar.classList.toggle('past',i<=Number(date.value)))
   matches = posts.filter(p => p.month <= cutoff && (!group.value || p.group === group.value) && p.text.includes(term))
   plots = groups.map((name, color) => {
     const total = matches.filter(n => n.group === name)
@@ -475,6 +560,7 @@ function zoom (target, anchor, immediate = false) {
   cancelAnimationFrame(zoomFrame)
   zoomFrame = 0
   if (lens) returnToMap()
+  flight = null
   const z = clamp(target,.5,4)
   const start = { ...camera }
   const next = { x:0, y:0, zoom:z }
@@ -525,7 +611,7 @@ function navigate (step) {
 }
 
 async function init () {
-  const response = await fetch('/atlas/posts.json?v=layout1')
+  const response = await fetch('/atlas/posts.json')
   if (!response.ok) throw new Error('Missing article index')
   const data = await response.json()
   groups = data.groups
@@ -535,6 +621,16 @@ async function init () {
   }))
   months = [...new Set(posts.map(n => n.month))].sort()
   for (const name of groups) group.add(new Option(name, name))
+  const histogram = document.createElement('span')
+  histogram.className='atlas-histogram'
+  histogram.setAttribute('aria-hidden','true')
+  const totals=months.map(month=>posts.filter(p=>p.month===month).length)
+  for(const total of totals){
+    const bar=document.createElement('i')
+    bar.style.height=(3+25*total/Math.max(...totals))+'px'
+    histogram.append(bar)
+  }
+  date.before(histogram)
   date.max = months.length - 1
   date.value = date.max
   clock = stage(canvas, draw, { playing: false })
@@ -582,7 +678,7 @@ async function init () {
     if (e.pointerType === 'touch') return
     const hit = nearest(e)
     canvas.style.cursor = hit ? 'pointer' : lens ? 'default' : 'grab'
-    if (!lens && hit?.node && hit.node!==selected && !tag && !zoomFrame) preview(hit.node)
+    if (!lens && hit?.node && hit.node!==selected && !tag && !zoomFrame && !flight) preview(hit.node)
   })
   canvas.addEventListener('pointerup', e => {
     if (!e.isPrimary || !drag) return
@@ -611,8 +707,16 @@ async function init () {
     e.preventDefault()
   })
   filter()
+  const pinned=new URLSearchParams(location.search).get('post')
+  if (pinned) {
+    const norm=url=>{try{return decodeURIComponent(url).normalize('NFC')}catch{return url}}
+    const entry=posts.find(p=>norm(p.url)===norm(pinned))
+    if(entry)focusNode(entry)
+  }
+  document.fonts?.ready.then(()=>clock.redraw())
 }
 init().catch(() => {
   root.classList.add('failed')
-  find('.atlas-key').prepend('星图暂时无法载入。')
+  find('.atlas-error').hidden=false
+  find('.atlas-error').textContent='星图暂时无法载入。'
 })
