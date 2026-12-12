@@ -319,7 +319,13 @@ export function buildCity(canvas, posts, onPoint, onPick) {
   }
   function tick(now) {
     raf = 0
-    if (!visible || document.hidden || document.querySelector('dialog[open]') || gl.isContextLost())
+    if (
+      !visible ||
+      document.hidden ||
+      document.documentElement.classList.contains('showing-arrival') ||
+      document.querySelector('dialog[open]') ||
+      gl.isContextLost()
+    )
       return
     const still = isStill()
     // Rotate at display rate during a cut. Use a lighter clock while idle.
@@ -434,7 +440,7 @@ export function buildCity(canvas, posts, onPoint, onPick) {
   }).observe(canvas)
   new MutationObserver(awake).observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ['data-theme'],
+    attributeFilter: ['data-theme', 'class'],
   })
   media.addEventListener('change', awake)
   document.addEventListener('visibilitychange', awake)
@@ -455,6 +461,7 @@ export function buildCity(canvas, posts, onPoint, onPick) {
     pause(value) {
       frozen = value && last ? pose.slice() : null
       pause = value
+      document.documentElement.toggleAttribute('data-motion-paused', value)
       awake()
     },
   }
