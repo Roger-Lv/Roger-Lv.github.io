@@ -65,6 +65,6 @@ export function stage (canvas, draw, { fps = 30, playing = true, onChange } = {}
 
 export function inks (dark) {
   return dark
-    ? ['#ede3cb', '#88c5c0', '#dfaa79', '#b7acda']
-    : ['#292e2a', '#236269', '#945129', '#675580']
+    ? ['#f4eff8', '#93baff', '#ff855f', '#ba9afa']
+    : ['#191a25', '#345dc8', '#b23a19', '#7041ad']
 }

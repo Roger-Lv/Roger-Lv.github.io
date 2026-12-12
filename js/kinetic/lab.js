@@ -182,7 +182,28 @@ function fourier (terms) {
   }
 }
 
+function braid(q, compact){
+  const count=compact?72:144
+  return (ctx,t,colors)=>{
+    const tilt=.65+.46*Math.sin(t*.24),theta=t*.14
+    for(let i=0;i<count;i++){
+      const u=i/count
+      ctx.strokeStyle=colors[u<.5?1:2]
+      ctx.lineWidth=compact?1.4:1
+      ctx.globalAlpha=.25+.55*Math.pow(Math.cos(14*u+t),8)
+      ctx.beginPath()
+      for(let j=0;j<=420;j++){
+        const a=j/420*tau,b=q*a+u*1.7+.56*Math.sin(theta)
+        const radius=168+78*Math.cos(b)
+        const x=radius*Math.cos(2*a+theta),y=radius*Math.sin(2*a+theta),z=78*Math.sin(b)
+        ctx.lineTo(450+x,270-y*Math.cos(tilt)+z*Math.sin(tilt))
+      }
+      ctx.stroke()
+    }
+  }
+}
 const experiments = {
+  braid: ['绕管身圈数 q', 1, 9, 1, 3, braid, 'p = 2   /   T(p, q)'],
   lorenz: ['ρ', 22, 38, 1, 28, lorenz, 'σ = 10     β = 8/3'],
   diffusion: ['补给率 F', .024, .06, .001, .036, diffusion, 'Gray–Scott     k = 0.061'],
   flow: ['涡旋强度', 20, 230, 5, 140, flow, 'v(x, y)    ·    2 vortices'],
@@ -209,7 +230,7 @@ function change () {
   clock.reset()
 }
 function choose () {
-  current = Object.hasOwn(experiments, location.hash.slice(1)) ? location.hash.slice(1) : 'lorenz'
+  current = Object.hasOwn(experiments, location.hash.slice(1)) ? location.hash.slice(1) : 'braid'
   pointer = null
   const [label, min, max, step, value, , equation] = experiments[current]
   for (const link of root.querySelectorAll('nav a')) {

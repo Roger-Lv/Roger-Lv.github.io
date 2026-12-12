@@ -1,3 +1,4 @@
+import { score } from './score.js'
 import { stage, inks } from './stage.js'
 import { contours } from './terrain.js?v=isolines1'
 
@@ -15,6 +16,7 @@ const local = find('.atlas-local')
 const scales = [...root.querySelectorAll('[data-scale]')]
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const tau = Math.PI * 2
+let timeline=true
 const camera = { x: 0, y: 0, zoom: 1 }
 const fold = value => value.normalize('NFKC').toLowerCase()
 const shared = (a, b) => a.tags.filter(t => b.tags.includes(t))
@@ -140,12 +142,16 @@ function draw ({ ctx, width: w, height: h, dark }) {
   arrange(w,h)
   const ink = inks(dark)[0]
   const colors = dark
-    ? ['#9bd2cb','#ddb783','#b7b0de','#d8997a','#a6bf87','#c696a1']
-    : ['#135e63','#864b20','#5d517d','#9b402b','#415f3f','#74505b']
-  const paper = dark ? '#1a1b18' : '#fcfbf7'
+    ? ['#ff8867','#ffbf85','#b194ff','#7da4ff','#76d4ff','#df99bf']
+    : ['#aa391c','#914720','#6232bf','#3351ad','#08628e','#8f3163']
+  const paper = dark ? '#12141f' : '#ebeef5'
   const z = camera.zoom
   const small = w < 550
   const overview = z < .74 && !lens
+  if(timeline && !lens){
+    hits=score(ctx,w,h,plots,matches,selected,tag,colors,ink)
+    return
+  }
   const active = selected.related.filter(n => !tag || n.tags.includes(tag))
   const activeSet = new Set(lens || tag ? active : active.slice(0, 7))
   const project = p => ({
@@ -196,8 +202,8 @@ function draw ({ ctx, width: w, height: h, dark }) {
         circle(p,radius + i*3.2,color,true)
       }
       ctx.globalAlpha = 1
-      type(String(p.total.length),p.x,p.y+6,'18px Georgia',color)
-      type(p.name,p.x,p.y+radius+34,small?'13px Georgia':'17px Georgia',ink, w/2-10)
+      type(String(p.total.length),p.x,p.y+6,'18px DM',color)
+      type(p.name,p.x,p.y+radius+34,small?'13px DM':'17px DM',ink, w/2-10)
       hits.push({ ...p, plot:p, reach:radius+17 })
     }
     return
@@ -222,7 +228,7 @@ function draw ({ ctx, width: w, height: h, dark }) {
     if (z < 1.7) for (const p of plots) {
       const { x,y } = project(p)
       const baseline = y + p.radius*z + 21
-      type(p.name,x,baseline,small?'13px Georgia':'17px Georgia',colors[p.color])
+      type(p.name,x,baseline,small?'13px DM':'17px DM',colors[p.color])
       if (p.subject && !small) type(p.subject,x,baseline+17,'11px sans-serif')
     }
     hits = nodes.map(node => ({ ...project(node),node }))
@@ -283,7 +289,7 @@ function draw ({ ctx, width: w, height: h, dark }) {
     return glyphs.join('') + '…'
   }
   if (lens) {
-    ctx.font = '600 17px Georgia,serif'
+    ctx.font = '600 17px DM,sans-serif'
     type(shorten(selected.title,w-42), w/2, 32, ctx.font)
     type(selected.date + '   /   ' + selected.group, w/2, 54, '12px monospace', colors[selected.color])
     if (progress<.85) return
@@ -295,7 +301,7 @@ function draw ({ ctx, width: w, height: h, dark }) {
     if (small) {
       const entries = hits.filter(p => p!==center).slice(0,2)
       entries.forEach(({node},i) => {
-        ctx.font = '14px Georgia,serif'
+        ctx.font = '14px DM,sans-serif'
         const y = h-50+26*i
         type(shorten(node.title,w-28),w/2,y,ctx.font,colors[node.color])
         labels.push({node,x:6,y:y-17,w:w-12,h:24})
@@ -314,7 +320,7 @@ function draw ({ ctx, width: w, height: h, dark }) {
           ctx.strokeStyle = colors[node.color]
           bridge(p,{x:x-side*width/2,y},.05)
           ctx.globalAlpha = 1
-          ctx.font = '14px Georgia,serif'
+          ctx.font = '14px DM,sans-serif'
           type(shorten(node.title,width),x,y-4,ctx.font)
           type(tag || shared(node,selected)[0],x,y+16,'12px monospace',colors[node.color],width)
           labels.push({node,x:x-width/2,y:y-23,w:width,h:46})
@@ -334,7 +340,7 @@ function draw ({ ctx, width: w, height: h, dark }) {
     if (x<0 || x>w || y<0 || y>h || labels.length>=(small?5:11)) continue
     if (tag && node!==selected && !activeSet.has(node)) continue
     const detail = z >= 3.2
-    const font = node === selected ? '600 15px Georgia,serif' : '13px Georgia,serif'
+    const font = node === selected ? '600 15px DM,sans-serif' : '13px DM,sans-serif'
     ctx.font = font
     const limit = Math.min(w*.55,detail ? 214 : 144)
     const title = shorten(node.title,limit)
@@ -411,10 +417,12 @@ function neighbours () {
 function updateStatus () {
   const overview = camera.zoom < .74
   canvas.style.touchAction = !lens && camera.zoom>1 ? 'none' : 'pan-y'
-  local.textContent = lens ? '返回星图' : '查看关联'
+  local.textContent = lens ? (timeline?'返回时间谱':'返回星图') : '查看关联'
   const count = lens && selected ? selected.related.filter(n => !tag || n.tags.includes(tag)).length : 0
   status.textContent = !nodes.length ? '暂无匹配' : lens ? '直接关联 · ' + count + ' 篇'
     : overview ? plots.length + ' 区 · ' + matches.length + ' 篇' : '图中 ' + nodes.length + ' / ' + matches.length + ' 篇'
+  find('.chart-scales').hidden=timeline
+  all.parentElement.hidden=timeline
   for (const button of scales) {
     const level = overview ? .5 : camera.zoom < 1.65 ? 1 : camera.zoom < 3.2 ? 2 : 4
     button.setAttribute('aria-pressed', String(!lens && level === Number(button.dataset.scale)))
@@ -458,7 +466,7 @@ function filter () {
   matches = posts.filter(p => p.month <= cutoff && (!group.value || p.group === group.value) && p.text.includes(term))
   plots = groups.map((name, color) => {
     const total = matches.filter(n => n.group === name)
-    const members = all.checked || term || group.value ? total : total.slice(0, 16)
+    const members = timeline || all.checked || term || group.value ? total : total.slice(0, 16)
     return { name, color, members, total }
   }).filter(c => c.members.length)
   const shown = new Set(plots.flatMap(c => c.members))
@@ -474,6 +482,7 @@ function filter () {
 function zoom (target, anchor, immediate = false) {
   cancelAnimationFrame(zoomFrame)
   zoomFrame = 0
+  if (timeline) return
   if (lens) returnToMap()
   const z = clamp(target,.5,4)
   const start = { ...camera }
@@ -553,7 +562,7 @@ async function init () {
   local.onclick = () => lens ? returnToMap() : focusNode(selected)
   find('[data-reset]').onclick = reset
   canvas.addEventListener('wheel', e => {
-    if (!lens && (e.ctrlKey || e.metaKey || document.activeElement === canvas)) {
+    if (!timeline && !lens && (e.ctrlKey || e.metaKey || document.activeElement === canvas)) {
       e.preventDefault()
       const r = canvas.getBoundingClientRect()
       zoom(camera.zoom*Math.exp(-e.deltaY*.002), [e.clientX-r.left-r.width/2, e.clientY-r.top-r.height/2], true)
@@ -570,7 +579,7 @@ async function init () {
       const dx = e.clientX-drag.x, dy = e.clientY-drag.y
       if (!drag.moved && Math.hypot(dx,dy)<5) return
       drag.moved = true
-      if (lens || camera.zoom<.74) return
+      if (timeline || lens || camera.zoom<.74) return
       cancelAnimationFrame(zoomFrame)
       zoomFrame = 0
       const pad = camera.zoom*.5-.12
@@ -610,7 +619,22 @@ async function init () {
     else return
     e.preventDefault()
   })
+  for(const control of root.querySelectorAll('[data-mode]'))control.onclick=()=>{
+    timeline=control.dataset.mode==='score'
+    for(const b of root.querySelectorAll('[data-mode]'))b.setAttribute('aria-pressed',String(control===b))
+    const previous=selected
+    filter()
+    if(previous&&nodes.includes(previous))preview(previous)
+  }
   filter()
+  const pinned=new URLSearchParams(location.search).get('post')
+  if(pinned){
+    const normalize=url=>decodeURIComponent(url).normalize('NFC')
+    try{
+      const entry=posts.find(p=>normalize(p.url)===normalize(pinned))
+      if(entry)focusNode(entry)
+    }catch{}
+  }
 }
 init().catch(() => {
   root.classList.add('failed')
