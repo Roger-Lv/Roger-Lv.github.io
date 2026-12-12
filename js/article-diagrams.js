@@ -23,10 +23,10 @@
 
   const font = 'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
   const palettes = {
-    light: { paper: '#f8f9fd', node: '#e2ebff', ink: '#18213d', rule: '#8193bd', line: '#516990',
+    light: { paper: '#fcfbf7', node: '#e8f1ec', ink: '#213e39', rule: '#77958c', line: '#58746e',
       group: '#f3f2eb', groupRule: '#bcbfb1', note: '#f5ead1', noteInk: '#504630', noteRule: '#baa57a' },
-    dark: { paper: '#181c29', node: '#273650', ink: '#eff3ff', rule: '#799ccf', line: '#a4b7d5',
-      group: '#212534', groupRule: '#484f68', note: '#4b2d29', noteInk: '#ffe6df', noteRule: '#e68f76' }
+    dark: { paper: '#252824', node: '#2d423c', ink: '#e2eee6', rule: '#839d90', line: '#a5bab0',
+      group: '#2a2e29', groupRule: '#58665c', note: '#493f2c', noteInk: '#f1e5cd', noteRule: '#a59167' }
   }
 
   function configure (mode) {

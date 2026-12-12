@@ -195,11 +195,6 @@
     const options = Object.keys(regions).map(code => [code, names?.of(code) || code])
     options.sort((a, b) => a[1].localeCompare(b[1], 'en'))
     for (const [code, name] of options) picker.add(new Option(name + ' · ' + code, code))
-    for(const button of card.querySelectorAll('[data-country]'))button.onclick=()=>{
-      picker.value=button.dataset.country
-      picker.dispatchEvent(new Event('change'))
-      picker.focus({preventScroll:true})
-    }
     readPalette()
     figure.hidden = false
     sync()
