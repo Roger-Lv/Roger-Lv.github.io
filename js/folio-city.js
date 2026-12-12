@@ -1,126 +1,229 @@
-// A sheet of real articles. Each tower stays rigid as its local coordinate
-// frame travels from a cylindrical bend into one of three separated sections.
+// The archive railway. A station is a cross section of the viaduct, not a
+// screen coordinate. Towers, track and train share the same moving frame.
+const lots = 96
+const steps = lots * 3
+const tau = 2 * Math.PI
+const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n))
+const wrap = (n, limit) => ((n % limit) + limit) % limit
+
+// Re-sample by distance so that the smaller loops don't bunch up the buildings.
+function byDistance(path) {
+  const points = [],
+    lengths = [0]
+  let total = 0
+  for (let i = 0; i <= steps * 6; i++) {
+    const p = path(i / (steps * 6))
+    const q = points.at(-1)
+    if (q) {
+      total += Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2])
+      lengths.push(total)
+    }
+    points.push(p)
+  }
+  let j = 1
+  return Array.from({ length: steps + 1 }, (_, i) => {
+    const s = (total * i) / steps
+    while (j < lengths.length - 1 && s > lengths[j]) j++
+    const f = (s - lengths[j - 1]) / (lengths[j] - lengths[j - 1])
+    return points[j].map((v, k) => points[j - 1][k] * (1 - f) + v * f)
+  })
+}
+
+function geometry(posts) {
+  const items = []
+  // centre along / across / above, article, dimensions, material, ink
+  function box(s, y, z, id, w, d, h, material, ink = 0) {
+    items.push(s, y, z, id, w, d, h, material, ink)
+  }
+  for (let i = 0; i < steps; i++) {
+    box(i, 0, -1.2, -1, 1, 5.8, 1.2, 0) // arcade
+    box(i, 0, -1.34, -1, 1, 5.82, 0.15, -4) // lower string course
+    box(i, 2.27, 0, -1, 1, 1.11, 0.12, -1) // sleepers
+    for (const y of [1.98, 2.56]) box(i, y, 0.12, -1, 1, 0.075, 0.09, -2)
+    box(i, -2.69, 0, -1, 1, 0.13, 0.21, -3)
+  }
+  const palette = {
+    'AI Infrastructure': 0.67,
+    'AI Agents': 0.91,
+    'Cloud Native': 0.44,
+    'Language Models': 0.12,
+    Systems: 0.52,
+    Other: 0.25,
+  }
+  for (let i = 0; i < lots; i++) {
+    const start = Math.round((i * posts.length) / lots)
+    const end = Math.round(((i + 1) * posts.length) / lots)
+    const s = i * 3 + 1.5
+    if (end === start) continue
+    const pitch = 4.05 / (end - start)
+    for (let id = start; id < end; id++) {
+      const post = posts[id]
+      let seed = 1
+      for (const ch of post.url) seed = Math.imul(seed ^ ch.charCodeAt(0), 16777619)
+      const mix = (seed >>> 0) / 4294967296
+      const tone = (palette[post.group] ?? 0.32) + ((seed & 15) - 7) * 0.013
+      const y = -2.5 + (id - start + 0.5) * pitch
+      const w = 0.68 + ((seed >>> 11) & 7) * 0.03
+      const d = (0.68 + ((seed >>> 8) & 7) * 0.031) * pitch
+      const h =
+        0.28 +
+        Math.min(2.9, (post.tags.length * 0.22 + post.title.length * 0.012) * (0.45 + mix)) +
+        (mix > 0.91 ? 1.2 : 0)
+      box(s, y, 0, id, w, d, h, 1, tone)
+      if (mix > 0.51) box(s, y, h, id, w * 0.72, d * 0.72, 0.26, 2, tone)
+      if (mix > 0.91) {
+        box(s, y, h + 0.26, id, w * 0.47, d * 0.47, 0.36, 2, tone)
+        box(s, y, h + 0.62, id, 0.072, 0.065, 0.9, 3, tone)
+      }
+    }
+  }
+  // Four separately articulated carriages. The train uses absolute dimensions.
+  for (let i = 0; i < 4; i++) {
+    box(i, 2.27, 0.2, -1, 2.03, 0.81, 0.2, 4)
+    box(i, 2.27, 0.4, -1, 2.18, 1.01, 0.88, 5)
+    box(i, 2.27, 1.28, -1, 2.19, 1.035, 0.15, 6)
+    box(i, 2.27, 1.43, -1, 1.28, 0.71, 0.08, 7)
+  }
+  return new Float32Array(items)
+}
+
 const vertex = `#version 300 es
 precision highp float;
-layout(location=0) in vec3 origin;
-layout(location=1) in vec3 local;
-layout(location=2) in vec3 surface;
-layout(location=3) in vec4 info;
-uniform vec4 camera; // heading, pitch, bend (radians), separation
+layout(location=0) in vec3 unit;
+layout(location=1) in vec3 surface;
+layout(location=2) in vec4 origin;
+layout(location=3) in vec4 shape;
+layout(location=4) in float tone;
+uniform highp sampler2D path;
+uniform vec4 camera; // cos, sin of angle and elevation
 uniform vec4 frame;
-
-uniform float atlas;
-uniform float selected;
+uniform vec4 cars;
+uniform float selected, passenger, relief;
 out vec2 uv;
-out vec3 ink;
-out vec3 attrs;
-out float z;
+out float height;
+out float shading;
+out float along;
 flat out float number;
 flat out float kind;
 flat out float face;
-const float start=2.1;
-vec3 bend(vec3 p, vec3 offset,float layer) {
-  float d=max(0.,p.x-start);
-  float a=min(1.,d/5.)*camera.z;
-  float radius=5./max(camera.z,.0001);
-  float beyond=max(0.,d-5.);
-  vec2 t=vec2(cos(a),sin(a));
-  vec2 n=vec2(-t.y,t.x);
-  vec2 spine=vec2(min(start,p.x)+radius*sin(a),radius*(1.-cos(a))) + t*beyond;
-  vec2 section=spine+t*offset.x+n*(p.z+offset.z);
-  vec3 q=vec3(section.x,p.y+offset.y,section.y);
-  vec3 r=p+offset;
-  r.x-=layer*8.1;
-  r.y+=layer*.86;
-  r.z+=layer*4.54;
-  q=mix(q,r,camera.w);
-  return q;
-}
+flat out float ink;
+flat out float hit;
 void main(){
-  number=info.x;
-  kind=info.y;
+  kind=shape.w;
+  bool train=kind>=4.;
+  number=train ? passenger : origin.w;
   face=surface.z;
   uv=surface.xy;
-  float layer=info.z;
-  vec3 anchor=origin;
-  vec3 delta=local;
-  float hit=float(number>=0. && abs(number-selected)<.25);
-  if(kind>0.)delta.z+=.42*hit;
-  // The backing is tessellated, while the columns have one tangent per lot.
-  if(kind<=0.){anchor+=delta;delta=vec3(0.);}
-  vec3 q=bend(anchor,delta,layer);
-  q.z*=1.-.46*atlas;
-  float c=cos(camera.x),s=sin(camera.x);
-  float v=-s*q.x+c*q.y;
-  float up=cos(camera.y)*q.z-sin(camera.y)*v;
-  float depth=cos(camera.y)*v+sin(camera.y)*q.z;
-  vec2 xy=vec2(c*q.x+s*q.y,up)-frame.xy;
-  gl_Position=vec4(xy*frame.zw,-depth*.027,1.);
-  z=local.z;
-  attrs=vec3(info.w,hit,local.z+origin.z);
-
-  ink=vec3(q.x,q.y,q.z);
+  ink=tone;
+  float s=origin.x;
+  if(train) s=cars[int(s)];
+  if(kind<=0.) s+=unit.x+.5;
+  int i=int(s);
+  vec4 p=texelFetch(path,ivec2(0,i),0);
+  vec4 dir=texelFetch(path,ivec2(1,i),0);
+  if(fract(s)>0.){
+    p=mix(p,texelFetch(path,ivec2(0,i+1),0),fract(s));
+    dir=mix(dir,texelFetch(path,ivec2(1,i+1),0),fract(s));
+  }
+  vec2 tangent=normalize(dir.xy+vec2(.00001,0.));
+  vec2 normal=vec2(-tangent.y,tangent.x);
+  vec3 local=unit*shape.xyz;
+  local.y+=origin.y;
+  hit=float(number>=0. && abs(number-selected)<.1);
+  if(kind<=0.) local.x=0.;
+  else if(!train) local.x*=clamp(p.w-dir.w*local.y,.42,1.62);
+  height=local.z+origin.z;
+  vec3 q=vec3(p.xy+normal*local.y+tangent*local.x,p.z+local.x*dir.z);
+  q.z+=height*(kind>0. && !train ? relief : 1.);
+  if(kind>0. && !train) q.z+=hit*.66;
+  float v=camera.y*q.x+camera.x*q.y;
+  float up=camera.z*q.z+camera.w*v;
+  float depth=camera.w*q.z-camera.z*v;
+  vec2 xy=vec2(camera.x*q.x-camera.y*q.y,up)-frame.xy;
+  gl_Position=vec4(xy*frame.zw,-depth*.029,1.);
+  vec2 n=face<1.5 ? normal:tangent;
+  if(face==0. || face==3.) n=-n;
+  shading=clamp(.53+dot(n,vec2(-.81,-.59))*.36,.14,.91);
+  along=s;
 }`
 
 const fragment = `#version 300 es
 precision highp float;
 in vec2 uv;
-in vec3 ink;
-in vec3 attrs;
-in float z;
+in float height;
+in float shading;
+in float along;
 flat in float number;
 flat in float kind;
 flat in float face;
-uniform bool picking;
-uniform bool dark;
-uniform float light;
+flat in float ink;
+flat in float hit;
+uniform bool picking, dark;
+uniform float engine;
 out vec4 frag;
 void main(){
+  bool roof=face==4.;
+  bool side=face<2.;
+  float arch=length(vec2((fract(along/4.8)-.5)*2.3,max(0.,height+1.02)*1.62));
+  if(kind==0. && !roof && arch<1. && height<-.32) discard;
   if(picking){
     float id=number+1.;
     frag=vec4(mod(id,256.)/255.,floor(id/256.)/255.,0.,1.);
     return;
   }
-  vec3 paper=dark?vec3(.32,.35,.33):vec3(.92,.895,.815);
-  vec3 edge=dark?vec3(.07,.10,.105):vec3(.155,.222,.218);
-  vec3 gold=dark?vec3(1.,.70,.36):vec3(.82,.405,.125);
-  vec3 teal=dark?vec3(.46,.77,.76):vec3(.18,.455,.477);
-  vec2 aa=max(fwidth(uv),vec2(.0001));
-  vec2 dist=min(uv,1.-uv)/aa;
-  float line=1.-smoothstep(.0,1.15,min(dist.x,dist.y));
-  float h=attrs.x;
-  float beam=exp(-pow(abs(ink.x*.5+ink.y*.68-light)*.68,2.));
+  vec3 paper=dark?vec3(.82,.79,.68):vec3(1.,.961,.833);
+  vec3 edge=dark?vec3(.035,.08,.08):vec3(.091,.162,.166);
+  vec3 brass=dark?vec3(1.,.72,.33):vec3(.83,.46,.174);
+  vec3 teal=dark?vec3(.24,.60,.60):vec3(.16,.43,.45);
+  vec3 vermilion=vec3(.925,.176,.064);
+  vec2 dist=min(uv,1.-uv)/max(fwidth(uv),vec2(.0001));
+  float inset=min(dist.x,dist.y);
+  float line=1.-smoothstep(.0,.92,inset);
   vec3 col;
   if(kind<=0.){
-    col=face>3.?paper:mix(edge,paper,face<2.?.52:.22);
-    if(kind<-.5)col=mix(edge,teal,.64);
-    col=mix(col,edge,line*(face>3.?.12:.55));
-  }else{
-    float ochre=step(.89,h);
-    vec3 roof=mix(mix(paper,teal,.21+.59*h),gold,ochre);
-    if(h<.42)roof=mix(paper,vec3(.97,.91,.79),.42);
-    if(face>3.){
-      col=roof;
-      float inset=min(dist.x,dist.y);
-      col=mix(col,edge,.34*(1.-smoothstep(0.,.7,abs(inset-2.))));
-    }else{
-      float side=face<1.5?.23:.67;
-      col=mix(edge,roof,side*(.52+.48*min(1.,z*1.45)));
-      float band=abs(fract(z*3.2)-.5);
-      float grille=smoothstep(.22,.47,band)*smoothstep(0.,.2,1.-fwidth(z)*3.);
-      col=mix(col,edge,grille*.42);
-      float window=step(.54,fract(uv.x*4.))*step(.54,fract(z*3.2));
-      col=mix(col,roof,window*.29);
+    if(kind==0.){
+      col=roof?mix(paper,edge,.21):mix(edge,teal,shading*.56);
+      if(side){
+        if(height>-.19) col=mix(edge,paper,.36+.5*shading);
+        else if(height>-.27 || height< -1.1) col=brass;
+        else if(arch<1.2) col=mix(col,paper,.38);
+      }
+    } else if(kind== -1.) {
+      col=mix(edge,paper,.14+.36*step(.45,fract(along*1.5)));
+    } else if(kind== -4.) col=roof?mix(edge,teal,.38):mix(edge,brass,.52);
+    else col=kind== -2.?paper:brass;
+  }else if(kind>=4.){
+    col=edge;
+    if(kind==5.){
+      col=vermilion*(.78+.22*shading);
+      if(uv.y>.3 && uv.y<.82 && fract(uv.x*(side?5.:2.))>.14) col=mix(edge,paper,.14);
+      if(uv.y>.15 && uv.y<.25) col=paper;
     }
-    col=mix(col,edge,line*.69);
-    col=mix(col,vec3(1.,.85,.52),beam*(face>3.?.42:.14));
-    col=mix(col,face>3.?vec3(1.,.71,.27):gold,attrs.y*.95);
+    if(kind==6.) col=roof?mix(vermilion,brass,.18):edge;
+    if(kind==7.) col=roof?mix(paper,edge,.1+.25*step(.72,fract(uv.x*5.))):brass;
+    col=mix(col,edge,line*.36);
+  }else{
+    vec3 tile=ink>.815?mix(brass,vermilion,.14):mix(paper,teal,smoothstep(.18,.72,ink));
+    if(ink<.22)tile=paper;
+    if(kind==3.) col=edge;
+    else if(roof){
+      col=mix(tile,edge,.055+.13*(1.-smoothstep(.0,1.3,height)));
+      col=mix(col,edge,.32*(1.-smoothstep(.0,.65,abs(inset-1.8))));
+    }else{
+      col=mix(edge,tile,shading*(.43+.45*smoothstep(.0,1.3,height)));
+      float window=step(.42,fract(uv.x*3.))*step(.53,fract(height*3.2));
+      col=mix(col,edge,.43*step(.78,fract(height*3.2)));
+      col=mix(col,dark?vec3(1.,.795,.38):tile,window*(dark?.65:.37));
+    }
+    float dt=abs(along-engine);
+    col=mix(col,vec3(1.,.81,.37),.42*(1.-smoothstep(0.,9.,dt)));
+    col=mix(col,edge,line*.62);
+    col=mix(col,roof?vec3(1.,.73,.14):vermilion,hit*.95);
   }
   frag=vec4(col,1.);
 }`
 
-const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, n))
-export function buildCity(canvas, posts, onPoint, onPick) {
+export function buildCity(canvas, posts, onPoint, onPick, onPass, onDial) {
   const gl = canvas.getContext('webgl2', { alpha: true, antialias: true, powerPreference: 'low-power' })
   if (!gl) return
   const program = gl.createProgram()
@@ -140,97 +243,113 @@ export function buildCity(canvas, posts, onPoint, onPick) {
   gl.useProgram(program)
   const uniform = (name) => gl.getUniformLocation(program, name)
   const u = Object.fromEntries(
-    ['camera', 'frame', 'selected', 'dark', 'atlas', 'picking', 'light'].map((k) => [k, uniform(k)]),
+    ['camera', 'frame', 'selected', 'dark', 'relief', 'picking', 'engine', 'passenger', 'cars'].map((k) => [
+      k,
+      uniform(k),
+    ]),
   )
+  // One indexed cube per instance. No per-frame rebuilding of the city.
   const vertices = [],
     indices = []
-  // Quads carry local texture coordinates so small windows and engraved
-  // edges are resolved analytically, without thousands of DOM nodes.
-  function block(x, y, z, w, d, h, index, kind, layer, tone) {
-    const a = w / 2,
-      b = d / 2
-    const points = [
-      [-a, -b, 0],
-      [a, -b, 0],
-      [a, b, 0],
-      [-a, b, 0],
-      [-a, -b, h],
-      [a, -b, h],
-      [a, b, h],
-      [-a, b, h],
-    ]
-    const faces = [
-      [0, 1, 5, 4],
-      [2, 3, 7, 6],
-      [1, 2, 6, 5],
-      [3, 0, 4, 7],
-      [4, 5, 6, 7],
-    ]
-    if (kind <= 0) faces.push([0, 1, 2, 3])
-    for (const [face, ids] of faces.entries()) {
-      const start = vertices.length / 13
-      for (const [i, id] of ids.entries())
-        vertices.push(
-          x,
-          y,
-          z,
-          ...points[id],
-          i === 1 || i === 2 ? 1 : 0,
-          i > 1 ? 1 : 0,
-          face,
-          index,
-          kind,
-          layer,
-          tone,
-        )
-      indices.push(start, start + 1, start + 2, start, start + 2, start + 3)
+  const corners = [
+    [-0.5, -0.5, 0],
+    [0.5, -0.5, 0],
+    [0.5, 0.5, 0],
+    [-0.5, 0.5, 0],
+    [-0.5, -0.5, 1],
+    [0.5, -0.5, 1],
+    [0.5, 0.5, 1],
+    [-0.5, 0.5, 1],
+  ]
+  const faces = [
+    [0, 1, 5, 4],
+    [2, 3, 7, 6],
+    [1, 2, 6, 5],
+    [3, 0, 4, 7],
+    [4, 5, 6, 7],
+    [0, 1, 2, 3],
+  ]
+  for (const [face, ids] of faces.entries()) {
+    const start = vertices.length / 6
+    for (const [i, id] of ids.entries())
+      vertices.push(...corners[id], i === 1 || i === 2 ? 1 : 0, i > 1 ? 1 : 0, face)
+    indices.push(start, start + 1, start + 2, start, start + 2, start + 3)
+  }
+  const instances = geometry(posts)
+  function buffer(data, first, sizes) {
+    gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+    gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW)
+    let offset = 0
+    const stride = sizes.reduce((a, b) => a + b) * 4
+    for (const [i, size] of sizes.entries()) {
+      gl.enableVertexAttribArray(i + first)
+      gl.vertexAttribPointer(i + first, size, gl.FLOAT, false, stride, offset)
+      if (first) gl.vertexAttribDivisor(i + first, 1)
+      offset += size * 4
     }
   }
-  const cols = 27,
-    rows = Math.ceil(posts.length / cols)
-  // Newest first. A fixed number of columns keeps the three sheets aligned.
-  for (let i = 0; i < cols; i++) {
-    const layer = Math.floor(i / 9) - 1
-    const x = i - 13
-    block(x, 0, -0.25, 0.997, 15.4, 0.25, -1, 0, layer, 0)
-    block(x, 0, -0.39, 0.997, 15.32, 0.12, -1, -1, layer, 0)
-    block(x, 0, -0.6, 0.997, 15.18, 0.18, -1, 0, layer, 0)
-    for (let j = 0; j < rows; j++) {
-      const id = i * rows + j
-      if (id >= posts.length) continue
-      const post = posts[id]
-      let n = 1
-      for (const ch of post.url) n = Math.imul(n ^ ch.charCodeAt(0), 16777619)
-      const tone = (n >>> 0) / 4294967296
-      const ratio = 14.6 / rows
-      const y = (j - (rows - 1) / 2) * ratio
-      const w = 0.64 + ((n >>> 11) & 7) * 0.027
-      const d = (0.62 + ((n >>> 8) & 7) * 0.032) * ratio
-      const height =
-        0.19 +
-        Math.min(2.9, post.tags.length * 0.22 + post.title.length * 0.011) * (0.48 + tone * 0.84) +
-        (tone > 0.936 ? 1.12 : 0)
-      const h = height * (1 - 0.42 * Math.exp(-Math.pow((x - 5) / 2, 2)))
-      block(x, y, 0, w, d, h, id, 1, layer, tone)
-      if (tone > 0.63) block(x, y, h, w * 0.68, d * 0.68, 0.12 + tone * 0.22, id, 1, layer, tone)
-    }
-  }
-  const mesh = gl.createBuffer()
-  gl.bindBuffer(gl.ARRAY_BUFFER, mesh)
-  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(vertices), gl.STATIC_DRAW)
-  let offset = 0
-  for (const [i, size] of [3, 3, 3, 4].entries()) {
-    gl.enableVertexAttribArray(i)
-    gl.vertexAttribPointer(i, size, gl.FLOAT, false, 52, offset)
-    offset += size * 4
-  }
-  const elements = gl.createBuffer()
-  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, elements)
-  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint32Array(indices), gl.STATIC_DRAW)
-  const count = indices.length
-  vertices.length = indices.length = 0
+  buffer(new Float32Array(vertices), 0, [3, 3])
+  buffer(instances, 2, [4, 4, 1])
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gl.createBuffer())
+  gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW)
   gl.enable(gl.DEPTH_TEST)
   gl.clearColor(0, 0, 0, 0)
+  const rails = [
+    byDistance((f) => {
+      const x = Math.sin(tau * f),
+        y = Math.cos(tau * f),
+        k = 1 + 0.55 * y * y
+      return [(16.7 * x) / k, (22 * x * y) / k, 3.35 * y]
+    }),
+    byDistance((f) => [
+      -10.2 * Math.sin(2.42 * tau * f + 0.65),
+      -8.5 * Math.cos(2.42 * tau * f + 0.65),
+      17 * (f - 0.5),
+    ]),
+    byDistance((f) => [15 * Math.sin(tau * f), 15 * Math.cos(tau * f), 0]),
+  ]
+  // A two-texel frame holds position, local spacing, tangent, slope and
+  // curvature. All parts meet exactly at the same joints in every shot.
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture())
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA32F, 2, steps + 1)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST)
+  const route = new Float32Array((steps + 1) * 8)
+  const distance = new Float32Array(steps + 1)
+  let previousCoil, previousDial
+  function track(coil, dial) {
+    if (coil === previousCoil && dial === previousDial) return
+    previousCoil = coil
+    previousDial = dial
+    for (let j = 0; j <= steps; j++) {
+      const k = j * 8
+      for (let n = 0; n < 3; n++)
+        route[k + n] = (1 - coil - dial) * rails[0][j][n] + coil * rails[1][j][n] + dial * rails[2][j][n]
+    }
+    for (let k = 0; k < route.length; k += 8) {
+      const a = Math.max(0, k - 8),
+        b = Math.min(steps * 8, k + 8)
+      const dx = route[b] - route[a],
+        dy = route[b + 1] - route[a + 1]
+      const len = Math.max(0.001, Math.hypot(dx, dy))
+      route[k + 3] = (len * 24) / (b - a)
+      route[k + 4] = dx / len
+      route[k + 5] = dy / len
+      route[k + 6] = clamp((route[b + 2] - route[a + 2]) / len, -0.48, 0.48)
+    }
+    let px, py
+    for (let k = 0; k < route.length; k += 8) {
+      const a = Math.max(0, k - 8),
+        b = Math.min(steps * 8, k + 8)
+      route[k + 7] = ((route[a + 4] * route[b + 5] - route[a + 5] * route[b + 4]) * 24) / (b - a)
+      const x = route[k] - 2.27 * route[k + 5],
+        y = route[k + 1] + 2.27 * route[k + 4]
+      if (k) distance[k / 8] = distance[k / 8 - 1] + Math.hypot(x - px, y - py)
+      px = x
+      py = y
+    }
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 2, steps + 1, gl.RGBA, gl.FLOAT, route)
+  }
   let aspect = 1,
     visible = false,
     last = 0,
@@ -246,73 +365,94 @@ export function buildCity(canvas, posts, onPoint, onPick) {
     px = 0,
     py = 0,
     hover = 0
-  let pose = [0.46, 0.64, 1.04, 0, 0],
-    speed = [0, 0, 0, 0, 0]
-  const media = matchMedia('(prefers-reduced-motion: reduce)')
-  const isStill = () => pause
+  // Heading, elevation, coil weight and dial weight. The remainder is the loop.
+  const shots = [
+    [-0.28, 0.765, 0, 0],
+    [-0.13, 0.37, 1, 0],
+    [0, Math.PI / 2, 0, 1],
+  ]
+  const pose = shots[0].slice(),
+    speed = [0, 0, 0, 0]
+  let progress = 0.369,
+    pinned = -1,
+    held = false
   function aim() {
-    const shots = [
-      [0.61, 0.48, 1.98, 0, 0],
-      [0.81, 0.36, 0, 1, 0],
-      [0.3, 1.11, 0.17, 0, 1],
-    ]
     const target = shots[mode].slice()
     target[0] += turn
-    if (!isStill()) {
-      target[0] += px * 0.19 + 0.057 * Math.sin(t * 0.42) + scroll * 0.32
-      target[1] += py * 0.1 + scroll * 0.14
-      if (mode === 0) target[2] += 0.105 * Math.sin(t * 0.57) + scroll * 0.43
+    if (!pause) {
+      target[0] += px * 0.18 + 0.055 * Math.sin(t * 0.4) + scroll * 0.44
+      if (mode !== 2) target[1] += py * 0.12 + 0.027 * Math.sin(t * 0.57) - scroll * 0.19
     }
     return target
   }
-
-  // Match framing to the folded silhouette, independent of DPR or orientation.
-  function fit([yaw, pitch, bend, split, plan]) {
+  // Use the actual outer edges and skyline as the camera's framing guides.
+  function fit([yaw, pitch]) {
     const c = Math.cos(yaw),
       s = Math.sin(yaw),
       a = Math.sin(pitch),
       b = Math.cos(pitch)
+    gl.uniform4f(u.camera, c, s, b, a)
     let l = Infinity,
       r = -l,
       top = -l,
       bottom = l
-    for (let i = 0; i < 27; i++) {
-      const x = i - 13
-      const d = Math.max(0, x - 2.1)
-      const theta = Math.min(1, d / 5) * bend
-      const rad = 5 / Math.max(0.0001, bend)
-      const ca = Math.cos(theta),
-        sa = Math.sin(theta),
-        end = Math.max(0, d - 5)
-      const u = Math.min(2.1, x) + rad * sa + ca * end
-      const z = rad * (1 - ca) + sa * end
-      const layer = Math.floor(i / 9) - 1
-      for (const y of [-7.7, 7.7])
-        for (const h of [-0.6, 2.65]) {
-          const X = (u - sa * h) * (1 - split) + (x - layer * 8.1) * split
-          const Y = y + layer * 0.86 * split
-          const Z = ((z + ca * h) * (1 - split) + (h + layer * 4.54) * split) * (1 - 0.46 * plan)
-          const x1 = c * X + s * Y,
-            y1 = a * (s * X - c * Y) + b * Z
-          l = Math.min(l, x1)
-          r = Math.max(r, x1)
-          top = Math.max(top, y1)
-          bottom = Math.min(bottom, y1)
-        }
+    for (let k = 0; k < route.length; k += 16) {
+      const x = route[k],
+        y = route[k + 1],
+        z = route[k + 2]
+      const dx = -route[k + 5] * 2.94,
+        dy = route[k + 4] * 2.94
+      const across = c * x - s * y,
+        up = (s * x + c * y) * a + z * b
+      const w = Math.abs(c * dx - s * dy),
+        h = Math.abs(s * dx + c * dy) * a
+      l = Math.min(l, across - w)
+      r = Math.max(r, across + w)
+      top = Math.max(top, up + h + 4.35 * b)
+      bottom = Math.min(bottom, up - h - 1.24 * b)
     }
-    const k = Math.min(1.92 / (r - l + 1), 1.9 / (top - bottom + 0.85) / aspect)
-    gl.uniform4f(u.frame, (l + r) * 0.5, (top + bottom) * 0.5, k, k * aspect)
+    const scale = Math.min(1.94 / (r - l), 1.91 / (top - bottom) / aspect)
+    gl.uniform4f(u.frame, (l + r) * 0.5, (top + bottom) * 0.5, scale, scale * aspect)
   }
+  const cars = new Float32Array(4)
+  function carriageAt(d) {
+    let lo = 0,
+      hi = steps
+    while (hi - lo > 1) {
+      const mid = (hi + lo) >> 1
+      if (distance[mid] < d) lo = mid
+      else hi = mid
+    }
+    return lo + (d - distance[lo]) / Math.max(0.0001, distance[hi] - distance[lo])
+  }
+  let passenger = -1
   function paint(pick = false) {
+    const coil = pose[2],
+      dial = pose[3],
+      loop = 1 - coil - dial
+    track(coil, dial)
+    // Keep the first carriage aligned to its article through a change of
+    // topology. Place the trailers by distance along the outer rail.
+    cars[0] = progress * steps
+    const k = Math.min(steps - 1, Math.floor(cars[0]))
+    const lead = distance[k] + (cars[0] - k) * (distance[k + 1] - distance[k])
+    for (let i = 1; i < 4; i++) cars[i] = carriageAt(wrap(lead - 2.39 * i, distance[steps]))
+    const id = Math.min(posts.length - 1, Math.floor(progress * posts.length))
+    if (passenger !== id && !pick) {
+      passenger = id
+      onPass(id)
+    }
+    if (!pick) onDial(dial > 0.92 ? progress * tau - pose[0] : null)
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT)
-    gl.uniform4fv(u.camera, pose.slice(0, 4))
-    gl.uniform1f(u.atlas, pose[4])
-    gl.uniform1f(u.selected, selected)
+    fit(pose)
+    gl.uniform4fv(u.cars, cars)
+    gl.uniform1f(u.passenger, id)
+    gl.uniform1f(u.engine, cars[0])
+    gl.uniform1f(u.relief, 1 - 0.64 * dial - 1.65 * (loop * coil + loop * dial + coil * dial))
+    gl.uniform1f(u.selected, selected < 0 ? pinned : selected)
     gl.uniform1i(u.dark, document.documentElement.dataset.theme === 'dark')
     gl.uniform1i(u.picking, pick)
-    gl.uniform1f(u.light, ((t * 2.4 + 14) % 38) - 19)
-    fit(pose)
-    gl.drawElements(gl.TRIANGLES, count, gl.UNSIGNED_INT, 0)
+    gl.drawElementsInstanced(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0, instances.length / 9)
   }
   function awake() {
     if (!raf) raf = requestAnimationFrame(tick)
@@ -327,7 +467,7 @@ export function buildCity(canvas, posts, onPoint, onPick) {
       gl.isContextLost()
     )
       return
-    const still = isStill()
+    const still = pause
     // Rotate at display rate during a cut. Use a lighter clock while idle.
     if (!still && !drag && now - last < 31 && speed.every((s) => Math.abs(s) < 0.13)) {
       awake()
@@ -335,22 +475,31 @@ export function buildCity(canvas, posts, onPoint, onPick) {
     }
     const dt = Math.min(0.04, (now - last) / 1000)
     last = now
-    if (!still) t += dt
+    if (!still && !held && selected < 0) {
+      t += dt
+      progress = (progress + dt / 42) % 1
+    }
     const target = still && frozen ? frozen : aim()
     // Exact critically damped response. Rapid reversals keep current velocity.
-    const omega = drag ? 28 : 13
+    const omega = drag ? 28 : 9
     for (let i = 0; i < pose.length; i++) {
       const delta = pose[i] - target[i]
       const e = Math.exp(-omega * dt)
       const w = speed[i] + omega * delta
       pose[i] = still ? target[i] : target[i] + (delta + w * dt) * e
       speed[i] = still ? 0 : (speed[i] - omega * w * dt) * e
+      // Stop updating the path texture once the new track has settled,
+      // even though the camera continues drifting on the other two axes.
+      if (Math.abs(speed[i]) < 0.001 && Math.abs(pose[i] - target[i]) < 0.0001) {
+        pose[i] = target[i]
+        speed[i] = 0
+      }
     }
     paint()
-    if (!still) awake()
+    if (!still && ((!held && selected < 0) || drag || speed.some((v) => Math.abs(v) > 0.001))) awake()
   }
   function resize() {
-    const scale = Math.min(devicePixelRatio, 2, 1200 / Math.max(1, canvas.clientWidth))
+    const scale = Math.min(Math.max(1.4, devicePixelRatio), 2, 1200 / Math.max(1, canvas.clientWidth))
     canvas.width = Math.max(1, Math.round(canvas.clientWidth * scale))
     canvas.height = Math.max(1, Math.round(canvas.clientHeight * scale))
     aspect = canvas.width / canvas.height
@@ -374,7 +523,10 @@ export function buildCity(canvas, posts, onPoint, onPick) {
   gl.bindFramebuffer(gl.FRAMEBUFFER, null)
   // Use an ID pass on settled pointer positions, never a readback in the
   // animation loop. The nearest visible facade owns its click.
+  let hoverX, hoverY
   function hit(e) {
+    hoverX = e.clientX
+    hoverY = e.clientY
     const box = canvas.getBoundingClientRect()
     const x = Math.floor(((e.clientX - box.left) * canvas.width) / box.width)
     const y = canvas.height - 1 - Math.floor(((e.clientY - box.top) * canvas.height) / box.height)
@@ -388,15 +540,20 @@ export function buildCity(canvas, posts, onPoint, onPick) {
     const id = p[0] + 256 * p[1] - 1
     selected = posts[id] ? id : -1
     paint()
-    onPoint(selected)
+    onPoint(selected, y < canvas.height * 0.38)
+    awake()
     return selected
   }
   canvas.addEventListener('pointermove', (e) => {
     if (drag) {
       const dx = (e.clientX - drag.x) / canvas.clientWidth
       frozen = null
-      turn = clamp(drag.turn + dx * 1.9, -1.14, 1.14)
-      if (Math.abs(dx) > 0.013) drag.moved = true
+      turn = clamp(drag.turn + dx * 3.8, -Math.PI, Math.PI)
+      if (Math.abs(dx) > 0.013 && !drag.moved) {
+        drag.moved = true
+        selected = -1
+        onPoint(-1)
+      }
       awake()
       return
     }
@@ -409,7 +566,8 @@ export function buildCity(canvas, posts, onPoint, onPick) {
   canvas.onpointerdown = (e) => {
     if (e.button !== 0 || !e.isPrimary) return
     clearTimeout(hover)
-    drag = { x: e.clientX, turn, moved: false }
+    const sameSpot = Math.hypot(e.clientX - hoverX, e.clientY - hoverY) < 3
+    drag = { x: e.clientX, turn, moved: false, id: sameSpot ? selected : -1 }
     canvas.setPointerCapture(e.pointerId)
   }
   canvas.onlostpointercapture = () => {
@@ -417,7 +575,7 @@ export function buildCity(canvas, posts, onPoint, onPick) {
   }
   canvas.onpointerup = (e) => {
     if (drag && !drag.moved) {
-      const id = hit(e)
+      const id = drag.id >= 0 ? drag.id : hit(e)
       if (id >= 0) onPick(id)
     }
     drag = null
@@ -430,6 +588,12 @@ export function buildCity(canvas, posts, onPoint, onPick) {
     awake()
   }
   function scrollUpdate() {
+    clearTimeout(hover)
+    if (selected >= 0) {
+      selected = -1
+      onPoint(-1)
+      awake()
+    }
     scroll = clamp(scrollY / Math.max(1, innerHeight), 0, 1)
   }
   addEventListener('scroll', scrollUpdate, { passive: true })
@@ -442,7 +606,6 @@ export function buildCity(canvas, posts, onPoint, onPick) {
     attributes: true,
     attributeFilter: ['data-theme', 'class'],
   })
-  media.addEventListener('change', awake)
   document.addEventListener('visibilitychange', awake)
   document.addEventListener('close', awake, true)
   canvas.addEventListener('webglcontextlost', (e) => {
@@ -452,6 +615,16 @@ export function buildCity(canvas, posts, onPoint, onPick) {
   })
 
   return {
+    hold(value) {
+      held = value
+      awake()
+    },
+    seek(id) {
+      progress = (id + 0.5) / posts.length
+      pinned = id
+      selected = -1
+      awake()
+    },
     shot(i) {
       mode = i
       turn = 0
@@ -460,6 +633,7 @@ export function buildCity(canvas, posts, onPoint, onPick) {
     },
     pause(value) {
       frozen = value && last ? pose.slice() : null
+      if (!value) pinned = -1
       pause = value
       document.documentElement.toggleAttribute('data-motion-paused', value)
       awake()
