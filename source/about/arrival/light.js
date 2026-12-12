@@ -61,11 +61,13 @@ void main() {
   vec2 p=vec2(coord.x*aspect,coord.y);
   vec2 q=(p-center)/size;
   bool tall=aspect<=1.;
+  // Let the paper darken through a wide band of warm shadow. The nearest
+  // pixels start first, without a bright shock front or a hard circular edge.
   float edge=length((p-source.xy)/vec2(aspect,1.));
-  float shock=phase*3.1-edge;
-  float cover=smoothstep(-.13,.15,shock);
+  float dusk=phase-.18*smoothstep(.0,1.05,edge);
+  float cover=smoothstep(.0,.39,dusk);
   if(cover<.001){outColor=vec4(0.);return;}
-  float ignite=smoothstep(.12,.74,phase);
+  float ignite=smoothstep(.28,.86,phase);
   vec2 view=(p-vec2(aspect*(tall?.5:.54),tall?.41:.56))
      /vec2(1.777,1.)/max(aspect/1.777,1.);
   view*=.93+.065*ignite;
@@ -111,11 +113,12 @@ void main() {
     vec3 fire=combustion(p,heat,1.77);
     fire+=.56*combustion(p*1.72+.3,heat+.06,2.86);
     fire+=vec3(.27,.037,.005)*exp(-abs(base-p.y)*5.);
-    c+=fire*ignite*fade*(1.-underTitle*.87);
+    c+=fire*ignite*fade*(1.-underTitle*.87)*.78;
   }
   c+=vec3(.03,.07,.135)*exp(-sq((q.x-.31)*4.)-sq((q.y-.035)*3.))*ignite;
   c*=1.-.70*smoothstep(.42,.75,length(coord-.5));
-  c+=vec3(1.,.36,.09)*(.27*exp(-abs(shock-.045)*42.)+.34*exp(-abs(shock-.025)*180.));
+  vec3 twilight=mix(vec3(.27,.19,.14),vec3(.075,.086,.13),smoothstep(.05,.35,dusk));
+  c=mix(twilight,c,smoothstep(.10,.48,dusk));
   c+=vec3(.01)*(rand(gl_FragCoord.xy)-.5);
   outColor=vec4(c*cover,cover);
 }`
@@ -170,14 +173,14 @@ void main(){
   vec3 human=textureLod(photo,anchor,0.).rgb;
   float seed=rand(uv*1305.), dust=rand(uv.yx*515.+.2);
   float band=rand(floor(uv*vec2(24.,103.)));
-  float along=phase*1.54-uv.y*.34-uv.x*.08;
-  float mixIn=smoothstep(.025,.91,along+.12*(band-.5));
+  float along=(phase-.14)*1.75-uv.y*.34-uv.x*.08;
+  float mixIn=smoothstep(.025,.91,along+.08*(band-.5));
   float disperse=sin(mixIn*3.14159265);
   float change=smoothstep(.06,.97,along-.06+seed*.11);
   // Fade the voids of the scan into the corona at the shoulders. Keep
   // the dark eye sockets opaque so the beams originate inside the face.
   float edge=smoothstep(.12,.35,abs(uv.x-.51))+.35*smoothstep(.47,.69,uv.y);
-  opacity=mix(1.,smoothstep(.04,.075+.23*edge,l),change);
+  opacity=smoothstep(.015,.16,phase)*mix(1.,smoothstep(.04,.075+.23*edge,l),change);
   if(opacity<.01){
     gl_Position=vec4(3.,3.,2.,1.);gl_PointSize=1.;return;
   }
@@ -188,8 +191,8 @@ void main(){
   // Lift horizontal shards first, then let individual samples peel off the
   // shards along a rotating field. Reversal retraces the same trajectories.
   vec2 shift=turn(5.4*mixIn+TAU*seed+uv.y*6.1)*vec2(.23+.16*dust,0.);
-  shift*=.045+.47*dust*dust;
-  shift+=vec2((band-.5)*.27,-.073-.13*(1.-uv.y));
+  shift*=.035+.36*dust*dust;
+  shift+=vec2((band-.5)*.19,-.053-.10*(1.-uv.y));
   shift+=turn(mixIn*1.7-.85)*(uv-.5)*.13;
   vec2 pixel=mix(origin,destination,mixIn)+size*shift*disperse;
   float shed=smoothstep(.65,.94,uv.x)*smoothstep(.69,1.,dust);
@@ -210,8 +213,8 @@ void main(){
   alien*=1.-smoothstep(.89,1.,flight)*shed;
   alien*=smoothstep(0.,.1,uv.y+.015)*(1.-smoothstep(.92,1.,uv.y));
   pigment=mix(human,alien,change);
-  pigment+=amber*sweep*(.06+l)*2.;
-  pigment+=disperse*(.17+1.25*pow(seed,7.))*mix(amber,vec3(.3,.84,1.),step(.84,dust));
+  pigment+=amber*sweep*(.06+l)*.85;
+  pigment+=disperse*(.13+.88*pow(seed,7.))*mix(amber,vec3(.3,.84,1.),step(.84,dust));
 }`
 const phosphor = `#version 300 es
 precision highp float;
@@ -249,12 +252,12 @@ out vec4 color;
 void main(){
   float r=length(uv);
   float x=abs(uv.x),y=abs(uv.y);
-  float k=smoothstep(.58+.045*side,.90,phase);
-  float strike=exp(-sq((phase-.885-side*.02)*15.));
+  // Grow a warm glow first. A separate, slower envelope opens the beams.
+  float k=smoothstep(.72+.02*side,1.,phase);
   float beam=exp(-y*1040.)+.27*exp(-y*172.);
-  float intensity=.88+.16*sin(time*3.1+side)+strike*1.35;
-  float distanceFade=exp(-x*(5.4-strike*2.7));
-  vec3 c=vec3(1.,.063,.009)*beam*distanceFade;
+  float intensity=.60+.055*sin(time*1.9+side);
+  float distanceFade=exp(-x*5.8)*smoothstep(.80,1.,phase);
+  vec3 c=vec3(1.,.17,.026)*beam*distanceFade;
   c+=vec3(1.,.24,.022)*(.76*exp(-r*31.)+1.6*exp(-r*116.));
   c+=vec3(1.,.72,.31)*exp(-sq(r*128.))*2.1;
   c+=vec3(.12,.43,1.)*.3*exp(-y*620.)*exp(-x*8.);
@@ -388,7 +391,7 @@ export function projection(gl, images) {
       gl.disable(gl.DEPTH_TEST)
       if (phase > 0.2) {
         gl.blendFunc(gl.ONE, gl.ONE)
-        if (phase > 0.58) lasers(state, gl.TRIANGLES, 6)
+        if (phase > 0.72) lasers(state, gl.TRIANGLES, 6)
         sparks(state, gl.POINTS, state.aspect > 1 ? 835 : 355)
       }
     },
