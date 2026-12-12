@@ -118,35 +118,73 @@ if (atlas) {
   }).observe(title, { childList: true })
 }
 
-// Three camera positions on one geometry. The old contour field remains
-// available when the browser cannot create a WebGL 2 context.
+// All views use the same articles and one timeline, including when paused.
+// The contour illustration remains available on clients without WebGL 2.
 async function city() {
   const [{ buildCity }] = await Promise.all([
     import('./folio-city.js' + new URL(import.meta.url).search),
     catalogue(),
   ])
   const scene = node('section', 'city-view')
-  scene.setAttribute('aria-label', 'Folding article map')
+  scene.setAttribute('aria-label', 'Archive railway')
+  const model = node('div', 'city-stage')
   const canvas = node('canvas', 'city-model')
   canvas.setAttribute('aria-hidden', 'true')
   const caption = node('div', 'city-caption')
-  const label = node('output', 'city-coordinate')
   const entry = button(
     'city-entry',
     'Explore article layers',
     layerIcon + '<span>' + posts.length + ' articles</span>',
     () => openStack(),
   )
-  const modes = node('div', 'city-shots')
-  const labels = ['Fold', 'Split', 'Plan']
+
+  const clock = node('div', 'city-clock')
+  const month = node('span', 'city-month')
+  const year = node('span', 'city-year')
+  const hand = node('span', 'city-hand')
+  const stamp = new Intl.DateTimeFormat('en-US', { month: 'short', timeZone: 'UTC' })
   let active = 0,
+    passing = 0,
+    pinned = -1,
     paused = reduced.matches
+  const station = button('city-station', 'Open the current article', '', () => openStack(posts[passing].url))
+  station.append(month, year)
+  clock.append(hand, station)
+  clock.hidden = true
+  const label = button('city-coordinate', 'Open article', '', () => {
+    if (pinned >= 0) openStack(posts[pinned].url)
+  })
+  const date = node('span', 'city-date')
+  const title = node('span', 'city-title')
+  label.append(date, title)
+  label.hidden = true
+
+  const timeline = node('div', 'city-timeline')
+  const range = node('input', 'city-rail')
+  range.type = 'range'
+  range.min = 0
+  range.max = posts.length - 1
+  range.setAttribute('aria-label', 'Choose an article by publication date')
+  range.title = 'Drag to explore articles by date'
+  for (const [id, post] of posts.entries()) {
+    if (!id || post.date.slice(0, 7) === posts[id - 1].date.slice(0, 7)) continue
+    const mark = node('i', 'city-tick')
+    mark.style.left = (id / posts.length) * 100 + '%'
+    timeline.append(mark)
+  }
+  timeline.append(range)
+  const modes = node('div', 'city-shots')
   function setShot(i) {
     controls.forEach((b, j) => b.setAttribute('aria-pressed', String(i === j)))
     renderer.shot(i)
   }
-  const controls = labels.map((name, i) =>
-    button('city-step', ['Fold the city', 'Separate the layers', 'View from above'][i], name, () => {
+  const views = [
+    ['Loop', 'Trace the infinite loop', 'M12 12C8 5 2 5 2 12s6 7 10 0 10-7 10 0-6 7-10 0Z'],
+    ['Coil', 'Climb the archive spiral', 'M4 7c-3-6 16-6 16-1S4 9 4 13s16 2 16-2S4 13 4 18c0 4 16 4 16-1'],
+    ['Dial', 'Browse the time dial', 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 5v7l5 2'],
+  ]
+  const controls = views.map(([name, hint, path], i) =>
+    button('city-step', hint, ico(path) + name, () => {
       active = i
       setShot(i)
     }),
@@ -156,29 +194,76 @@ async function city() {
     toggle.innerHTML = paused ? ico('M7 4v16l12-8Z') : ico('M8 5v14M16 5v14')
     toggle.title = paused ? 'Play' : 'Pause'
     toggle.setAttribute('aria-label', toggle.title)
+    if (!paused) pinned = -1
     renderer.pause(paused)
+    showArticle(-1)
   }
   const toggle = button('city-pause', 'Pause', '', () => {
     paused = !paused
     transport()
   })
+
+  function showArticle(hover, above = false) {
+    const id = hover < 0 ? pinned : hover
+    label.hidden = id < 0
+    canvas.style.cursor = hover < 0 ? 'grab' : 'pointer'
+    if (id < 0) return
+    const post = posts[id]
+    label.classList.toggle('above', above)
+    date.textContent = post.date
+    title.textContent = post.title
+    // A hover is only a preview. A date chosen on the rail stays clickable.
+    label.disabled = hover >= 0
+    label.setAttribute('aria-label', 'Open ' + post.title)
+  }
+  function pass(id) {
+    passing = id
+    const post = posts[id]
+    if (range.valueAsNumber !== id) range.value = id
+    range.setAttribute('aria-valuetext', post.date + ' ' + post.title)
+    if (year.textContent !== post.date.slice(0, 4)) year.textContent = post.date.slice(0, 4)
+    const text = stamp.format(new Date(post.date))
+    if (month.textContent !== text) month.textContent = text
+  }
+
   const renderer = buildCity(
     canvas,
     posts,
-    (id) => {
-      label.hidden = id < 0
-      canvas.style.cursor = id < 0 ? 'grab' : 'pointer'
-      if (id >= 0) label.textContent = posts[id].title
-    },
+    showArticle,
     (id) => openStack(posts[id].url),
+    pass,
+    (angle) => {
+      if (clock.hidden !== (angle === null)) clock.hidden = angle === null
+      if (angle !== null) hand.style.transform = 'rotate(' + angle + 'rad)'
+    },
   )
   if (!renderer) {
     root.classList.add('folio-fallback')
     return
   }
-  label.hidden = true
+  range.oninput = () => {
+    pinned = range.valueAsNumber
+    if (!paused) {
+      paused = true
+      transport()
+    }
+    renderer.seek(pinned)
+    showArticle(-1)
+    pass(pinned)
+  }
+  range.onkeydown = (event) => {
+    if (event.key === 'Enter') openStack(posts[range.valueAsNumber].url)
+  }
+  function holdStation() {
+    renderer.hold(station.matches(':hover, :focus-visible') || range.matches(':focus-visible'))
+  }
+  for (const e of ['focus', 'blur', 'pointerenter', 'pointerleave']) {
+    station.addEventListener(e, holdStation)
+    range.addEventListener(e, holdStation)
+  }
   caption.append(entry, modes, toggle)
-  scene.append(canvas, caption, label)
+  model.append(canvas, clock, label)
+  scene.append(model, timeline, caption)
   first.after(scene)
   root.classList.add('has-city')
   setShot(0)
@@ -198,14 +283,6 @@ async function city() {
     })
     link.addEventListener('blur', () => setShot(active))
   }
-  const portrait = $('.profile-portrait')
-  if (portrait)
-    scene.onpointermove = (e) => {
-      if (paused || reduced.matches) return
-      const r = scene.getBoundingClientRect()
-      portrait.style.setProperty('--lean', ((e.clientX - r.left) / r.width) * 5 - 2.5 + 'deg')
-    }
-  scene.onpointerleave = () => portrait?.style.removeProperty('--lean')
 }
 if (first) city().catch(() => root.classList.add('folio-fallback'))
 
