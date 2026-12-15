@@ -1,0 +1,428 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>PostgreSQL 锁等待队列：加列还没拿到锁，为什么订单查询也被堵住了？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="一张只有一行数据的订单表，两个普通查询，中间插入一条 ALTER TABLE。用 PostgreSQL 18.3 复现等待中的变更怎样阻塞新查询，以及 lock_timeout 能保护哪一段。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PostgreSQL 锁等待队列：加列还没拿到锁，为什么订单查询也被堵住了？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/15/2026-12-15-postgresql-ddl-lock-queue/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="一张只有一行数据的订单表，两个普通查询，中间插入一条 ALTER TABLE。用 PostgreSQL 18.3 复现等待中的变更怎样阻塞新查询，以及 lock_timeout 能保护哪一段。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-15T05:58:00.000Z">
+<meta property="article:modified_time" content="2026-12-15T06:00:12.294Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="数据库">
+<meta property="article:tag" content="故障排查">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "PostgreSQL 锁等待队列：加列还没拿到锁，为什么订单查询也被堵住了？",
+  "url": "https://roger-lv.github.io/2026/12/15/2026-12-15-postgresql-ddl-lock-queue/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-15T05:58:00.000Z",
+  "dateModified": "2026-12-15T06:00:12.294Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/15/2026-12-15-postgresql-ddl-lock-queue/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'PostgreSQL 锁等待队列：加列还没拿到锁，为什么订单查询也被堵住了？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">387</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">543</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">PostgreSQL 锁等待队列：加列还没拿到锁，为什么订单查询也被堵住了？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-subject">PostgreSQL 锁等待队列<span class="title-stop">：</span></span><span class="title-deck">加列还没拿到锁，为什么订单查询也被堵住了？</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-15T05:58:00.000Z" title="Published 2026-12-15 13:58:00">2026-12-15</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%90%8E%E7%AB%AF/">Backend Engineering</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>从订单表增加配送备注字段开始，介绍 PostgreSQL 如何处理排队中的锁请求，以及怎样为数据库变更设置合理的等待时间。</p>
+</blockquote>
+<h2 id="1-给订单表增加一个字段">1. 给订单表增加一个字段</h2>
+<p>用户下单时，可以填写一句配送备注，例如“放在门口”。</p>
+<p>订单服务需要保存这段文字。对于已经创建的订单，备注可以为空。最直接的实现是在订单表中增加一个字段。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">ALTER TABLE</span> public.orders <span class="keyword">ADD</span> <span class="keyword">COLUMN</span> delivery_note text;</span><br></pre></td></tr></table></figure>
+<p>发布时，先执行这条 SQL，成功后再上线读写新字段的代码。</p>
+<p>实际执行时，变更脚本一直没有返回。接着，用户打开订单详情页，连下面这条查询也开始等待。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> status <span class="keyword">FROM</span> public.orders <span class="keyword">WHERE</span> id <span class="operator">=</span> <span class="number">104</span>;</span><br></pre></td></tr></table></figure>
+<p>这条查询只读取订单状态，根本用不到配送备注。查看数据库时还能发现，<code>ALTER TABLE</code> 自己也在等锁。</p>
+<p>它还没有拿到锁，为什么会影响其他请求？</p>
+<p><strong>在 PostgreSQL 中，一个排在前面、尚未获得锁的请求，也可能阻塞后面与它冲突的请求。</strong> 即使当前持有锁的事务允许其他人读表，后来的查询仍可能需要排队。</p>
+<span id="more"></span>
+<h2 id="2-两个普通查询之间发生了什么？">2. 两个普通查询之间发生了什么？</h2>
+<h3 id="2-1-客服先查了一次订单">2.1 客服先查了一次订单</h3>
+<p>假设客服打开订单 104 的详情页。后台服务使用连接 A 开启事务，读取订单状态。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">BEGIN</span>;</span><br><span class="line"><span class="keyword">SELECT</span> status <span class="keyword">FROM</span> public.orders <span class="keyword">WHERE</span> id <span class="operator">=</span> <span class="number">104</span>;</span><br><span class="line"><span class="comment">-- 已经返回 PAID，应用还没有提交事务</span></span><br></pre></td></tr></table></figure>
+<p>此时，应用正在等待另一个服务返回物流信息。</p>
+<p>数据库已经执行完查询，但还没有收到 <code>COMMIT</code> 或 <code>ROLLBACK</code>。在 PostgreSQL 中，这种连接状态叫作 <code>idle in transaction</code>，表示连接当前没有执行 SQL，事务仍然处于打开状态。</p>
+<p>普通查询会在订单表上取得一把共享锁，名称是 <code>ACCESS SHARE</code>。在这个例子里，查询结束后，锁会一直保留到事务结束。</p>
+<p>另外一名用户通过连接 C 查询相同的订单。两个普通查询需要的锁彼此兼容，C 可以直接读到 <code>PAID</code>。</p>
+<h3 id="2-2-发布程序开始加列">2.2 发布程序开始加列</h3>
+<p>保持 A 的事务不变。现在让发布程序使用连接 B 执行加列操作。</p>
+<p>修改表结构的 SQL 通常称为 DDL（Data Definition Language，数据定义语言）。本例的 <code>ADD COLUMN</code> 需要在订单表上取得 <code>ACCESS EXCLUSIVE</code> 锁。这种锁与普通查询取得的共享锁冲突。</p>
+<p>因此，B 只能等待 A 结束事务。</p>
+<p>这里容易混淆两个问题。</p>
+<ul>
+<li><strong>需要重写历史数据吗？</strong> 本例新增的是允许为空、没有指定默认值的普通文本列。PostgreSQL 18 无需逐行改写已有订单。</li>
+<li><strong>需要等其他事务吗？</strong> 需要。修改表定义之前，仍然要取得相应的表锁。</li>
+</ul>
+<p>即使订单表里只有一行数据，第二个问题仍然存在。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/sql-altertable.html">PostgreSQL 18 的 ALTER TABLE 说明</a></p>
+<h3 id="2-3-用户再次打开订单详情页">2.3 用户再次打开订单详情页</h3>
+<p>等 B 已经进入等待队列，再让 C 发起一次新的查询。C 上一次查询使用自动提交，事务已经结束，因此这次需要重新申请共享锁。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TB
+  C[&quot;C · 用户查询订单&lt;br&#x2F;&gt;申请共享锁&quot;] --&gt;|&quot;等前面排队的 B&quot;| B[&quot;B · 增加配送备注&lt;br&#x2F;&gt;申请排他锁&quot;]
+  B --&gt;|&quot;等 A 释放锁&quot;| A[&quot;A · 客服已查完订单&lt;br&#x2F;&gt;持有共享锁&quot;]</pre></div>
+<p>如果只看 A 和 C，两把共享锁可以同时存在。但现在它们之间多了一个正在申请排他锁的 B。</p>
+<p>假如后来的读请求都可以越过 B，只要订单查询持续到达，B 就可能一直等不到某个没有读者的时刻。</p>
+<p>PostgreSQL 的 <code>pg_blocking_pids()</code> 函数可以查询一个数据库进程正在等谁。它会报告两种阻塞关系。</p>
+<table>
+<thead>
+<tr>
+<th>阻塞关系</th>
+<th>原因</th>
+<th>本例</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>硬阻塞（Hard Block）</td>
+<td>对方已经持有冲突的锁</td>
+<td>B 等 A</td>
+</tr>
+<tr>
+<td>软阻塞（Soft Block）</td>
+<td>对方排在前面，正在申请与自己冲突的锁</td>
+<td>C 等 B</td>
+</tr>
+</tbody>
+</table>
+<p>这里的“软”描述的是阻塞者尚未获得这把锁。对用户而言，订单详情页仍然要等。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/functions-info.html#FUNCTIONS-INFO-SESSION">PostgreSQL 对两种阻塞关系的定义</a></p>
+<h2 id="3-怎样查出这条等待链？">3. 怎样查出这条等待链？</h2>
+<p>排查时，可以另外打开一条数据库连接，组合使用三个信息来源。</p>
+<ul>
+<li><code>pg_stat_activity</code> 提供连接状态、事务开始时间等信息。</li>
+<li><code>pg_locks</code> 列出已获得和正在申请的锁。</li>
+<li><code>pg_blocking_pids(pid)</code> 返回直接阻塞当前进程的进程编号。这里的 PID 指数据库服务进程的编号。</li>
+</ul>
+<p>下面的 SQL 只查看当前数据库中订单表本身的锁，便于观察这个例子。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> a.pid, a.application_name, a.state,</span><br><span class="line">       a.xact_start, l.mode, l.granted, l.waitstart,</span><br><span class="line">       pg_blocking_pids(a.pid) <span class="keyword">AS</span> blocked_by</span><br><span class="line"><span class="keyword">FROM</span> pg_locks <span class="keyword">AS</span> l</span><br><span class="line"><span class="keyword">JOIN</span> pg_stat_activity <span class="keyword">AS</span> a <span class="keyword">ON</span> a.pid <span class="operator">=</span> l.pid</span><br><span class="line"><span class="keyword">WHERE</span> l.locktype <span class="operator">=</span> <span class="string">&#x27;relation&#x27;</span></span><br><span class="line">  <span class="keyword">AND</span> l.relation <span class="operator">=</span> <span class="string">&#x27;public.orders&#x27;</span>::regclass</span><br><span class="line">  <span class="keyword">AND</span> l.database <span class="operator">=</span> (</span><br><span class="line">      <span class="keyword">SELECT</span> oid <span class="keyword">FROM</span> pg_database</span><br><span class="line">      <span class="keyword">WHERE</span> datname <span class="operator">=</span> current_database()</span><br><span class="line">  )</span><br><span class="line"><span class="keyword">ORDER</span> <span class="keyword">BY</span> a.pid;</span><br></pre></td></tr></table></figure>
+<p>在本机 PostgreSQL 18.3 中创建一张只包含订单 104 的表，按前面的顺序执行。下表保留了这次实测的进程编号，省略了时间列。</p>
+<table>
+<thead>
+<tr>
+<th>连接与 PID</th>
+<th>锁模式</th>
+<th>granted</th>
+<th>blocked_by</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A · 5710</td>
+<td>AccessShareLock</td>
+<td>true</td>
+<td>{}</td>
+</tr>
+<tr>
+<td>B · 5711</td>
+<td>AccessExclusiveLock</td>
+<td>false</td>
+<td>{5710}</td>
+</tr>
+<tr>
+<td>C · 5712</td>
+<td>AccessShareLock</td>
+<td>false</td>
+<td>{5711}</td>
+</tr>
+</tbody>
+</table>
+<p>从出现超时风险的 C 往回查。</p>
+<ol>
+<li>C 正在等 5711，也就是发布程序 B。</li>
+<li>B 的 <code>granted</code> 为 <code>false</code>，说明它也没拿到锁。继续查，B 正在等 5710。</li>
+<li>A 的 <code>granted</code> 为 <code>true</code>，状态是 <code>idle in transaction</code>。它已经拿到锁，正在等应用发来下一条指令。</li>
+</ol>
+<p>如果只筛选正在执行 SQL 的连接，就可能把 A 漏掉。如果只查看已经持有锁的进程，又会漏掉直接挡住 C 的 B。</p>
+<p>这也是为什么单看慢查询列表很难解释这个现象。客服查询本身可能很快，耗时发生在查询返回以后、事务提交以前。</p>
+<h2 id="4-两种恢复方式">4. 两种恢复方式</h2>
+<h3 id="4-1-让正在排队的变更退出">4.1 让正在排队的变更退出</h3>
+<p>可以给本次迁移设置一个较短的等锁时间。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">BEGIN</span>;</span><br><span class="line"><span class="keyword">SET</span> <span class="keyword">LOCAL</span> lock_timeout <span class="operator">=</span> <span class="string">&#x27;2s&#x27;</span>;</span><br><span class="line"><span class="keyword">ALTER TABLE</span> public.orders <span class="keyword">ADD</span> <span class="keyword">COLUMN</span> delivery_note text;</span><br><span class="line"><span class="keyword">COMMIT</span>;</span><br></pre></td></tr></table></figure>
+<p><code>SET LOCAL</code> 只在当前事务内生效。上面展示的是成功路径。如果加列失败，迁移程序应回滚这次事务，记录失败并停止依赖新字段的发布步骤。</p>
+<p>实验中，A 一直没有提交。B 等锁超时后返回错误码 <code>55P03</code>，脚本回滚了这次迁移。随后检查数据库，得到三个结果。</p>
+<ul>
+<li>A 的事务仍然打开，订单表上的共享锁依然存在。</li>
+<li>C 已经返回 <code>PAID</code>。</li>
+<li>订单表中没有 <code>delivery_note</code> 字段。</li>
+</ul>
+<p><strong>用户查询恢复和数据库变更成功是两件事。</strong> B 退出等待队列后，C 只需要与 A 共享这张表，订单查询就可以继续。发布程序仍然需要择机重试。</p>
+<h3 id="4-2-让变更取得锁并提交">4.2 让变更取得锁并提交</h3>
+<p>接下来让 A 提交事务，再由 B 重试加列。</p>
+<p>这次加列语句顺利返回。为了观察锁的释放时机，实验特意让 B 暂时停在 <code>COMMIT</code> 之前，再让 C 查询订单。</p>
+<table>
+<thead>
+<tr>
+<th>连接</th>
+<th>当前状态</th>
+<th>锁模式</th>
+<th>granted</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>B</td>
+<td>idle in transaction</td>
+<td>AccessExclusiveLock</td>
+<td>true</td>
+</tr>
+<tr>
+<td>C</td>
+<td>active</td>
+<td>AccessShareLock</td>
+<td>false</td>
+</tr>
+</tbody>
+</table>
+<p>C 仍然在等 B。但这一次，B 已经持有排他锁。即使再等两秒，B 也不会因为之前设置的 <code>lock_timeout</code> 自动提交。</p>
+<p>脚本让 B 提交后，C 读到 <code>PAID</code>。再次查询订单，配送备注列已经存在，订单 104 的备注值为 <code>NULL</code>。</p>
+<p>因此，将加列和耗时的数据回填放进同一个事务会有额外风险。即使加列只花了很短的时间，排他锁也可能一直保留到整批回填结束。</p>
+<h2 id="5-生产环境怎样安排表结构变更？">5. 生产环境怎样安排表结构变更？</h2>
+<h3 id="5-1-分开控制等锁时间和持锁时间">5.1 分开控制等锁时间和持锁时间</h3>
+<p><code>lock_timeout</code> 限制每一次获取锁的等待时间。语句可能需要取得多把锁，这个值并不代表整个迁移最多执行多久。</p>
+<p><code>statement_timeout</code> 限制单条语句的执行时间，包含这条语句的等锁时间。若希望优先看到等锁超时，应将它设得比 <code>lock_timeout</code> 更长。两个参数都无法替应用提交一个已经执行完 SQL、正在空闲的事务。</p>
+<p>本次实验选择两秒，是为了留出观察等待队列的时间。假如订单接口只能容忍 300 毫秒延迟，两秒就已经足够让一批请求超时。应结合业务延迟预算设置迁移的等待时间，并限制重试次数，避免脚本失败后立刻重新排队。</p>
+<h3 id="5-2-缩短事务，分阶段发布">5.2 缩短事务，分阶段发布</h3>
+<p>对于配送备注这个需求，可以采用以下步骤。</p>
+<ol>
+<li>客服服务读完订单后尽快结束数据库事务，再调用物流接口。前提是后续流程允许把两次读取拆开。</li>
+<li>发布程序在短事务中增加可空列，成功后立即提交。</li>
+<li>确认变更已经提交，再发布读写新字段的应用版本。旧订单的备注允许为空。</li>
+<li>如果还需要补充历史数据，单独安排分批任务，每批独立提交。</li>
+</ol>
+<p>迁移失败后，由发布程序负责重试。若提交时连接断开，程序无法确认提交结果，应先核对迁移记录以及实际列名、类型和约束，再决定是否重跑。</p>
+<h3 id="5-3-监控哪些信号？">5.3 监控哪些信号？</h3>
+<p>发布期间，可以把下面几项指标放在同一条时间线上观察。</p>
+<table>
+<thead>
+<tr>
+<th>信号</th>
+<th>需要确认的问题</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>最早的未结束事务及其状态</td>
+<td>查询返回以后，应用是否还在事务中等待其他服务？</td>
+</tr>
+<tr>
+<td>排他锁请求的等待时间</td>
+<td>变更卡在获取锁，还是已经持锁执行？</td>
+</tr>
+<tr>
+<td>等待同一个 PID 的连接数</td>
+<td>有多少业务请求开始在变更后面排队？</td>
+</tr>
+<tr>
+<td>连接池等待时间和订单接口高分位延迟</td>
+<td>数据库内的等待是否已经影响到更多请求？</td>
+</tr>
+</tbody>
+</table>
+<p>一个长读事务在不同系统中会造成不同的现象。之前的 <a href="/2026/12/10/2026-12-10-sqlite-wal-long-reader/">SQLite WAL 实验</a>里，旧快照限制了检查点的回写进度。这里，A 单独存在时，另一个普通查询一直可以执行。只有 B 进入等待队列以后，新的订单查询才开始等待。</p>
+<h2 id="6-本地复现">6. 本地复现</h2>
+<p><a href="/examples/pg-ddl-queue.py">下载 PostgreSQL 锁等待实验脚本</a>。本次使用 macOS、PostgreSQL 18.3、Python 3.12 和 Psycopg 3.3.10。Psycopg 是 Python 连接 PostgreSQL 的驱动。</p>
+<p>准备好 PostgreSQL 18 的 <code>initdb</code>、<code>pg_ctl</code> 和 <code>postgres</code> 命令，以普通用户执行以下命令。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">python3.12 -m venv .venv</span><br><span class="line">.venv/bin/python -m pip install <span class="string">&#x27;psycopg[binary]==3.3.10&#x27;</span></span><br><span class="line">.venv/bin/python pg-ddl-queue.py</span><br></pre></td></tr></table></figure>
+<p>脚本创建临时数据库实例，只使用私有目录中的 Unix 套接字，不连接现有业务库。三条连接模拟请求，第四条连接观察锁。脚本确认 B 已经排队才发起 C 的查询，结束后关闭实例并清理临时目录。</p>
+<p>复现时，进程编号会变化。最值得核对的是两份快照中的 <code>granted</code>。同样是 C 等 B，第一次 B 还在排队，第二次 B 已经拿到锁。前者需要限制变更等锁的时间，后者需要尽快结束持锁事务。</p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查</span>订单查询 C 的阻塞者是 B。仅凭这个信息，能确定 B 已经拿到了排他锁吗？</legend><div class="quiz-option"><input type="radio" id="quiz-queue-0" name="quiz-queue"><label for="quiz-queue-0">能，只有持有锁的事务才会出现在阻塞者列表中</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>第一次实验里，B 还在等 A，自己的 granted 为 false。它排在 C 前面，申请的锁又和 C 冲突，因此也会出现在列表里。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-queue-1" name="quiz-queue"><label for="quiz-queue-1">还要看 B 在订单表上的锁是否已经获准</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>两次实验中 C 都在等 B。第一次 B 正在排队，第二次 B 已经持锁。只有第一次可以靠缩短 B 的等锁时间限制这段等待。</p></div></div></fieldset>
+<h2 id="参考资料">参考资料</h2>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-TABLES">PostgreSQL 18 · 表锁模式和冲突关系</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/view-pg-locks.html">PostgreSQL 18 · pg_locks 的字段与等待状态</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW">PostgreSQL 18 · pg_stat_activity 的连接状态</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/runtime-config-client.html#GUC-LOCK-TIMEOUT">PostgreSQL 18 · 语句超时和锁等待超时</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/sql-set.html">PostgreSQL 18 · SET LOCAL 的作用范围</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/errcodes-appendix.html">PostgreSQL 18 · SQLSTATE 错误码</a></li>
+</ol>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/15/2026-12-15-postgresql-ddl-lock-queue/">https://roger-lv.github.io/2026/12/15/2026-12-15-postgresql-ddl-lock-queue/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/%E6%95%B0%E6%8D%AE%E5%BA%93/">数据库</a><a class="post-meta__tags" href="/tags/%E6%95%85%E9%9A%9C%E6%8E%92%E6%9F%A5/">故障排查</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/15/2026-12-15-pytorch-allreduce-metric-order/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">两次 AllReduce 都成功了，数学题怎么多答对了 3 道？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/10/2026-12-10-sqlite-wal-long-reader/"><time class="post-index-label" datetime="2026-12-10T06:15:00.000Z">2026-12-10</time><span class="post-index-title">订单仍在提交，SQLite 的 WAL 文件为什么一直涨？</span></a></li><li><a class="post-index-row" href="/2026/07/17/2026-07-17-SQL%E8%AF%AD%E5%8F%A5%E5%AD%A6%E4%B9%A0%E6%89%8B%E5%86%8C/"><time class="post-index-label" datetime="2026-07-16T16:00:00.000Z">2026-07-17</time><span class="post-index-title">SQL 语句学习手册——从入门到面试通关</span></a></li><li><a class="post-index-row" href="/2026/12/05/2026-12-05-postgresql-keyset-pagination/"><time class="post-index-label" datetime="2026-12-05T06:30:00.000Z">2026-12-05</time><span class="post-index-title">订单 104 为什么出现了两次？PostgreSQL 游标分页的边界</span></a></li><li><a class="post-index-row" href="/2026/12/06/2026-12-06-http-if-match-postgres-conditional-write/"><time class="post-index-label" datetime="2026-12-06T06:03:00.000Z">2026-12-06</time><span class="post-index-title">两个人同时改价，谁的保存该成功？从 HTTP If-Match 到数据库条件更新</span></a></li><li><a class="post-index-row" href="/2026/12/08/2026-12-08-postgresql-exclusion-booking/"><time class="post-index-label" datetime="2026-12-08T06:02:00.000Z">2026-12-08</time><span class="post-index-title">同一间会议室，为什么能订两次？用 PostgreSQL 排斥约束处理时段冲突</span></a></li><li><a class="post-index-row" href="/2026/12/11/2026-12-11-postgresql-listen-notify-outbox-reconnect/"><time class="post-index-label" datetime="2026-12-11T06:05:00.000Z">2026-12-11</time><span class="post-index-title">PostgreSQL LISTEN / NOTIFY：订单已提交，重连的 Relay 为什么还在等？</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E7%BB%99%E8%AE%A2%E5%8D%95%E8%A1%A8%E5%A2%9E%E5%8A%A0%E4%B8%80%E4%B8%AA%E5%AD%97%E6%AE%B5"><span class="toc-text">1. 给订单表增加一个字段</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E4%B8%A4%E4%B8%AA%E6%99%AE%E9%80%9A%E6%9F%A5%E8%AF%A2%E4%B9%8B%E9%97%B4%E5%8F%91%E7%94%9F%E4%BA%86%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">2. 两个普通查询之间发生了什么？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E5%AE%A2%E6%9C%8D%E5%85%88%E6%9F%A5%E4%BA%86%E4%B8%80%E6%AC%A1%E8%AE%A2%E5%8D%95"><span class="toc-text">2.1 客服先查了一次订单</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E5%8F%91%E5%B8%83%E7%A8%8B%E5%BA%8F%E5%BC%80%E5%A7%8B%E5%8A%A0%E5%88%97"><span class="toc-text">2.2 发布程序开始加列</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-3-%E7%94%A8%E6%88%B7%E5%86%8D%E6%AC%A1%E6%89%93%E5%BC%80%E8%AE%A2%E5%8D%95%E8%AF%A6%E6%83%85%E9%A1%B5"><span class="toc-text">2.3 用户再次打开订单详情页</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E6%80%8E%E6%A0%B7%E6%9F%A5%E5%87%BA%E8%BF%99%E6%9D%A1%E7%AD%89%E5%BE%85%E9%93%BE%EF%BC%9F"><span class="toc-text">3. 怎样查出这条等待链？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E4%B8%A4%E7%A7%8D%E6%81%A2%E5%A4%8D%E6%96%B9%E5%BC%8F"><span class="toc-text">4. 两种恢复方式</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E8%AE%A9%E6%AD%A3%E5%9C%A8%E6%8E%92%E9%98%9F%E7%9A%84%E5%8F%98%E6%9B%B4%E9%80%80%E5%87%BA"><span class="toc-text">4.1 让正在排队的变更退出</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E8%AE%A9%E5%8F%98%E6%9B%B4%E5%8F%96%E5%BE%97%E9%94%81%E5%B9%B6%E6%8F%90%E4%BA%A4"><span class="toc-text">4.2 让变更取得锁并提交</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E7%94%9F%E4%BA%A7%E7%8E%AF%E5%A2%83%E6%80%8E%E6%A0%B7%E5%AE%89%E6%8E%92%E8%A1%A8%E7%BB%93%E6%9E%84%E5%8F%98%E6%9B%B4%EF%BC%9F"><span class="toc-text">5. 生产环境怎样安排表结构变更？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E5%88%86%E5%BC%80%E6%8E%A7%E5%88%B6%E7%AD%89%E9%94%81%E6%97%B6%E9%97%B4%E5%92%8C%E6%8C%81%E9%94%81%E6%97%B6%E9%97%B4"><span class="toc-text">5.1 分开控制等锁时间和持锁时间</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E7%BC%A9%E7%9F%AD%E4%BA%8B%E5%8A%A1%EF%BC%8C%E5%88%86%E9%98%B6%E6%AE%B5%E5%8F%91%E5%B8%83"><span class="toc-text">5.2 缩短事务，分阶段发布</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-3-%E7%9B%91%E6%8E%A7%E5%93%AA%E4%BA%9B%E4%BF%A1%E5%8F%B7%EF%BC%9F"><span class="toc-text">5.3 监控哪些信号？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E6%9C%AC%E5%9C%B0%E5%A4%8D%E7%8E%B0"><span class="toc-text">6. 本地复现</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8F%82%E8%80%83%E8%B5%84%E6%96%99"><span class="toc-text">参考资料</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=789b8506bc"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=af6c354a4f48"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
