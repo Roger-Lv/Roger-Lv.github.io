@@ -1,0 +1,683 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>八张 GPU 为什么只剩七张可调度？从一条 Xid 读懂 Kubernetes 单卡隔离与复位 | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="nvidia-smi 还能看到八张卡，Kubernetes 却只上报七张可分配。跟着 GPU 3 的 Xid 48 走过设备插件和 kubelet，解释单卡隔离、训练恢复与复位后的健康上报。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="八张 GPU 为什么只剩七张可调度？从一条 Xid 读懂 Kubernetes 单卡隔离与复位">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/15/2026-12-15-gpu-xid-isolation-and-reset/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="nvidia-smi 还能看到八张卡，Kubernetes 却只上报七张可分配。跟着 GPU 3 的 Xid 48 走过设备插件和 kubelet，解释单卡隔离、训练恢复与复位后的健康上报。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-15T07:23:20.000Z">
+<meta property="article:modified_time" content="2026-12-15T07:23:20.380Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="GPU">
+<meta property="article:tag" content="Kubernetes">
+<meta property="article:tag" content="故障排查">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "八张 GPU 为什么只剩七张可调度？从一条 Xid 读懂 Kubernetes 单卡隔离与复位",
+  "url": "https://roger-lv.github.io/2026/12/15/2026-12-15-gpu-xid-isolation-and-reset/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-15T07:23:20.000Z",
+  "dateModified": "2026-12-15T07:23:20.380Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/15/2026-12-15-gpu-xid-isolation-and-reset/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '八张 GPU 为什么只剩七张可调度？从一条 Xid 读懂 Kubernetes 单卡隔离与复位',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">388</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">543</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">八张 GPU 为什么只剩七张可调度？从一条 Xid 读懂 Kubernetes 单卡隔离与复位</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">八张 GPU 为什么只剩七张可调度？从一条 Xid 读懂 Kubernetes 单卡隔离与复位</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-15T07:23:20.000Z" title="Published 2026-12-15 15:23:20">2026-12-15</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>一台八卡服务器上的训练任务突然停了。你登录节点，发现 <code>nvidia-smi</code> 还能列出八张 GPU。再看 Kubernetes，节点却只愿意给新任务分配最多七张卡。</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">status:</span></span><br><span class="line">  <span class="attr">capacity:</span></span><br><span class="line">    <span class="attr">nvidia.com/gpu:</span> <span class="string">&quot;8&quot;</span></span><br><span class="line">  <span class="attr">allocatable:</span></span><br><span class="line">    <span class="attr">nvidia.com/gpu:</span> <span class="string">&quot;7&quot;</span></span><br></pre></td></tr></table></figure>
+<p>还有个更奇怪的现象。运维人员复位了故障卡，CUDA 测试也通过了，Kubernetes 里仍然显示 7。</p>
+<p>这两个现象可以用同一个问题解释。<strong>谁在记录 GPU 的健康状态，谁又有权把它改回来？</strong></p>
+<p>本文跟着 GPU 3 的一次故障走完全程。先看设备怎样被隔离，再读负责这件事的几段 Go 代码，最后回到训练现场，看看任务和设备分别怎样恢复。</p>
+<blockquote>
+<p>阅读范围为 NVIDIA k8s-device-plugin <strong>v0.17.1</strong> 和 Kubernetes <strong>v1.32.0</strong>，采用传统 Device Plugin、整卡独占和 UUID 设备标识。MIG 会把物理卡切分成多个实例，时间切片会让多个任务共享一张卡，这些模式下不能直接套用本文的数量关系。文中日志和设备 ID 为教学示例，源码片段省略了部分日志、错误处理和同步细节。</p>
+</blockquote>
+<h2 id="1-先认识故障现场里的三个角色">1. 先认识故障现场里的三个角色</h2>
+<p>假设一台服务器有 GPU 0 到 GPU 7。一个训练 Pod 申请一张卡，分到 GPU 3。Pod 是 Kubernetes 调度应用的基本单元，里面可以运行一个或多个容器。</p>
+<p>这个 Pod 在配置中通常只写自己需要几张卡。</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">resources:</span></span><br><span class="line">  <span class="attr">limits:</span></span><br><span class="line">    <span class="attr">nvidia.com/gpu:</span> <span class="number">1</span></span><br></pre></td></tr></table></figure>
+<p>配置没有指定 GPU 3。那它是怎么拿到这张卡的？</p>
+<table>
+<thead>
+<tr>
+<th>组件</th>
+<th>在哪里运行</th>
+<th>它回答的问题</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Scheduler（调度器）</td>
+<td>Kubernetes 控制面</td>
+<td>哪个节点有足够的资源放下这个 Pod？</td>
+</tr>
+<tr>
+<td>kubelet（节点管理进程）</td>
+<td>每个工作节点</td>
+<td>在这个节点上，具体可以把哪张卡分给容器？</td>
+</tr>
+<tr>
+<td>NVIDIA Device Plugin（设备插件）</td>
+<td>GPU 节点上，通常每个节点一个插件 Pod</td>
+<td>节点有哪些 GPU、哪些健康、怎样让容器使用分配到的设备？</td>
+</tr>
+</tbody>
+</table>
+<p>kubelet 内部负责管理设备的模块叫 <strong>Device Manager</strong>。它保存每个设备的 ID 和健康状态。调度器通常只看到节点级的资源数量。</p>
+<p>这个分工解释了单卡隔离为什么能成立。即使调度器不知道 GPU 3 的名字，节点上的 kubelet 也可以在分配设备时跳过它。</p>
+<h2 id="2-Xid-是怎样出现的？">2. Xid 是怎样出现的？</h2>
+<p>Xid 是 NVIDIA 驱动报告 GPU 异常时使用的错误编号。在 Linux 宿主机上，可以先查当前启动周期的内核日志。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">sudo</span> journalctl -k -b | grep -F <span class="string">&#x27;NVRM: Xid&#x27;</span></span><br></pre></td></tr></table></figure>
+<p>假设日志里有这样一行，后面的细节已省略。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">NVRM: Xid (PCI:0000:81:00): 48, ...</span><br></pre></td></tr></table></figure>
+<p>其中 <code>0000:81:00</code> 表示设备所在的 PCI 位置，<code>48</code> 表示发生了不可纠正的 ECC 错误。ECC 是用来检测和纠正数据错误的机制。这条记录告诉我们发生了什么，接下来还需要定位设备并结合其他事件判断影响范围。</p>
+<p>在设备仍可访问时，可以查询它的三种标识。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">nvidia-smi --query-gpu=index,pci.bus_id,uuid --format=csv</span><br></pre></td></tr></table></figure>
+<table>
+<thead>
+<tr>
+<th>标识</th>
+<th>示例</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Index</td>
+<td><code>3</code></td>
+<td>当前宿主机上的枚举序号，重启后可能变化</td>
+</tr>
+<tr>
+<td>PCI Bus ID</td>
+<td><code>00000000:81:00.0</code></td>
+<td>对照内核日志中的 PCI 地址，注意前导零和功能号</td>
+</tr>
+<tr>
+<td>UUID</td>
+<td><code>GPU-3333</code>（简写）</td>
+<td>跨组件关联同一张物理卡</td>
+</tr>
+</tbody>
+</table>
+<p>因此，本文中的 GPU 3、<code>GPU-3333</code> 和日志里的 PCI 位置都指向同一张卡。容器内只暴露一张卡时，程序可能把它叫作 <code>cuda:0</code>。排障时直接拿这个 0 去查宿主机 GPU 0，很容易找错设备。</p>
+<h3 id="出现-Xid-就要复位吗？">出现 Xid 就要复位吗？</h3>
+<p>先区分两件事。插件要判断设备还能不能分给新任务，运维人员要判断怎样恢复设备。两者采用的判断条件可能不同。</p>
+<table>
+<thead>
+<tr>
+<th>Xid</th>
+<th>可以从事件中知道什么</th>
+<th>下一步重点</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>31</td>
+<td>GPU 内存访问发生页故障</td>
+<td>排查 CUDA 程序访问越界等问题，结合复现情况判断</td>
+</tr>
+<tr>
+<td>48</td>
+<td>出现不可纠正的 ECC 错误</td>
+<td>查看同批事件、错误影响范围和驱动恢复建议</td>
+</tr>
+<tr>
+<td>74</td>
+<td>NVLink 通信链路出现异常</td>
+<td>一起检查本卡、对端和链路</td>
+</tr>
+<tr>
+<td>79</td>
+<td>驱动无法通过 PCIe 正常访问 GPU，俗称掉卡</td>
+<td>评估节点和总线状态，设备可能已无法接受复位命令</td>
+</tr>
+<tr>
+<td>94 / 95</td>
+<td>错误被限制在单个应用内，或已影响其他应用</td>
+<td>94 通常先重启受影响应用，95 需要按平台要求复位或重启</td>
+</tr>
+</tbody>
+</table>
+<p>回到 Xid 48。下面假设插件成功收到事件、可以读取 UUID，且管理员没有额外忽略这个编号。</p>
+<h2 id="3-从驱动到-kubelet，一次故障经过了什么？">3. 从驱动到 kubelet，一次故障经过了什么？</h2>
+<p>先只看这张图。后面的源码分别解释图中的每一次交接。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant N as 驱动与 NVML
+    participant H as 插件 CheckHealth
+    participant L as 插件 ListAndWatch
+    participant K as kubelet
+    participant A as API Server
+    K-&gt;&gt;L: 建立 ListAndWatch 流
+    L--&gt;&gt;K: 首次上报八张健康卡
+    H-&gt;&gt;N: 注册设备事件并等待
+    N--&gt;&gt;H: GPU 3 触发 Xid 48
+    H-&gt;&gt;H: 检查忽略列表并查找设备
+    H-&gt;&gt;L: 通过 channel 发送设备指针
+    L-&gt;&gt;L: 将 GPU 3 标成 Unhealthy
+    L--&gt;&gt;K: 再次上报全部八张卡
+    K-&gt;&gt;K: 重建健康集合并排除 GPU 3
+    K-&gt;&gt;A: 更新节点可分配总量为 7</pre></div>
+<p>图中有三种通信方式。NVML 是 NVIDIA 提供给用户态程序的 GPU 管理库，插件通过它接收驱动事件。两个插件函数在同一个进程内，通过 Go channel 交接设备指针。插件和 kubelet 属于不同进程，通过本机 Unix Socket 上的 gRPC 流传递设备列表。</p>
+<h2 id="4-第一段源码，插件如何等到-Xid？">4. 第一段源码，插件如何等到 Xid？</h2>
+<p>打开 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.1/internal/plugin/server.go#L104-L156">server.go 中的启动逻辑</a>。把初始化和启动两处代码放在一起看，核心只有下面几行。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line">plugin.health = <span class="built_in">make</span>(<span class="keyword">chan</span> *rm.Device)</span><br><span class="line"></span><br><span class="line"><span class="keyword">go</span> <span class="function"><span class="keyword">func</span><span class="params">()</span></span> &#123;</span><br><span class="line">    err := plugin.rm.CheckHealth(plugin.stop, plugin.health)</span><br><span class="line">    <span class="keyword">if</span> err != <span class="literal">nil</span> &#123;</span><br><span class="line">        klog.Errorf(<span class="string">&quot;Health check failed: %v&quot;</span>, err)</span><br><span class="line">    &#125;</span><br><span class="line">&#125;()</span><br></pre></td></tr></table></figure>
+<p><code>go func() &#123; ... &#125;()</code> 启动一个并发执行的函数，Go 把这样的执行单元叫作 goroutine。它可以一直等待 GPU 事件，插件仍然能同时处理 kubelet 的请求。</p>
+<p><code>plugin.health</code> 是一个无缓冲 channel，里面传递的 <code>*rm.Device</code> 是设备对象的指针。记住这个变量，稍后我们会在另一个函数里看到它的接收端。</p>
+<p>跟进 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.1/internal/rm/nvml_manager.go#L93-L96">nvml_manager.go 的 CheckHealth</a>。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="function"><span class="keyword">func</span> <span class="params">(r *nvmlResourceManager)</span></span> CheckHealth(</span><br><span class="line">    stop &lt;-<span class="keyword">chan</span> <span class="keyword">interface</span>&#123;&#125;,</span><br><span class="line">    unhealthy <span class="keyword">chan</span>&lt;- *Device,</span><br><span class="line">) <span class="type">error</span> &#123;</span><br><span class="line">    <span class="keyword">return</span> r.checkHealth(stop, r.devices, unhealthy)</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>这两个箭头规定了函数能做什么。</p>
+<ul>
+<li><code>stop &lt;-chan interface&#123;&#125;</code> 只能接收，用来发现退出信号。</li>
+<li><code>unhealthy chan&lt;- *Device</code> 只能发送，用来报告异常设备。</li>
+</ul>
+<p>调用方的 <code>plugin.health</code> 到这里换了个参数名，叫作 <code>unhealthy</code>。它们指向同一个 channel。</p>
+<h3 id="4-1-注册监听事件">4.1 注册监听事件</h3>
+<p>进入 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.1/internal/rm/health.go#L83-L129">health.go 的事件注册部分</a>。插件创建一个事件集合，再把多张卡注册进去。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br></pre></td><td class="code"><pre><span class="line">eventSet, ret := r.nvml.EventSetCreate()</span><br><span class="line"></span><br><span class="line">eventMask := <span class="type">uint64</span>(nvml.EventTypeXidCriticalError |</span><br><span class="line">    nvml.EventTypeDoubleBitEccError |</span><br><span class="line">    nvml.EventTypeSingleBitEccError)</span><br><span class="line"></span><br><span class="line"><span class="keyword">for</span> _, d := <span class="keyword">range</span> devices &#123;</span><br><span class="line">    uuid, _, _, err := r.getDevicePlacement(d)</span><br><span class="line">    <span class="comment">// 此处省略错误处理和 MIG 相关逻辑</span></span><br><span class="line">    parentToDeviceMap[uuid] = d</span><br><span class="line"></span><br><span class="line">    gpu, ret := r.nvml.DeviceGetHandleByUUID(uuid)</span><br><span class="line">    supportedEvents, ret := gpu.GetSupportedEventTypes()</span><br><span class="line">    ret = gpu.RegisterEvents(eventMask&amp;supportedEvents, eventSet)</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>可以先跳过位运算，记住两个结果。插件把自己想监听且设备支持的事件注册到同一个 <code>eventSet</code>，并建立了一张从 UUID 到设备指针的查找表。稍后收到 <code>GPU-3333</code> 的事件，就可以直接找到 GPU 3 的对象。</p>
+<p>这里的 <code>|</code> 把多个事件类型合在一起，<code>&amp;</code> 取插件期望和硬件支持的交集。虽然注册时包含独立的 ECC 事件，这个版本后面的处理分支只继续处理 <code>EventTypeXidCriticalError</code>。</p>
+<h3 id="4-2-等待事件并定位设备">4.2 等待事件并定位设备</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.1/internal/rm/health.go#L131-L188">health.go 的等待循环</a>中有一行很容易误读。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">e, ret := eventSet.Wait(<span class="number">5000</span>)</span><br></pre></td></tr></table></figure>
+<p>这里的 5000 是最长等待时间，单位为毫秒。假设调用后 300 毫秒就收到了事件，函数可以随即返回。五秒内没有事件才会超时，循环随后有机会检查退出信号。</p>
+<p>事件成功返回后，沿着正常分支往下读。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">if</span> e.EventType != nvml.EventTypeXidCriticalError &#123;</span><br><span class="line">    <span class="keyword">continue</span></span><br><span class="line">&#125;</span><br><span class="line"><span class="keyword">if</span> skippedXids[e.EventData] &#123;</span><br><span class="line">    <span class="keyword">continue</span></span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line">eventUUID, ret := e.Device.GetUUID()</span><br><span class="line"><span class="comment">// 此处省略 GetUUID 失败分支</span></span><br><span class="line">d, exists := parentToDeviceMap[eventUUID]</span><br><span class="line"><span class="keyword">if</span> !exists &#123;</span><br><span class="line">    <span class="keyword">continue</span></span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line">unhealthy &lt;- d</span><br></pre></td></tr></table></figure>
+<p>把这次故障代进去，代码就很容易读了。</p>
+<table>
+<thead>
+<tr>
+<th>表达式</th>
+<th>本次结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>e.EventData</code></td>
+<td><code>48</code>，即 Xid 编号</td>
+</tr>
+<tr>
+<td><code>skippedXids[48]</code></td>
+<td><code>false</code>，继续处理</td>
+</tr>
+<tr>
+<td><code>eventUUID</code></td>
+<td><code>&quot;GPU-3333&quot;</code></td>
+</tr>
+<tr>
+<td><code>parentToDeviceMap[eventUUID]</code></td>
+<td>指向 GPU 3 的设备对象</td>
+</tr>
+<tr>
+<td><code>unhealthy &lt;- d</code></td>
+<td>将这个指针交给接收方</td>
+</tr>
+</tbody>
+</table>
+<p><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.1/internal/rm/health.go#L30-L81">这个版本默认忽略</a> 13、31、43、45、68 和 109。环境变量 <code>DP_DISABLE_HEALTHCHECKS</code> 还能额外指定忽略项或关闭检查。忽略列表体现了插件的处理策略，不能用它断定某个错误一定由应用引起。</p>
+<h3 id="4-3-为什么有时一出错就隔离了多张卡？">4.3 为什么有时一出错就隔离了多张卡？</h3>
+<p>刚才省略的异常分支很重要。</p>
+<table>
+<thead>
+<tr>
+<th>插件遇到的情况</th>
+<th>v0.17.1 的处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>某张卡获取句柄或注册事件失败</td>
+<td>可直接上报这张卡异常，即使没有收到 Xid</td>
+</tr>
+<tr>
+<td>等待事件超时</td>
+<td>继续等待</td>
+</tr>
+<tr>
+<td>等待事件返回其他错误</td>
+<td>上报当前资源管理器负责的全部设备异常</td>
+</tr>
+<tr>
+<td>收到事件却无法读取设备 UUID</td>
+<td>同样上报该管理器负责的全部设备异常</td>
+</tr>
+<tr>
+<td>UUID 读取成功，但查找表里没有该设备</td>
+<td>忽略这次事件</td>
+</tr>
+</tbody>
+</table>
+<p>所以，看到八张卡同时变成 Unhealthy 时，值得先查插件日志里的 <code>Error waiting for event</code> 或 <code>Failed to determine uuid</code>。一次监听故障也可能产生这个结果。</p>
+<h2 id="5-第二段源码，谁把-GPU-3-改成-Unhealthy？">5. 第二段源码，谁把 GPU 3 改成 Unhealthy？</h2>
+<p>打开 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.1/internal/plugin/server.go#L263-L284">server.go 的 ListAndWatch</a>。这个函数由 kubelet 发起调用。它先发送一次全部设备，然后保持连接，等状态有变化时继续发送。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 首次发送，省略发送失败处理</span></span><br><span class="line">s.Send(&amp;pluginapi.ListAndWatchResponse&#123;Devices: plugin.apiDevices()&#125;)</span><br><span class="line"></span><br><span class="line"><span class="keyword">for</span> &#123;</span><br><span class="line">    <span class="keyword">select</span> &#123;</span><br><span class="line">    <span class="keyword">case</span> &lt;-plugin.stop:</span><br><span class="line">        <span class="keyword">return</span> <span class="literal">nil</span></span><br><span class="line">    <span class="keyword">case</span> d := &lt;-plugin.health:</span><br><span class="line">        d.Health = pluginapi.Unhealthy</span><br><span class="line">        s.Send(&amp;pluginapi.ListAndWatchResponse&#123;Devices: plugin.apiDevices()&#125;)</span><br><span class="line">    &#125;</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p><code>select</code> 在这里等两件事。收到退出信号就返回，收到设备指针就修改健康状态，并向 kubelet 发送新的列表。</p>
+<p>把两个函数的关键语句并排看。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">unhealthy &lt;- d          <span class="comment">// CheckHealth 一侧发送</span></span><br><span class="line">d := &lt;-plugin.health    <span class="comment">// ListAndWatch 一侧接收</span></span><br><span class="line">d.Health = pluginapi.Unhealthy</span><br></pre></td></tr></table></figure>
+<p>这里传递指针的好处很直观。接收方改的是插件设备表里同一个对象。再次调用 <code>plugin.apiDevices()</code> 时，列表中的 GPU 3 已经是 Unhealthy。</p>
+<p>还有两个细节值得记住。</p>
+<ol>
+<li>无缓冲 channel 的发送与接收需要配对。发送完成表示接收方接到了指针，此时 kubelet 可能还没收到更新。</li>
+<li>插件第二次仍然发送八条设备记录，其中七条 Healthy、一条 Unhealthy。这样 kubelet 既知道总数，也知道具体该跳过哪张卡。</li>
+</ol>
+<h2 id="6-第三段源码，谁真正阻止了再次分配？">6. 第三段源码，谁真正阻止了再次分配？</h2>
+<p>进入 kubelet 的 <a target="_blank" rel="noopener" href="https://github.com/kubernetes/kubernetes/blob/v1.32.0/pkg/kubelet/cm/devicemanager/manager.go#L258-L324">PluginListAndWatchReceiver 和 genericDeviceUpdateCallback</a>。收到全量列表后，kubelet 为这类资源重建两个集合。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br></pre></td><td class="code"><pre><span class="line">m.healthyDevices[resourceName] = sets.New[<span class="type">string</span>]()</span><br><span class="line">m.unhealthyDevices[resourceName] = sets.New[<span class="type">string</span>]()</span><br><span class="line"></span><br><span class="line"><span class="keyword">for</span> _, dev := <span class="keyword">range</span> devices &#123;</span><br><span class="line">    <span class="keyword">if</span> dev.Health == pluginapi.Healthy &#123;</span><br><span class="line">        m.healthyDevices[resourceName].Insert(dev.ID)</span><br><span class="line">    &#125; <span class="keyword">else</span> &#123;</span><br><span class="line">        m.unhealthyDevices[resourceName].Insert(dev.ID)</span><br><span class="line">    &#125;</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>这里的 <code>resourceName</code> 就是 Pod 配置中的 <code>nvidia.com/gpu</code>。为了读起来方便，下面用序号代替 UUID。</p>
+<table>
+<thead>
+<tr>
+<th>集合</th>
+<th>设备</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>健康设备</td>
+<td>0、1、2、4、5、6、7</td>
+</tr>
+<tr>
+<td>异常设备</td>
+<td>3</td>
+</tr>
+</tbody>
+</table>
+<p>接下来，假设故障 Pod 已经退出并释放设备，另外三个 Pod 正在使用 GPU 0、1、2。现在有一个新 Pod 申请两张卡。</p>
+<p>在 <a target="_blank" rel="noopener" href="https://github.com/kubernetes/kubernetes/blob/v1.32.0/pkg/kubelet/cm/devicemanager/manager.go#L605-L680">devicesToAllocate 的普通分配路径</a>中，可以找到关键的一行。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">available := m.healthyDevices[resource].Difference(devicesInUse)</span><br></pre></td></tr></table></figure>
+<p><code>Difference</code> 表示集合相减。从七张健康卡中拿掉正在用的 0、1、2，就只剩 4、5、6、7。新 Pod 可以从中分到两张，例如 4 和 5。GPU 3 在形成候选集合时就已经被排除了。</p>
+<p>与此同时，kubelet 用 <a target="_blank" rel="noopener" href="https://github.com/kubernetes/kubernetes/blob/v1.32.0/pkg/kubelet/cm/devicemanager/manager.go#L431-L491">GetCapacity</a> 计算节点资源并更新 Node 状态。现在可以解释开头的数字了。</p>
+<table>
+<thead>
+<tr>
+<th>你想知道什么</th>
+<th>计算方法</th>
+<th style="text-align:right">本例</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>节点上报了多少张卡（Capacity）</td>
+<td>健康数 + 异常数</td>
+<td style="text-align:right">8</td>
+</tr>
+<tr>
+<td>节点可供 Pod 分配的总量（Allocatable）</td>
+<td>健康数</td>
+<td style="text-align:right">7</td>
+</tr>
+<tr>
+<td>当前还有多少张健康卡空闲</td>
+<td>健康集合减去使用中的设备</td>
+<td style="text-align:right">4</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Allocatable 为 7 不代表现在还能新开一个七卡任务。</strong> 调度器还要考虑已经绑定到节点的 Pod 所申请的资源。在故障 Pod 尚未退出时，它的请求也可能仍被计入。</p>
+<h2 id="7-动手实验，没有-GPU-也能跑">7. 动手实验，没有 GPU 也能跑</h2>
+<p>把下面的完整程序保存成 <code>main.go</code>，在安装了 Go 的电脑上执行 <code>go run main.go</code>。它只模拟三件事，分别是传递设备指针、修改健康状态、筛选空闲卡。这里用数组位置代替 UUID，用布尔值代替插件的健康字符串。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br><span class="line">23</span><br><span class="line">24</span><br><span class="line">25</span><br><span class="line">26</span><br><span class="line">27</span><br><span class="line">28</span><br><span class="line">29</span><br><span class="line">30</span><br><span class="line">31</span><br><span class="line">32</span><br><span class="line">33</span><br><span class="line">34</span><br><span class="line">35</span><br><span class="line">36</span><br><span class="line">37</span><br><span class="line">38</span><br><span class="line">39</span><br><span class="line">40</span><br><span class="line">41</span><br><span class="line">42</span><br><span class="line">43</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">package</span> main</span><br><span class="line"></span><br><span class="line"><span class="keyword">import</span> <span class="string">&quot;fmt&quot;</span></span><br><span class="line"></span><br><span class="line"><span class="keyword">type</span> Device <span class="keyword">struct</span> &#123;</span><br><span class="line">    ID      <span class="type">int</span></span><br><span class="line">    Healthy <span class="type">bool</span></span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line"><span class="function"><span class="keyword">func</span> <span class="title">report</span><span class="params">(devices []Device, used <span class="keyword">map</span>[<span class="type">int</span>]<span class="type">bool</span>)</span></span> &#123;</span><br><span class="line">    healthy := <span class="number">0</span></span><br><span class="line">    <span class="keyword">var</span> free []<span class="type">int</span></span><br><span class="line">    <span class="keyword">for</span> _, d := <span class="keyword">range</span> devices &#123;</span><br><span class="line">        <span class="keyword">if</span> !d.Healthy &#123;</span><br><span class="line">            <span class="keyword">continue</span></span><br><span class="line">        &#125;</span><br><span class="line">        healthy++</span><br><span class="line">        <span class="keyword">if</span> !used[d.ID] &#123;</span><br><span class="line">            free = <span class="built_in">append</span>(free, d.ID)</span><br><span class="line">        &#125;</span><br><span class="line">    &#125;</span><br><span class="line">    fmt.Printf(<span class="string">&quot;Capacity=%d Allocatable=%d Free=%v\n&quot;</span>,</span><br><span class="line">        <span class="built_in">len</span>(devices), healthy, free)</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line"><span class="function"><span class="keyword">func</span> <span class="title">main</span><span class="params">()</span></span> &#123;</span><br><span class="line">    devices := <span class="built_in">make</span>([]Device, <span class="number">8</span>)</span><br><span class="line">    <span class="keyword">for</span> i := <span class="keyword">range</span> devices &#123;</span><br><span class="line">        devices[i] = Device&#123;ID: i, Healthy: <span class="literal">true</span>&#125;</span><br><span class="line">    &#125;</span><br><span class="line">    <span class="comment">// 只保留三个长期运行的任务，故障卡上的任务已退出。</span></span><br><span class="line">    used := <span class="keyword">map</span>[<span class="type">int</span>]<span class="type">bool</span>&#123;<span class="number">0</span>: <span class="literal">true</span>, <span class="number">1</span>: <span class="literal">true</span>, <span class="number">2</span>: <span class="literal">true</span>&#125;</span><br><span class="line">    report(devices, used)</span><br><span class="line"></span><br><span class="line">    health := <span class="built_in">make</span>(<span class="keyword">chan</span> *Device)</span><br><span class="line">    <span class="keyword">go</span> <span class="function"><span class="keyword">func</span><span class="params">()</span></span> &#123;</span><br><span class="line">        health &lt;- &amp;devices[<span class="number">3</span>] <span class="comment">// 模拟监听方定位到 GPU 3</span></span><br><span class="line">    &#125;()</span><br><span class="line"></span><br><span class="line">    d := &lt;-health            <span class="comment">// 模拟 ListAndWatch 接收</span></span><br><span class="line">    d.Healthy = <span class="literal">false</span></span><br><span class="line">    report(devices, used)</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>预期输出如下。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Capacity=8 Allocatable=8 Free=[3 4 5 6 7]</span><br><span class="line">Capacity=8 Allocatable=7 Free=[4 5 6 7]</span><br></pre></td></tr></table></figure>
+<p>试着把发送端的 <code>&amp;devices[3]</code> 改为 <code>&amp;devices[1]</code>。你会看到第二行的 Allocatable 仍然降到 7，但 Free 列表没有变化。因为 GPU 1 本来就被占用，从空闲集合中没有第二次扣除的必要。这个实验只模拟节点上的设备集合，调度器还会单独核算 Pod 的资源请求。</p>
+<h2 id="8-已经在-GPU-3-上训练的进程怎么办？">8. 已经在 GPU 3 上训练的进程怎么办？</h2>
+<p>回到故障刚发生的时刻。插件改了 Health，kubelet 也更新了候选集合。整个调用链里没有一步要求终止原来的训练进程，也没有一步把已经运行的 CUDA 程序迁移到另一张卡。</p>
+<p>假设现在有八个训练进程，每个进程使用一张 GPU。分布式训练给每个进程分配一个编号，称为 rank。它们通过 NCCL 执行 AllReduce，把各自计算出的梯度汇总起来。如果使用 GPU 3 的进程在汇总前退出，其余进程可能一直等到通信超时。具体的 rank 需要查训练进程的映射，不能直接从 GPU 序号推断。</p>
+<p>这时平台可以并行推进两件事。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;定位故障 GPU 并停止新分配&quot;] --&gt; B[&quot;任务恢复&quot;]
+    A --&gt; C[&quot;设备恢复&quot;]
+    B --&gt; D[&quot;定位受影响的 Pod 和训练任务&quot;]
+    D --&gt; E[&quot;申请替代资源并重建进程组&quot;]
+    E --&gt; F[&quot;从最近可用的检查点继续训练&quot;]
+    C --&gt; G[&quot;确认影响范围并排空相关设备&quot;]
+    G --&gt; H[&quot;按驱动建议执行恢复操作&quot;]
+    H --&gt; I{&quot;健康验证通过？&quot;}
+    I --&gt;|是| J[&quot;重新上报健康并核对调度状态&quot;]
+    I --&gt;|否| K[&quot;保持隔离并进一步诊断&quot;]</pre></div>
+<p>任务恢复可以由 DLRover 等训练容错系统配合任务控制器完成，具体能力取决于部署。若有备用节点和可用的训练检查点，训练可以先恢复，故障设备留在原节点继续排查。</p>
+<p>要从 GPU 找到任务，可以先查 kubelet 的 <a target="_blank" rel="noopener" href="https://kubernetes.io/docs/reference/node/pod-level-resource-managers/">PodResources API</a>，把设备 ID 关联到命名空间、Pod 和容器，再结合训练系统记录定位 rank。只靠一条 Xid 日志拿不到完整的任务信息。</p>
+<h2 id="9-为什么复位成功，Kubernetes-里仍然只有七张卡？">9. 为什么复位成功，Kubernetes 里仍然只有七张卡？</h2>
+<p>GPU Reset 尝试重新初始化设备。它不会替你保存原有的 CUDA 上下文、显存里的模型参数或训练进度。因此生产环境中要先保护训练任务，再安排设备维护。</p>
+<h3 id="9-1-先确认驱动希望你做什么">9.1 先确认驱动希望你做什么</h3>
+<p>在支持该字段的驱动上，可以查看目标设备的恢复建议。下面的命令仅查询状态，执行前将变量替换成真实 UUID。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">GPU_UUID=<span class="string">&#x27;GPU-替换为完整UUID&#x27;</span></span><br><span class="line">nvidia-smi -q -i <span class="string">&quot;<span class="variable">$GPU_UUID</span>&quot;</span> | grep -i <span class="string">&#x27;Recovery Action&#x27;</span></span><br><span class="line">nvidia-smi topo -m</span><br></pre></td></tr></table></figure>
+<table>
+<thead>
+<tr>
+<th>恢复建议</th>
+<th>如何理解</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>None</td>
+<td>驱动当前没有提出特定恢复要求，仍需结合故障记录和验证结果</td>
+</tr>
+<tr>
+<td>Reset</td>
+<td>释放相关设备占用后，按平台支持方式复位</td>
+</tr>
+<tr>
+<td>Drain and Reset</td>
+<td>停止新分配，给未受影响的任务留出结束或保存进度的时间，再复位</td>
+</tr>
+<tr>
+<td>Drain P2P</td>
+<td>先停止相关 GPU 之间的直接通信，再查询恢复建议</td>
+</tr>
+<tr>
+<td>Reboot</td>
+<td>按节点级故障处理，安排系统重启</td>
+</tr>
+</tbody>
+</table>
+<p>旧驱动可能没有这个字段，掉卡时查询也可能失败。没有输出不能当作 None。NVLink、NVSwitch、GPU 架构及 Fabric Manager 的部署情况都会影响可独立复位的范围。</p>
+<p>只有在维护窗口内确认相关任务已经退出、占用已释放、平台支持目标范围内的复位后，管理员才考虑执行下面的命令。<strong>这是会中断设备工作的运维操作，学习本文不需要执行。</strong></p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">sudo</span> nvidia-smi --gpu-reset -i <span class="string">&quot;<span class="variable">$GPU_UUID</span>&quot;</span></span><br></pre></td></tr></table></figure>
+<p>复位命令返回成功后，还应验证设备可访问性、显存错误状态和 CUDA 计算。涉及多卡通信的故障还要验证链路与 NCCL 通信，必要时在空闲设备上运行 DCGM 诊断。</p>
+<h3 id="9-2-回到源码，找一找谁会写回-Healthy">9.2 回到源码，找一找谁会写回 Healthy</h3>
+<p>再看 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.1/internal/plugin/server.go#L270-L281">ListAndWatch 的第 274 行</a>。源码在修改状态前留了一条注释。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// <span class="doctag">FIXME:</span> there is no way to recover from the Unhealthy state.</span></span><br><span class="line">d.Health = pluginapi.Unhealthy</span><br></pre></td></tr></table></figure>
+<p>在这个版本里，前面追踪的事件路径只会把设备标记为 Unhealthy。即使硬件复位成功，也没有对应的恢复事件通过这个 channel 把状态改回 Healthy。</p>
+<table>
+<thead>
+<tr>
+<th>时刻</th>
+<th>GPU 3 的设备状态</th>
+<th>插件记录</th>
+<th style="text-align:right">节点上报的 Allocatable</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>故障前</td>
+<td>正常</td>
+<td>Healthy</td>
+<td style="text-align:right">8</td>
+</tr>
+<tr>
+<td>故障上报完成</td>
+<td>异常</td>
+<td>Unhealthy</td>
+<td style="text-align:right">7</td>
+</tr>
+<tr>
+<td>复位并通过设备测试</td>
+<td>测试正常</td>
+<td>仍为 Unhealthy</td>
+<td style="text-align:right">7</td>
+</tr>
+<tr>
+<td>插件重新确认健康，kubelet 更新完成</td>
+<td>测试正常</td>
+<td>Healthy</td>
+<td style="text-align:right">8</td>
+</tr>
+</tbody>
+</table>
+<p>验证通过后，运维人员可按部署方式重新初始化对应节点的插件，让它重新发现并上报设备。自研平台也可以实现显式的健康恢复事件。要注意，重启插件可能丢失内存中其他设备的隔离记录，因此应先核对整台节点的故障清单，并在恢复期间维持必要的调度限制。</p>
+<p>最终要核对两件事。设备本身通过了测试，Kubernetes 也重新把正确的设备纳入健康集合。只看节点上的数字恢复到 8，无法证明故障根因已经消失。</p>
+<h2 id="10-下次遇到同样的问题，从哪里查起？">10. 下次遇到同样的问题，从哪里查起？</h2>
+<p>下面是一条只读排查路径。先确认当前 kubectl 上下文指向目标集群，再把节点名、命名空间和插件 Pod 名换成实际值。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 1. 查看 GPU 总容量和可分配总量</span></span><br><span class="line">NODE=<span class="string">&#x27;gpu-node-01&#x27;</span></span><br><span class="line">kubectl get node <span class="string">&quot;<span class="variable">$NODE</span>&quot;</span> -o jsonpath=<span class="string">&#x27;&#123;.status.capacity.nvidia\.com/gpu&#125;&#123;&quot; / &quot;&#125;&#123;.status.allocatable.nvidia\.com/gpu&#125;&#123;&quot;\n&quot;&#125;&#x27;</span></span><br><span class="line"></span><br><span class="line"><span class="comment"># 2. 在该节点上找到设备插件 Pod，名称与命名空间因部署而异</span></span><br><span class="line">kubectl get pods -A --field-selector <span class="string">&quot;spec.nodeName=<span class="variable">$NODE</span>&quot;</span> -o wide</span><br><span class="line"></span><br><span class="line"><span class="comment"># 3. 观察设备插件是否成功定位了故障卡</span></span><br><span class="line">NS=<span class="string">&#x27;替换为命名空间&#x27;</span></span><br><span class="line">POD=<span class="string">&#x27;替换为插件Pod名&#x27;</span></span><br><span class="line">kubectl logs -n <span class="string">&quot;<span class="variable">$NS</span>&quot;</span> <span class="string">&quot;<span class="variable">$POD</span>&quot;</span> --since=2h \</span><br><span class="line">  | grep -Ei <span class="string">&#x27;Xid|unhealthy|waiting for event|determine uuid&#x27;</span></span><br></pre></td></tr></table></figure>
+<p>再登录对应宿主机，结合第 2 节的内核日志和设备映射，按时间对齐这三类信息。</p>
+<ul>
+<li><strong>内核日志有 Xid，插件没报异常。</strong> 核对插件版本、忽略列表、健康检查配置和事件发生时插件是否运行。</li>
+<li><strong>多张卡同时被标记异常。</strong> 检查 NVML 等待事件或获取 UUID 是否失败，再判断硬件故障范围。</li>
+<li><strong>设备测试正常，节点数量没恢复。</strong> 检查插件是否重新上报 Healthy，以及 kubelet 的节点状态是否已经更新。</li>
+<li><strong>节点总量恢复，训练仍然卡住。</strong> 回到训练进程组，检查失败进程、NCCL 通信和任务控制器的恢复记录。</li>
+</ul>
+<p>读完这条链路，再看开头的 8 和 7，就能把它们放回各自的位置。<strong>驱动报告错误，插件标记具体设备，kubelet 排除故障卡，调度器根据总量选节点。</strong> 而训练任务能否继续、设备何时可以重新上线，还要分别验证。</p>
+<h2 id="延伸阅读">延伸阅读</h2>
+<ul>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/deploy/xid-errors/latest/analyzing-xid-catalog.html">NVIDIA Xid Catalog 分析指南</a>讲解如何结合一组错误事件选择处理动作。</li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/deploy/gpu-debug-guidelines/620/gpu-node-triage.html">NVIDIA GPU Node Triage</a>列出了常见 GPU 异常及相应的排查建议。</li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/deploy/nvidia-smi/">NVIDIA System Management Interface</a>说明 GPU Reset 的前置条件、拓扑限制和恢复动作。</li>
+<li><a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/extend-kubernetes/compute-storage-net/device-plugins/">Kubernetes Device Plugins</a>介绍注册、ListAndWatch、Allocate 和设备健康状态。</li>
+</ul>
+<h2 id="附录：同样剩七张健康卡，为什么空闲卡数不同？">附录：同样剩七张健康卡，为什么空闲卡数不同？</h2>
+<p>我在 macOS arm64 上用 Go 1.23.1 运行了第 7 节的原程序，输出与文中预期一致。接着每次从八张健康卡重新开始，固定 GPU 0、1、2 已占用，只改发送端的设备编号，依次模拟八个故障位置。</p>
+<table>
+<thead>
+<tr>
+<th>模拟故障位置</th>
+<th style="text-align:right">Allocatable</th>
+<th>程序输出的 Free</th>
+<th style="text-align:right">空闲卡数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>GPU 0、1、2 中任意一张</td>
+<td style="text-align:right">7</td>
+<td><code>[3 4 5 6 7]</code></td>
+<td style="text-align:right">5</td>
+</tr>
+<tr>
+<td>GPU 3</td>
+<td style="text-align:right">7</td>
+<td><code>[4 5 6 7]</code></td>
+<td style="text-align:right">4</td>
+</tr>
+<tr>
+<td>GPU 4</td>
+<td style="text-align:right">7</td>
+<td><code>[3 5 6 7]</code></td>
+<td style="text-align:right">4</td>
+</tr>
+<tr>
+<td>GPU 5</td>
+<td style="text-align:right">7</td>
+<td><code>[3 4 6 7]</code></td>
+<td style="text-align:right">4</td>
+</tr>
+<tr>
+<td>GPU 6</td>
+<td style="text-align:right">7</td>
+<td><code>[3 4 5 7]</code></td>
+<td style="text-align:right">4</td>
+</tr>
+<tr>
+<td>GPU 7</td>
+<td style="text-align:right">7</td>
+<td><code>[3 4 5 6]</code></td>
+<td style="text-align:right">4</td>
+</tr>
+</tbody>
+</table>
+<p>拿 GPU 1 和 GPU 3 对照。隔离 GPU 1 后，仍然健康且已占用的只有 0、2 两张，空闲数是 7 − 2 = 5。隔离 GPU 3 后，0、1、2 三张都健康且已占用，空闲数是 7 − 3 = 4。</p>
+<p>所以，直接用 7 减去 3 个任务，会在第一种情况下把 GPU 1 扣两次。反过来，看到 <code>Free</code> 里有五张卡，也不能断定五卡 Pod 能调度进来。程序没有模拟调度器对已绑定 Pod 请求量的核算。</p>
+<p><a href="/examples/gpu-xid-isolation.go">下载第 7 节的 Go 源码</a>，保存为 <code>main.go</code>，执行 <code>go run main.go</code>。把 <code>health &lt;- &amp;devices[3]</code> 中的下标分别换成 0 到 7，每次重新运行即可对照上表。</p>
+<p>本次只验证了 Go 程序中的设备状态和候选集合。没有连接真实 GPU 或 Kubernetes 集群，也没有触发 Xid 或执行硬件复位。</p>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/15/2026-12-15-gpu-xid-isolation-and-reset/">https://roger-lv.github.io/2026/12/15/2026-12-15-gpu-xid-isolation-and-reset/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/GPU/">GPU</a><a class="post-meta__tags" href="/tags/Kubernetes/">Kubernetes</a><a class="post-meta__tags" href="/tags/%E6%95%85%E9%9A%9C%E6%8E%92%E6%9F%A5/">故障排查</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/15/2026-12-15-postgresql-ddl-lock-queue/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">PostgreSQL 锁等待队列：加列还没拿到锁，为什么订单查询也被堵住了？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/08/24/2026-08-24-K8s-GPU%E5%A4%8D%E7%94%A8%E4%B8%8EHAMi%E5%BC%82%E6%9E%84%E6%9E%B6%E6%9E%84%E5%85%A8%E8%A7%A3/"><time class="post-index-label" datetime="2026-08-23T16:00:00.000Z">2026-08-24</time><span class="post-index-title">深入解析 K8s GPU 复用:从通用方案到 HAMi 异构架构全解</span></a></li><li><a class="post-index-row" href="/2026/10/15/2026-10-15-AI-Infra-%E5%85%A8%E6%99%AF%E5%A4%8D%E7%9B%98GPU-%E6%80%A7%E8%83%BD%E3%80%81%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83%E4%B8%8E%E8%B0%83%E5%BA%A6%E5%B1%82%E6%B7%B1%E5%BA%A6%E8%A7%A3%E6%9E%90/"><time class="post-index-label" datetime="2026-10-14T16:00:00.000Z">2026-10-15</time><span class="post-index-title">AI Infra 全景复盘:GPU 性能、分布式训练与调度层深度解析</span></a></li><li><a class="post-index-row" href="/2026/11/09/2026-11-09-%E6%8E%A8%E7%90%86%E6%9C%8D%E5%8A%A1%E8%B0%83%E5%BA%A6%E7%9A%84%E4%BA%94%E5%B1%82%E8%B4%A3%E4%BB%BB%E8%BE%B9%E7%95%8C%E4%BB%8EK8s%E5%88%B0vLLM/"><time class="post-index-label" datetime="2026-11-08T16:00:00.000Z">2026-11-09</time><span class="post-index-title">推理服务调度的五层责任边界：一次请求从 K8s 走到 vLLM</span></a></li><li><a class="post-index-row" href="/2026/11/09/2026-11-09-%E5%A4%A7%E5%8E%82AIInfra%E7%94%9F%E4%BA%A7%E6%8E%92%E9%94%99%E6%B5%8B%E8%AF%95%E5%8D%B7%E4%BA%8C50%E9%A2%98%E5%85%A8%E8%A7%A3/"><time class="post-index-label" datetime="2026-11-08T16:00:00.000Z">2026-11-09</time><span class="post-index-title">2026 大厂 AI Infra 生产排错测试（卷二）50 题全解：附 12 处题目勘误</span></a></li><li><a class="post-index-row" href="/2026/11/26/2026-11-26-multi-cluster-gpu-scheduling/"><time class="post-index-label" datetime="2026-11-26T06:56:00.000Z">2026-11-26</time><span class="post-index-title">不使用 Karmada，怎样调度多集群 GPU 作业</span></a></li><li><a class="post-index-row" href="/2024/09/28/2024-09-28-GPU-%E5%AE%B9%E5%99%A8%E5%BA%95%E5%B1%82%E5%AE%9E%E7%8E%B0/"><time class="post-index-label" datetime="2024-09-27T16:00:00.000Z">2024-09-28</time><span class="post-index-title">GPU 容器底层实现</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E5%85%88%E8%AE%A4%E8%AF%86%E6%95%85%E9%9A%9C%E7%8E%B0%E5%9C%BA%E9%87%8C%E7%9A%84%E4%B8%89%E4%B8%AA%E8%A7%92%E8%89%B2"><span class="toc-text">1. 先认识故障现场里的三个角色</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-Xid-%E6%98%AF%E6%80%8E%E6%A0%B7%E5%87%BA%E7%8E%B0%E7%9A%84%EF%BC%9F"><span class="toc-text">2. Xid 是怎样出现的？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%87%BA%E7%8E%B0-Xid-%E5%B0%B1%E8%A6%81%E5%A4%8D%E4%BD%8D%E5%90%97%EF%BC%9F"><span class="toc-text">出现 Xid 就要复位吗？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E4%BB%8E%E9%A9%B1%E5%8A%A8%E5%88%B0-kubelet%EF%BC%8C%E4%B8%80%E6%AC%A1%E6%95%85%E9%9A%9C%E7%BB%8F%E8%BF%87%E4%BA%86%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">3. 从驱动到 kubelet，一次故障经过了什么？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E7%AC%AC%E4%B8%80%E6%AE%B5%E6%BA%90%E7%A0%81%EF%BC%8C%E6%8F%92%E4%BB%B6%E5%A6%82%E4%BD%95%E7%AD%89%E5%88%B0-Xid%EF%BC%9F"><span class="toc-text">4. 第一段源码，插件如何等到 Xid？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E6%B3%A8%E5%86%8C%E7%9B%91%E5%90%AC%E4%BA%8B%E4%BB%B6"><span class="toc-text">4.1 注册监听事件</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E7%AD%89%E5%BE%85%E4%BA%8B%E4%BB%B6%E5%B9%B6%E5%AE%9A%E4%BD%8D%E8%AE%BE%E5%A4%87"><span class="toc-text">4.2 等待事件并定位设备</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-3-%E4%B8%BA%E4%BB%80%E4%B9%88%E6%9C%89%E6%97%B6%E4%B8%80%E5%87%BA%E9%94%99%E5%B0%B1%E9%9A%94%E7%A6%BB%E4%BA%86%E5%A4%9A%E5%BC%A0%E5%8D%A1%EF%BC%9F"><span class="toc-text">4.3 为什么有时一出错就隔离了多张卡？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E7%AC%AC%E4%BA%8C%E6%AE%B5%E6%BA%90%E7%A0%81%EF%BC%8C%E8%B0%81%E6%8A%8A-GPU-3-%E6%94%B9%E6%88%90-Unhealthy%EF%BC%9F"><span class="toc-text">5. 第二段源码，谁把 GPU 3 改成 Unhealthy？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E7%AC%AC%E4%B8%89%E6%AE%B5%E6%BA%90%E7%A0%81%EF%BC%8C%E8%B0%81%E7%9C%9F%E6%AD%A3%E9%98%BB%E6%AD%A2%E4%BA%86%E5%86%8D%E6%AC%A1%E5%88%86%E9%85%8D%EF%BC%9F"><span class="toc-text">6. 第三段源码，谁真正阻止了再次分配？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E5%8A%A8%E6%89%8B%E5%AE%9E%E9%AA%8C%EF%BC%8C%E6%B2%A1%E6%9C%89-GPU-%E4%B9%9F%E8%83%BD%E8%B7%91"><span class="toc-text">7. 动手实验，没有 GPU 也能跑</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-%E5%B7%B2%E7%BB%8F%E5%9C%A8-GPU-3-%E4%B8%8A%E8%AE%AD%E7%BB%83%E7%9A%84%E8%BF%9B%E7%A8%8B%E6%80%8E%E4%B9%88%E5%8A%9E%EF%BC%9F"><span class="toc-text">8. 已经在 GPU 3 上训练的进程怎么办？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#9-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%A4%8D%E4%BD%8D%E6%88%90%E5%8A%9F%EF%BC%8CKubernetes-%E9%87%8C%E4%BB%8D%E7%84%B6%E5%8F%AA%E6%9C%89%E4%B8%83%E5%BC%A0%E5%8D%A1%EF%BC%9F"><span class="toc-text">9. 为什么复位成功，Kubernetes 里仍然只有七张卡？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#9-1-%E5%85%88%E7%A1%AE%E8%AE%A4%E9%A9%B1%E5%8A%A8%E5%B8%8C%E6%9C%9B%E4%BD%A0%E5%81%9A%E4%BB%80%E4%B9%88"><span class="toc-text">9.1 先确认驱动希望你做什么</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#9-2-%E5%9B%9E%E5%88%B0%E6%BA%90%E7%A0%81%EF%BC%8C%E6%89%BE%E4%B8%80%E6%89%BE%E8%B0%81%E4%BC%9A%E5%86%99%E5%9B%9E-Healthy"><span class="toc-text">9.2 回到源码，找一找谁会写回 Healthy</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#10-%E4%B8%8B%E6%AC%A1%E9%81%87%E5%88%B0%E5%90%8C%E6%A0%B7%E7%9A%84%E9%97%AE%E9%A2%98%EF%BC%8C%E4%BB%8E%E5%93%AA%E9%87%8C%E6%9F%A5%E8%B5%B7%EF%BC%9F"><span class="toc-text">10. 下次遇到同样的问题，从哪里查起？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%BB%B6%E4%BC%B8%E9%98%85%E8%AF%BB"><span class="toc-text">延伸阅读</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E9%99%84%E5%BD%95%EF%BC%9A%E5%90%8C%E6%A0%B7%E5%89%A9%E4%B8%83%E5%BC%A0%E5%81%A5%E5%BA%B7%E5%8D%A1%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E7%A9%BA%E9%97%B2%E5%8D%A1%E6%95%B0%E4%B8%8D%E5%90%8C%EF%BC%9F"><span class="toc-text">附录：同样剩七张健康卡，为什么空闲卡数不同？</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=789b8506bc"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=af6c354a4f48"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
