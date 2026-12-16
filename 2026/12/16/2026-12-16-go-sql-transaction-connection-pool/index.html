@@ -1,0 +1,416 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>Go 连接池：支付回执查询超时，为什么多开一条连接又读到了旧状态？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="一笔支付、两条 SQL。用 Go 和 PostgreSQL 做四组实验，对照连接池等待次数、数据库日志和回执内容，找出查询是在哪一步离开事务的。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Go 连接池：支付回执查询超时，为什么多开一条连接又读到了旧状态？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/16/2026-12-16-go-sql-transaction-connection-pool/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="一笔支付、两条 SQL。用 Go 和 PostgreSQL 做四组实验，对照连接池等待次数、数据库日志和回执内容，找出查询是在哪一步离开事务的。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-16T06:03:00.000Z">
+<meta property="article:modified_time" content="2026-12-16T06:06:05.180Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="事务">
+<meta property="article:tag" content="数据库">
+<meta property="article:tag" content="Go">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "Go 连接池：支付回执查询超时，为什么多开一条连接又读到了旧状态？",
+  "url": "https://roger-lv.github.io/2026/12/16/2026-12-16-go-sql-transaction-connection-pool/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-16T06:03:00.000Z",
+  "dateModified": "2026-12-16T06:06:05.180Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/16/2026-12-16-go-sql-transaction-connection-pool/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'Go 连接池：支付回执查询超时，为什么多开一条连接又读到了旧状态？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">390</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">543</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">Go 连接池：支付回执查询超时，为什么多开一条连接又读到了旧状态？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-subject">Go 连接池<span class="title-stop">：</span></span><span class="title-deck">支付回执查询超时，为什么多开一条连接又读到了旧状态？</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-16T06:03:00.000Z" title="Published 2026-12-16 14:03:00">2026-12-16</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%90%8E%E7%AB%AF/">Backend Engineering</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>从一笔订单支付开始，介绍 Go 的 database/sql 如何分配数据库连接，以及事务中的一次普通查询怎样影响支付回执。</p>
+</blockquote>
+<h2 id="1-一张显示“待支付”的回执">1. 一张显示“待支付”的回执</h2>
+<p>用户完成付款后，支付平台通知订单服务扣款成功。订单服务需要更新订单状态，并返回一张支付回执。</p>
+<p>假设订单号为 104，支付前的状态是 <code>PENDING</code>。最直观的实现分为三步。</p>
+<ol>
+<li>开启事务，将订单状态更新为 <code>PAID</code>。</li>
+<li>查询更新后的订单，生成回执。</li>
+<li>提交事务，提交成功后返回回执。</li>
+</ol>
+<p>订单详情页已经有一个查询订单的方法，第二步可以直接复用。为了简化示例，回执只保留订单状态这一个字段。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br></pre></td><td class="code"><pre><span class="line"><span class="function"><span class="keyword">func</span> <span class="title">pay</span><span class="params">(ctx context.Context, db *sql.DB, id <span class="type">int</span>)</span></span> (<span class="type">string</span>, <span class="type">error</span>) &#123;</span><br><span class="line">    tx, err := db.BeginTx(ctx, <span class="literal">nil</span>)</span><br><span class="line">    <span class="keyword">if</span> err != <span class="literal">nil</span> &#123;</span><br><span class="line">        <span class="keyword">return</span> <span class="string">&quot;&quot;</span>, err</span><br><span class="line">    &#125;</span><br><span class="line">    <span class="keyword">defer</span> tx.Rollback()</span><br><span class="line"></span><br><span class="line">    _, err = tx.ExecContext(ctx,</span><br><span class="line">        <span class="string">&quot;UPDATE orders SET status = &#x27;PAID&#x27; WHERE id = $1&quot;</span>, id)</span><br><span class="line">    <span class="keyword">if</span> err != <span class="literal">nil</span> &#123;</span><br><span class="line">        <span class="keyword">return</span> <span class="string">&quot;&quot;</span>, err</span><br><span class="line">    &#125;</span><br><span class="line"></span><br><span class="line">    status, err := orderStatus(ctx, db, id)</span><br><span class="line">    <span class="keyword">if</span> err != <span class="literal">nil</span> &#123;</span><br><span class="line">        <span class="keyword">return</span> <span class="string">&quot;&quot;</span>, err</span><br><span class="line">    &#125;</span><br><span class="line">    <span class="keyword">if</span> err := tx.Commit(); err != <span class="literal">nil</span> &#123;</span><br><span class="line">        <span class="keyword">return</span> <span class="string">&quot;&quot;</span>, err</span><br><span class="line">    &#125;</span><br><span class="line">    <span class="keyword">return</span> status, <span class="literal">nil</span></span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>在测试环境中，把连接池上限设为 1，只发起一次支付请求。更新执行成功，查询却一直等到超时。</p>
+<p>把上限改成 2，再试一次。这次请求很快就成功了，用户看到的回执却是“待支付”。刷新订单详情页，状态又变成了“已支付”。</p>
+<p><strong>两个现象都出在同一行。更新使用了事务 <code>tx</code>，查询却通过 <code>db</code> 重新申请了一条连接。</strong></p>
+<span id="more"></span>
+<h2 id="2-一次请求为什么要用两条连接？">2. 一次请求为什么要用两条连接？</h2>
+<p>先看订单详情页复用的查询方法。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="function"><span class="keyword">func</span> <span class="title">orderStatus</span><span class="params">(ctx context.Context, db *sql.DB, id <span class="type">int</span>)</span></span> (<span class="type">string</span>, <span class="type">error</span>) &#123;</span><br><span class="line">    <span class="keyword">var</span> status <span class="type">string</span></span><br><span class="line">    err := db.QueryRowContext(ctx,</span><br><span class="line">        <span class="string">&quot;SELECT status FROM orders WHERE id = $1&quot;</span>, id,</span><br><span class="line">    ).Scan(&amp;status)</span><br><span class="line">    <span class="keyword">return</span> status, err</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>单独打开订单详情页时，这段代码可以正常工作。放到支付流程中，需要先弄清楚 <code>db</code> 和 <code>tx</code> 分别持有什么。</p>
+<table>
+<thead>
+<tr>
+<th>对象</th>
+<th>负责什么</th>
+<th>执行查询时使用哪条连接</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>*sql.DB</code></td>
+<td>管理一组可以复用的数据库连接</td>
+<td>从池中申请一条可用连接，必要时在上限内新建</td>
+</tr>
+<tr>
+<td><code>*sql.Tx</code></td>
+<td>管理一次数据库事务</td>
+<td>使用开启事务时取得的那条连接</td>
+</tr>
+</tbody>
+</table>
+<p>调用 <code>db.BeginTx</code> 后，Go 从池中取出连接 A，在这条连接上开启事务。即使 <code>UPDATE</code> 已经执行完，事务仍然占用 A，直到提交或回滚。</p>
+<p>这时，<code>orderStatus</code> 调用了 <code>db.QueryRowContext</code>。连接池看到 A 正在使用，只能安排另一条连接来执行查询。</p>
+<p>两次调用传入了相同的 <code>ctx</code>。这个上下文可以传递请求的截止时间和取消信号。Go 的 <code>database/sql</code> 通过调用方法的对象来确定查询是否属于这次事务。</p>
+<h3 id="2-1-连接池里只有一个名额">2.1 连接池里只有一个名额</h3>
+<p>设置 <code>db.SetMaxOpenConns(1)</code> 后，连接池没有空闲连接，也不能新建连接。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TB
+  A[&quot;事务占用 A&quot;] --&gt;|&quot;等回执&quot;| B[&quot;回执查询走 db&quot;]
+  B --&gt;|&quot;池已满&quot;| C[&quot;等 A 归还&quot;]
+  C --&gt;|&quot;等事务结束&quot;| A</pre></div>
+<p>整个过程只需要一个请求就能形成循环等待。即使数据库执行更新只用了 1 毫秒，剩下的时间也可能全部花在等连接上。</p>
+<p>在后面的实验里，我们给回执查询单独设置了 500 毫秒的超时。时间到了，查询返回 <code>context deadline exceeded</code>，支付方法退出，延迟执行的 <code>tx.Rollback()</code> 回滚更新并归还连接。</p>
+<p><strong>此时订单表里仍然是 <code>PENDING</code>。</strong> 如果没有超时、取消或其他方式打破这个循环，请求就可能一直等下去。</p>
+<h3 id="2-2-再增加一个名额">2.2 再增加一个名额</h3>
+<p>保持代码不变，只把上限调整为 2。连接池现在可以新建连接 B。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line">时间      连接 A（支付事务）             连接 B（回执查询）</span><br><span class="line"> t1      BEGIN</span><br><span class="line"> t2      UPDATE 写入 PAID</span><br><span class="line"> t3                                    SELECT 读到 PENDING</span><br><span class="line"> t4      COMMIT</span><br><span class="line"> t5                                    再次查询读到 PAID</span><br></pre></td></tr></table></figure>
+<p>这里使用 PostgreSQL 的读已提交（Read Committed）隔离级别。对于本文这种没有加锁子句的普通 <code>SELECT</code>，可以记住两条规则。</p>
+<ul>
+<li>在自己的事务里，可以看到前面已经执行成功的更新。</li>
+<li>在另一个事务里，只能看到这条查询开始前已经提交的版本。</li>
+</ul>
+<p>在 t3，A 的更新还没有提交。PostgreSQL 保留着这行订单之前的版本，B 可以直接读到 <code>PENDING</code>。等到 t4 提交完成，Go 变量 <code>status</code> 里保存的字符串仍然是 <code>PENDING</code>。</p>
+<p>这就解释了为什么回执和详情页会显示两个结果。它们分别在提交前后读了两次数据库。即使整个系统只有一个数据库实例，也能出现这个现象。</p>
+<h2 id="3-怎样让订单查询复用支付事务？">3. 怎样让订单查询复用支付事务？</h2>
+<p>如果这个方法只在事务内使用，最简单的做法是把参数类型改为 <code>*sql.Tx</code>。但订单详情页也需要查询，专门为它再写一份相同的 SQL，维护起来并不方便。</p>
+<p>Go 的 <code>*sql.DB</code> 和 <code>*sql.Tx</code> 都提供了 <code>QueryRowContext</code> 方法。我们可以只把查询需要的这个方法提取为接口。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">type</span> QueryRower <span class="keyword">interface</span> &#123;</span><br><span class="line">    QueryRowContext(context.Context, <span class="type">string</span>, ...any) *sql.Row</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line"><span class="function"><span class="keyword">func</span> <span class="title">orderStatus</span><span class="params">(ctx context.Context, q QueryRower, id <span class="type">int</span>)</span></span> (<span class="type">string</span>, <span class="type">error</span>) &#123;</span><br><span class="line">    <span class="keyword">var</span> status <span class="type">string</span></span><br><span class="line">    err := q.QueryRowContext(ctx,</span><br><span class="line">        <span class="string">&quot;SELECT status FROM orders WHERE id = $1&quot;</span>, id,</span><br><span class="line">    ).Scan(&amp;status)</span><br><span class="line">    <span class="keyword">return</span> status, err</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>由调用方传入查询对象。下面两行分别出现在两个方法中。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 用户单独打开详情页</span></span><br><span class="line">status, err := orderStatus(ctx, db, id)</span><br><span class="line"></span><br><span class="line"><span class="comment">// 支付方法里，在 UPDATE 之后、Commit 之前</span></span><br><span class="line">status, err := orderStatus(ctx, tx, id)</span><br></pre></td></tr></table></figure>
+<p>支付流程传入 <code>tx</code> 后，查询沿用连接 A，可以看到自己刚才写入的 <code>PAID</code>。即使连接池上限只有 1，也能完成整个流程。</p>
+<p>接口解决了复用问题，调用方仍然有可能误传 <code>db</code>。如果一个方法必须在事务里调用，直接要求传入 <code>*sql.Tx</code>，编译器就能帮我们发现这类错误。</p>
+<h3 id="3-1-这笔订单还能少执行一次查询吗？">3.1 这笔订单还能少执行一次查询吗？</h3>
+<p>如果回执只需要刚刚更新的订单字段，PostgreSQL 可以在更新时直接返回结果。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">var</span> status <span class="type">string</span></span><br><span class="line">err := tx.QueryRowContext(ctx, <span class="string">`</span></span><br><span class="line"><span class="string">    UPDATE orders SET status = &#x27;PAID&#x27;</span></span><br><span class="line"><span class="string">    WHERE id = $1</span></span><br><span class="line"><span class="string">    RETURNING status</span></span><br><span class="line"><span class="string">`</span>, id).Scan(&amp;status)</span><br></pre></td></tr></table></figure>
+<p><code>RETURNING</code> 返回本次更新后的字段。按主键更新时，如果没有匹配的订单，<code>Scan</code> 会返回 <code>sql.ErrNoRows</code>。业务代码需要处理这个错误，并且仍然要等 <code>Commit</code> 成功后才能返回成功回执。</p>
+<p>如果还要查询订单明细、发票信息等其他表，就可以继续通过同一个 <code>tx</code> 执行后续查询。</p>
+<h2 id="4-用四组实验验证">4. 用四组实验验证</h2>
+<p>为了确认查询究竟在哪一步停了下来，我们给回执 SQL 增加一条注释，并且多查一个字段。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> <span class="comment">/* receipt */</span> pg_backend_pid(), status</span><br><span class="line"><span class="keyword">FROM</span> orders</span><br><span class="line"><span class="keyword">WHERE</span> id <span class="operator">=</span> $<span class="number">1</span>;</span><br></pre></td></tr></table></figure>
+<p><code>pg_backend_pid()</code> 返回当前数据库会话对应的服务端进程号。实验直接连接 PostgreSQL，更新时也通过 <code>RETURNING pg_backend_pid()</code> 记录进程号。这样，就能看到更新与查询是否使用了同一条连接。</p>
+<p>另外，我们在临时数据库中开启 <code>log_statement = 'all'</code>，只统计带有 <code>/* receipt */</code> 标记的 SQL。回滚或提交之后，再单独查一次订单，确认数据库中的最终状态。</p>
+<h3 id="4-1-实测结果">4.1 实测结果</h3>
+<p>本地使用 Go 1.23.1、驱动 lib/pq 1.10.9 和 PostgreSQL 18.3。每组开始前都把订单 104 重置为 <code>PENDING</code>，整个实验连续运行了三轮。下面是第一轮的记录，三轮的状态和计数一致。</p>
+<table>
+<thead>
+<tr>
+<th>连接上限</th>
+<th>查询对象</th>
+<th>更新 / 查询进程号</th>
+<th>回执 SQL 日志条数</th>
+<th>回执查询结果</th>
+<th>事务结束后</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><code>db</code></td>
+<td>53180 / 无</td>
+<td>0</td>
+<td>超时</td>
+<td>回滚，PENDING</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>db</code></td>
+<td>53181 / 53182</td>
+<td>1</td>
+<td>PENDING</td>
+<td>提交，PAID</td>
+</tr>
+<tr>
+<td>2</td>
+<td><code>tx</code></td>
+<td>53183 / 53183</td>
+<td>1</td>
+<td>PAID</td>
+<td>提交，PAID</td>
+</tr>
+<tr>
+<td>1</td>
+<td><code>tx</code></td>
+<td>53184 / 53184</td>
+<td>1</td>
+<td>PAID</td>
+<td>提交，PAID</td>
+</tr>
+</tbody>
+</table>
+<p>先比较第一行和第二行。增加连接解决了排队问题，更新和查询却由两个数据库进程执行。再比较第二行和第三行。保持连接上限不变，只把 <code>db</code> 换成 <code>tx</code>，回执才和订单状态一致。</p>
+<p>第一行还可以结合 Go 连接池的统计信息来看。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">查询超时时间                    500 ms</span><br><span class="line">等待连接的次数增量                1</span><br><span class="line">等待连接的累计时长增量          502 ms</span><br><span class="line">带有 receipt 标记的 SQL 日志     0 条</span><br></pre></td></tr></table></figure>
+<p>500 毫秒是设置的超时预算，502 毫秒是这次实际记录到的等待时间。结合只有一个连接名额、该连接仍由支付事务持有这两个条件，就能确认查询一直在 Go 进程里等待。</p>
+<h3 id="4-2-在本地复现">4.2 在本地复现</h3>
+<p><a href="/examples/tx-pool.go">下载完整 Go 实验程序</a>。在 macOS 或 Linux 上准备好 Go 和 PostgreSQL，确认当前普通用户可以运行 <code>initdb</code> 和 <code>pg_ctl</code>。把文件放到空目录，在该目录执行以下命令。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">go mod init example.com/poolcheck</span><br><span class="line">go get github.com/lib/pq@v1.10.9</span><br><span class="line">go run tx-pool.go</span><br></pre></td></tr></table></figure>
+<p>程序在临时目录里初始化一个 PostgreSQL 实例，只通过该目录下的 Unix 套接字连接，运行结束后停止实例并清理目录。每组都会检查回执状态、进程号关系、排队次数、日志条数和最终订单状态。输出里的 <code>reader=0</code> 表示没有取得查询进程号。</p>
+<p>实验给整个事务留了 10 秒，给回执查询单独派生了一个 500 毫秒的子上下文。因此第一次超时后，仍然可以观察连接池统计，再由程序显式回滚事务。</p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查</span>把连接池上限改成 20，只有一个支付请求。更新通过 tx 执行，提交前仍通过 db 查询回执。在本文的实验条件下会读到什么？</legend><div class="quiz-option"><input type="radio" id="quiz-pool-0" name="quiz-pool"><label for="quiz-pool-0">PAID，因为两次调用使用了同一个请求上下文</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>上下文能传递取消信号和截止时间。database&#x2F;sql 不会根据上下文把 db 上的查询自动加入已有事务。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-pool-1" name="quiz-pool"><label for="quiz-pool-1">PENDING，因为另一条连接只能看到已经提交的版本</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>连接充足时，查询可以立刻执行。它在支付事务提交前开始，普通 SELECT 读到上一次提交的 PENDING。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-pool-2" name="quiz-pool"><label for="quiz-pool-2">一直等到支付事务提交</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>本文使用普通 SELECT。PostgreSQL 可以通过旧版本完成读取。换成 SELECT FOR UPDATE 才需要另外讨论行锁等待。</p></div></div></fieldset>
+<h2 id="5-生产环境中怎样定位？">5. 生产环境中怎样定位？</h2>
+<p>在<a href="/2026/12/15/2026-12-15-postgresql-ddl-lock-queue/">上一篇 PostgreSQL 锁等待实验</a>里，查询已经到达数据库，可以通过 <code>pg_blocking_pids()</code> 找到阻塞它的会话。这次第一组实验里，数据库甚至没有收到回执查询。排查时，先确认请求在等哪一步。</p>
+<h3 id="5-1-观察连接池">5.1 观察连接池</h3>
+<p>Go 的 <code>db.Stats()</code> 可以返回当前连接池的状态。</p>
+<table>
+<thead>
+<tr>
+<th>指标</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>MaxOpenConnections</code></td>
+<td>配置的最大打开连接数，0 表示不设上限</td>
+</tr>
+<tr>
+<td><code>InUse</code> 和 <code>Idle</code></td>
+<td>当前正在使用和空闲的连接数</td>
+</tr>
+<tr>
+<td><code>WaitCount</code></td>
+<td>从这个池创建以来，因申请连接而排队的累计次数</td>
+</tr>
+<tr>
+<td><code>WaitDuration</code></td>
+<td>所有调用等待连接的累计时长</td>
+</tr>
+</tbody>
+</table>
+<p>例如，某个实例连接上限为 20，<code>InUse</code> 长时间为 20，<code>Idle</code> 为 0，<code>WaitCount</code> 还在持续增长。可以先确定有调用在排队，再去查这 20 条连接分别被谁占用。</p>
+<p>慢 SQL、事务中等待外部接口、查询结果集没有及时关闭，都可能产生相似的现象。要把连接池指标与同一时间段的请求记录、事务耗时、数据库会话状态结合起来看。并发环境下，两个时刻的统计差值包含整个池里的其他调用。</p>
+<h3 id="5-2-为什么连接池上限已经很大，仍然可能出现同样的问题？">5.2 为什么连接池上限已经很大，仍然可能出现同样的问题？</h3>
+<p>假设服务同时处理 20 笔不同订单的支付请求，连接池上限也是 20。考虑下面一种执行顺序。</p>
+<ol>
+<li>20 个请求分别开启事务，刚好占满 20 条连接。</li>
+<li>每个请求都更新了自己的订单，接着通过 <code>db</code> 查询回执。</li>
+<li>每个事务都要等查询返回后才会结束。此时没有任何空闲连接可以执行查询。</li>
+</ol>
+<p>这是根据连接分配规则推导的并发场景。它说明了为什么单请求测试通过后，上线遇到一批同时到达的请求，仍然可能出现超时。</p>
+<p>在 Go 1.23.1 的源码中，<a target="_blank" rel="noopener" href="https://github.com/golang/go/blob/go1.23.1/src/database/sql/sql.go#L1348-L1391">DB.conn</a> 在达到上限且没有可用连接时登记等待请求，增加 <code>waitCount</code>，然后等待连接或上下文取消。<a target="_blank" rel="noopener" href="https://github.com/golang/go/blob/go1.23.1/src/database/sql/sql.go#L2237-L2254">Tx.grabConn</a> 检查事务状态后，直接返回事务持有的连接。</p>
+<p>可以用同一个回归测试覆盖第一组和第四组，分别在修复前后运行。把连接上限压到 1，要求支付成功、回执为 <code>PAID</code>，并且提交后重新查询仍为 <code>PAID</code>。这样，后续即使有人把底层查询改回了 <code>db</code>，单个请求也能暴露问题。</p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查</span>服务实例的 WaitCount 在一分钟内增加了 50，能据此判断有 50 个支付请求超时吗？</legend><div class="quiz-option"><input type="radio" id="quiz-wait-0" name="quiz-wait"><label for="quiz-wait-0">不能，要分别统计连接等待和请求结果</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>排过队又成功拿到连接也会计数。一个业务请求可以申请多次连接，同一连接池也可能被多个接口共用。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-wait-1" name="quiz-wait"><label for="quiz-wait-1">能，只有超时退出时才增加计数</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>Go 1.23.1 在开始排队时就增加 WaitCount。此时还不知道等待会以什么结果结束。</p></div></div></fieldset>
+<h2 id="6-订单回滚之后，谁来恢复？">6. 订单回滚之后，谁来恢复？</h2>
+<p>回到最开始的支付场景。用户已经扣款成功，本地事务回滚只能撤销订单表里的更新。支付平台上的扣款仍然有效。</p>
+<p>如果双方约定通知失败后重试，订单服务就应在本地更新失败时返回约定的失败响应，由支付平台重新投递通知。订单服务需要按支付流水号做幂等处理，使同一笔成功通知重复到达时只产生一次业务效果。对于重试结束后仍然处于待支付状态的订单，还需要通过主动查单或对账补齐结果。</p>
+<p>本文的实验只验证本地订单事务，没有模拟外部扣款和通知重试。</p>
+<p>这笔订单有两个值得分别检查的结果。一个是数据库提交后保存的状态，另一个是用户拿到的回执。只检查前者，第二组实验也会通过。把两者一起检查，才能发现那张显示“待支付”的成功回执。</p>
+<h2 id="参考资料">参考资料</h2>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://go.dev/doc/database/manage-connections">Go 官方文档 · 管理数据库连接</a></li>
+<li><a target="_blank" rel="noopener" href="https://go.dev/doc/database/execute-transactions">Go 官方文档 · 执行数据库事务</a></li>
+<li><a target="_blank" rel="noopener" href="https://pkg.go.dev/database/sql#DBStats">Go database/sql · DBStats</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/transaction-iso.html#XACT-READ-COMMITTED">PostgreSQL 18 · 读已提交隔离级别</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/dml-returning.html">PostgreSQL 18 · 使用 RETURNING 返回修改后的数据</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/functions-info.html">PostgreSQL 18 · 会话信息函数</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/runtime-config-logging.html#GUC-LOG-STATEMENT">PostgreSQL 18 · SQL 语句日志</a></li>
+</ol>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/16/2026-12-16-go-sql-transaction-connection-pool/">https://roger-lv.github.io/2026/12/16/2026-12-16-go-sql-transaction-connection-pool/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/%E4%BA%8B%E5%8A%A1/">事务</a><a class="post-meta__tags" href="/tags/%E6%95%B0%E6%8D%AE%E5%BA%93/">数据库</a><a class="post-meta__tags" href="/tags/Go/">Go</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/16/2026-12-16-pytorch-dataloader-prefetch-resume/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">恢复训练后，第 9 条样本怎么变成了第 25 条？从 DataLoader 预取看检查点里的数据进度</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/10/2026-12-10-sqlite-wal-long-reader/"><time class="post-index-label" datetime="2026-12-10T06:15:00.000Z">2026-12-10</time><span class="post-index-title">订单仍在提交，SQLite 的 WAL 文件为什么一直涨？</span></a></li><li><a class="post-index-row" href="/2024/07/31/2024-07-31-SpringBoot-Transactional%E5%92%8C@Transaction/"><time class="post-index-label" datetime="2024-07-30T16:00:00.000Z">2024-07-31</time><span class="post-index-title">SpringBoot Transactional和@Transaction</span></a></li><li><a class="post-index-row" href="/2026/07/17/2026-07-17-SQL%E8%AF%AD%E5%8F%A5%E5%AD%A6%E4%B9%A0%E6%89%8B%E5%86%8C/"><time class="post-index-label" datetime="2026-07-16T16:00:00.000Z">2026-07-17</time><span class="post-index-title">SQL 语句学习手册——从入门到面试通关</span></a></li><li><a class="post-index-row" href="/2026/12/05/2026-12-05-postgresql-keyset-pagination/"><time class="post-index-label" datetime="2026-12-05T06:30:00.000Z">2026-12-05</time><span class="post-index-title">订单 104 为什么出现了两次？PostgreSQL 游标分页的边界</span></a></li><li><a class="post-index-row" href="/2026/12/06/2026-12-06-http-if-match-postgres-conditional-write/"><time class="post-index-label" datetime="2026-12-06T06:03:00.000Z">2026-12-06</time><span class="post-index-title">两个人同时改价，谁的保存该成功？从 HTTP If-Match 到数据库条件更新</span></a></li><li><a class="post-index-row" href="/2026/12/08/2026-12-08-postgresql-exclusion-booking/"><time class="post-index-label" datetime="2026-12-08T06:02:00.000Z">2026-12-08</time><span class="post-index-title">同一间会议室，为什么能订两次？用 PostgreSQL 排斥约束处理时段冲突</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%B8%80%E5%BC%A0%E6%98%BE%E7%A4%BA%E2%80%9C%E5%BE%85%E6%94%AF%E4%BB%98%E2%80%9D%E7%9A%84%E5%9B%9E%E6%89%A7"><span class="toc-text">1. 一张显示“待支付”的回执</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E4%B8%80%E6%AC%A1%E8%AF%B7%E6%B1%82%E4%B8%BA%E4%BB%80%E4%B9%88%E8%A6%81%E7%94%A8%E4%B8%A4%E6%9D%A1%E8%BF%9E%E6%8E%A5%EF%BC%9F"><span class="toc-text">2. 一次请求为什么要用两条连接？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E8%BF%9E%E6%8E%A5%E6%B1%A0%E9%87%8C%E5%8F%AA%E6%9C%89%E4%B8%80%E4%B8%AA%E5%90%8D%E9%A2%9D"><span class="toc-text">2.1 连接池里只有一个名额</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E5%86%8D%E5%A2%9E%E5%8A%A0%E4%B8%80%E4%B8%AA%E5%90%8D%E9%A2%9D"><span class="toc-text">2.2 再增加一个名额</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E6%80%8E%E6%A0%B7%E8%AE%A9%E8%AE%A2%E5%8D%95%E6%9F%A5%E8%AF%A2%E5%A4%8D%E7%94%A8%E6%94%AF%E4%BB%98%E4%BA%8B%E5%8A%A1%EF%BC%9F"><span class="toc-text">3. 怎样让订单查询复用支付事务？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E8%BF%99%E7%AC%94%E8%AE%A2%E5%8D%95%E8%BF%98%E8%83%BD%E5%B0%91%E6%89%A7%E8%A1%8C%E4%B8%80%E6%AC%A1%E6%9F%A5%E8%AF%A2%E5%90%97%EF%BC%9F"><span class="toc-text">3.1 这笔订单还能少执行一次查询吗？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E7%94%A8%E5%9B%9B%E7%BB%84%E5%AE%9E%E9%AA%8C%E9%AA%8C%E8%AF%81"><span class="toc-text">4. 用四组实验验证</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E5%AE%9E%E6%B5%8B%E7%BB%93%E6%9E%9C"><span class="toc-text">4.1 实测结果</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E5%9C%A8%E6%9C%AC%E5%9C%B0%E5%A4%8D%E7%8E%B0"><span class="toc-text">4.2 在本地复现</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E7%94%9F%E4%BA%A7%E7%8E%AF%E5%A2%83%E4%B8%AD%E6%80%8E%E6%A0%B7%E5%AE%9A%E4%BD%8D%EF%BC%9F"><span class="toc-text">5. 生产环境中怎样定位？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E8%A7%82%E5%AF%9F%E8%BF%9E%E6%8E%A5%E6%B1%A0"><span class="toc-text">5.1 观察连接池</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E4%B8%BA%E4%BB%80%E4%B9%88%E8%BF%9E%E6%8E%A5%E6%B1%A0%E4%B8%8A%E9%99%90%E5%B7%B2%E7%BB%8F%E5%BE%88%E5%A4%A7%EF%BC%8C%E4%BB%8D%E7%84%B6%E5%8F%AF%E8%83%BD%E5%87%BA%E7%8E%B0%E5%90%8C%E6%A0%B7%E7%9A%84%E9%97%AE%E9%A2%98%EF%BC%9F"><span class="toc-text">5.2 为什么连接池上限已经很大，仍然可能出现同样的问题？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E8%AE%A2%E5%8D%95%E5%9B%9E%E6%BB%9A%E4%B9%8B%E5%90%8E%EF%BC%8C%E8%B0%81%E6%9D%A5%E6%81%A2%E5%A4%8D%EF%BC%9F"><span class="toc-text">6. 订单回滚之后，谁来恢复？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8F%82%E8%80%83%E8%B5%84%E6%96%99"><span class="toc-text">参考资料</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=789b8506bc"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=af6c354a4f48"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
