@@ -1,0 +1,478 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>Redis Streams：消费组 lag 已经归零，为什么 100 积分还没到账？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="让积分服务分别在数据库提交前后退出。两次都留下 lag&#x3D;0、pending&#x3D;1，账户余额却不同。用五组实验看清 Redis Streams 的消息交接、确认时机和重复入账问题。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Redis Streams：消费组 lag 已经归零，为什么 100 积分还没到账？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/17/2026-12-17-redis-streams-pending-recovery/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="让积分服务分别在数据库提交前后退出。两次都留下 lag&#x3D;0、pending&#x3D;1，账户余额却不同。用五组实验看清 Redis Streams 的消息交接、确认时机和重复入账问题。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-17T11:18:00.000Z">
+<meta property="article:modified_time" content="2026-12-17T11:20:47.472Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Redis">
+<meta property="article:tag" content="数据库">
+<meta property="article:tag" content="消息队列">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "Redis Streams：消费组 lag 已经归零，为什么 100 积分还没到账？",
+  "url": "https://roger-lv.github.io/2026/12/17/2026-12-17-redis-streams-pending-recovery/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-17T11:18:00.000Z",
+  "dateModified": "2026-12-17T11:20:47.472Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/17/2026-12-17-redis-streams-pending-recovery/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'Redis Streams：消费组 lag 已经归零，为什么 100 积分还没到账？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">394</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">543</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">Redis Streams：消费组 lag 已经归零，为什么 100 积分还没到账？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-subject">Redis Streams<span class="title-stop">：</span></span><span class="title-deck">消费组 lag 已经归零，为什么 100 积分还没到账？</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-17T11:18:00.000Z" title="Published 2026-12-17 19:18:00">2026-12-17</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%90%8E%E7%AB%AF/">Backend Engineering</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>从支付成功后赠送积分的场景出发，介绍 Redis Streams 如何记录消息投递进度，以及消费者异常退出后，其他实例怎样接手未完成的工作。</p>
+</blockquote>
+<h2 id="1-用户付完款，积分却没有到账">1. 用户付完款，积分却没有到账</h2>
+<p>用户支付订单 104，按活动规则可以获得 100 积分。为了让支付接口尽快返回，支付服务把支付成功的消息写入 Redis，积分服务在后台处理。</p>
+<p>最直观的实现只需要三步。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">message = read_order_paid()</span><br><span class="line">add_points(message.member, message.points)</span><br><span class="line">ack(message.<span class="built_in">id</span>)</span><br></pre></td></tr></table></figure>
+<p>积分服务部署了两个实例 A 和 B。这次 A 读到消息，刚执行完更新余额的 SQL，进程就退出了。B 还在正常运行，监控里的消费组 <code>lag</code> 也降到了 0。用户等了几分钟，积分余额仍然是 0。</p>
+<p><strong><code>lag</code> 降到 0，说明这个组已经领完了新消息。那笔 100 积分是否入账，要看数据库事务有没有提交。</strong></p>
+<p>我把 A 退出的位置向后挪了一行，放到数据库提交之后。两次都没来得及调用 <code>ack</code>，观察到的结果如下。</p>
+<table>
+<thead>
+<tr>
+<th>A 退出的时刻</th>
+<th style="text-align:right">消费组 lag</th>
+<th style="text-align:right">待确认数 pending</th>
+<th style="text-align:right">账户余额</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>更新执行完，事务尚未提交</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0</td>
+</tr>
+<tr>
+<td>事务已经提交，消息尚未确认</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">100</td>
+</tr>
+</tbody>
+</table>
+<p>这两行是本地实验结果。对 B 来说，第一种情况需要补发 100 积分，第二种情况再加一次就会变成 200。B 怎样拿到 A 留下的消息？拿到以后，又怎么判断这笔积分该不该发？</p>
+<span id="more"></span>
+<h2 id="2-Redis-怎样记录一条消息的进度？">2. Redis 怎样记录一条消息的进度？</h2>
+<p>本文使用 Redis 7.2.11。我们从一个空的 Stream 开始。可以把 Stream 理解为一份按顺序追加的消息列表，每条消息都有自己的编号。</p>
+<p>下面的命令在 <code>redis-cli</code> 交互界面中执行。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">XGROUP CREATE paid rewards 0 MKSTREAM</span><br><span class="line">XADD paid 1-0 event_id pay-104 member 7 points 100</span><br></pre></td></tr></table></figure>
+<p>第一条命令创建消费组 <code>rewards</code>。A 和 B 都属于这个组，共同处理 <code>paid</code> 里的消息。<code>0</code> 表示从头开始读，<code>MKSTREAM</code> 让 Redis 在消息列表还不存在时创建它。</p>
+<p>第二条命令写入一条消息。为了便于复现，实验手动指定了编号 <code>1-0</code>。实际业务通常让 Redis 用 <code>*</code> 自动生成这个编号。</p>
+<p>这里有两个编号，后面各有用处。</p>
+<ul>
+<li><code>1-0</code> 是这条记录在 Stream 里的 ID。消费者用它向 Redis 确认消息。</li>
+<li><code>pay-104</code> 是支付服务分配的业务事件号。如果支付服务重发同一次支付成功事件，业务事件号应保持不变，即使新记录在 Stream 里拿到了另一个 ID。</li>
+</ul>
+<h3 id="2-1-第一次投递">2.1 第一次投递</h3>
+<p>让 A 读取一条新消息。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">XREADGROUP GROUP rewards A COUNT 1 STREAMS paid &gt;</span><br></pre></td></tr></table></figure>
+<p>末尾的 <code>&gt;</code> 表示领取这个消费组还没有投递过的新消息。Redis 把 <code>1-0</code> 交给 A，同时更新两处记录。</p>
+<ol>
+<li>把消费组的投递位置 <code>last-delivered-id</code> 推进到 <code>1-0</code>。</li>
+<li>把 <code>1-0</code> 放进待确认列表，记下领取它的消费者是 A。</li>
+</ol>
+<p>待确认列表的英文名称是 Pending Entries List，简称 <strong>PEL</strong>。一条消息拿到手后，到执行 <code>XACK</code> 确认之前，Redis 通过这份列表跟踪它。这里使用默认的确认机制，没有开启 <code>NOACK</code>。</p>
+<p>整个过程中，可以随时执行 <code>XINFO GROUPS paid</code> 查看消费组信息。</p>
+<table>
+<thead>
+<tr>
+<th>观察时刻</th>
+<th>last-delivered-id</th>
+<th style="text-align:right">lag</th>
+<th style="text-align:right">pending</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>写入消息，尚未领取</td>
+<td><code>0-0</code></td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">0</td>
+</tr>
+<tr>
+<td>A 领取消息</td>
+<td><code>1-0</code></td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">1</td>
+</tr>
+<tr>
+<td>A 退出，B 尚未接管</td>
+<td><code>1-0</code></td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">1</td>
+</tr>
+<tr>
+<td>B 接管消息</td>
+<td><code>1-0</code></td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">1</td>
+</tr>
+<tr>
+<td>B 确认消息</td>
+<td><code>1-0</code></td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">0</td>
+</tr>
+</tbody>
+</table>
+<p>在这条没有发生删除的消息流上，<code>lag</code> 从 1 变成 0 的时刻，积分服务甚至还没有开始执行 SQL。</p>
+<p>Redis 在投递阶段就会<a target="_blank" rel="noopener" href="https://github.com/redis/redis/blob/7.2.11/src/t_stream.c#L1713-L1785">更新消费组位置并登记待确认记录</a>。在更一般的情况下，<code>lag</code> 是 Redis 对尚未投递条数的估计。删除消息或人为调整组的起始位置可能使它暂时无法计算。监控采集到空值时，应保留“未知”这个状态。<a target="_blank" rel="noopener" href="https://redis.io/docs/latest/commands/xinfo-groups/">XINFO GROUPS 文档</a> · <a target="_blank" rel="noopener" href="https://github.com/redis/redis/blob/7.2.11/src/t_stream.c#L1455-L1494">Redis 7.2.11 的 lag 计算</a></p>
+<h3 id="2-2-B-为什么一直读不到？">2.2 B 为什么一直读不到？</h3>
+<p>A 退出后，让 B 依次执行两次读取。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">XREADGROUP GROUP rewards B STREAMS paid &gt;</span><br><span class="line">XREADGROUP GROUP rewards B STREAMS paid 0</span><br></pre></td></tr></table></figure>
+<p>两次都拿不到 <code>1-0</code>，原因却不同。</p>
+<p>第一条命令问的是“组里还有新消息吗？”唯一一条已经交给 A 了。</p>
+<p>第二条命令问的是“之前交给 B、还没有确认的消息有哪些？”B 刚启动，自己名下没有任何记录。</p>
+<p>如果重启后的实例继续使用消费者名 A，可以用 <code>0</code> 从自己的待确认历史中读取。对于一个长期运行的服务，还要考虑 A 永远不再启动的情况。比如原来的容器被销毁，新副本使用了新的消费者名。<a target="_blank" rel="noopener" href="https://redis.io/docs/latest/develop/data-types/streams/">Redis Streams 消费组的读取规则</a> · <a target="_blank" rel="noopener" href="https://redis.io/docs/latest/commands/xreadgroup/">XREADGROUP</a></p>
+<h2 id="3-由另一个消费者接管消息">3. 由另一个消费者接管消息</h2>
+<p>先确认消息还在谁的名下。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">XPENDING paid rewards - + 10</span><br></pre></td></tr></table></figure>
+<p>这个命令从头到尾查看待确认记录，最多返回 10 条。每条记录有四个字段。下面的空闲时间用示意值表示。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">消息 ID    消费者    距上次投递的毫秒数    投递次数</span><br><span class="line">1-0        A        1250                 1</span><br></pre></td></tr></table></figure>
+<p>假设约定消息空闲至少 1 秒后可以接手，B 可以执行下面的命令。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">XAUTOCLAIM paid rewards B 1000 0-0 COUNT 10</span><br></pre></td></tr></table></figure>
+<p><code>1000</code> 是空闲时间门槛，单位为毫秒。<code>0-0</code> 表示从待确认列表开头扫描。Redis 找到符合条件的消息后，把它交给 B，重置空闲时间，并在这次普通接管中把投递次数增加到 2。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TB
+  S[&quot;组内新消息 · 1-0&quot;] --&gt;|&quot;A 领取&quot;| A[&quot;待确认 · 属于 A&quot;]
+  A --&gt;|&quot;A 退出，记录保留&quot;| P[&quot;空闲时间达到门槛&quot;]
+  P --&gt;|&quot;B 执行 XAUTOCLAIM&quot;| B[&quot;待确认 · 属于 B&quot;]
+  B --&gt;|&quot;入账事务成功后 XACK&quot;| D[&quot;组内待确认数归零&quot;]</pre></div>
+<p>注意图中有一个主动操作。即使已经过去一小时，只要 B 一直用 <code>&gt;</code> 读新消息，没有任何实例处理历史记录，<code>1-0</code> 仍然会留在 A 名下。</p>
+<h3 id="3-1-一次接管能把所有旧消息都找出来吗？">3.1 一次接管能把所有旧消息都找出来吗？</h3>
+<p>Redis 7.2.11 的 <code>XAUTOCLAIM</code> 返回三部分内容。</p>
+<ol>
+<li>下一次扫描的起点。</li>
+<li>本次成功接管的消息及其内容。</li>
+<li>仍有待确认记录、但原文已经不存在的消息 ID。</li>
+</ol>
+<p><code>COUNT 10</code> 限制本次返回的数量。为避免一次命令扫描太多记录，这个版本的实现最多检查 <code>10 × COUNT</code> 条。我又做了一组独立实验。让 A 领取 101 条消息，用 <a target="_blank" rel="noopener" href="https://redis.io/docs/latest/commands/xclaim/">XCLAIM 的 IDLE 参数</a>把最后一条的空闲时间设成 120 秒，其余 100 条保持刚刚投递的状态。接管门槛设为 60 秒，两次调用都使用 <code>COUNT 10</code>。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">第一次从 0-0   开始，返回游标 101-0，领到 []</span><br><span class="line">第二次从 101-0 开始，返回游标 0-0，  领到 [101-0]</span><br></pre></td></tr></table></figure>
+<p>如果遇到空列表就退出，这一轮就会漏掉第 101 条消息。</p>
+<p>所以恢复程序需要保存游标，也就是 Redis 返回的下一次扫描位置。下面是一次扫描的伪代码。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line">cursor = <span class="string">&quot;0-0&quot;</span></span><br><span class="line"><span class="keyword">while</span> <span class="literal">True</span>:</span><br><span class="line">    cursor, messages, missing = claim(cursor)</span><br><span class="line">    record_missing_ids(missing)</span><br><span class="line">    <span class="keyword">for</span> message <span class="keyword">in</span> messages:</span><br><span class="line">        process_and_ack(message)</span><br><span class="line">    <span class="keyword">if</span> cursor == <span class="string">&quot;0-0&quot;</span>:</span><br><span class="line">        <span class="keyword">break</span></span><br></pre></td></tr></table></figure>
+<p>一轮结束后，定时任务还要再从头扫描。上一轮刚刚投递的消息，下一轮可能已经满足接管条件。<a target="_blank" rel="noopener" href="https://redis.io/docs/latest/commands/xautoclaim/">XAUTOCLAIM 文档</a> · <a target="_blank" rel="noopener" href="https://github.com/redis/redis/blob/7.2.11/src/t_stream.c#L3351-L3515">扫描上限和返回游标的实现</a></p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>A 领取了唯一一条消息后退出。B 换了一个新名字启动，先读 0，再读 &gt;。假设没有其他消息，B 能拿到哪一条？</legend><div class="quiz-option"><input type="radio" id="quiz-read-0" name="quiz-read"><label for="quiz-read-0">读 0 时拿到 A 尚未确认的消息</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>在 XREADGROUP 中，普通 ID 查询当前消费者名下的待确认记录。B 的历史里没有 A 的消息。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-read-1" name="quiz-read"><label for="quiz-read-1">读 &gt; 时拿到这条消息，因为 A 已经断开</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>Redis 7.2.11 中，断开连接不会把已经投递的消息重新变成组内的新消息。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-read-2" name="quiz-read"><label for="quiz-read-2">两次都拿不到，需要另外接管 A 的待确认消息</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>B 可以定期用 XAUTOCLAIM 扫描组内空闲足够久的记录，取回仍有正文的消息并处理。</p></div></div></fieldset>
+<h2 id="4-接管成功，积分应该加几次？">4. 接管成功，积分应该加几次？</h2>
+<p>B 拿到的消息正文仍然是给会员 7 增加 100 积分。假设它直接执行下面的 SQL。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">UPDATE</span> members <span class="keyword">SET</span> points <span class="operator">=</span> points <span class="operator">+</span> <span class="number">100</span> <span class="keyword">WHERE</span> id <span class="operator">=</span> <span class="number">7</span>;</span><br></pre></td></tr></table></figure>
+<p>如果 A 已经提交，这个操作就会让余额从 100 变成 200。投递次数显示 2，也只能说明 Redis 把消息交出去两次。A 在哪一行退出，Redis 并不知道。</p>
+<h3 id="4-1-给每笔入账保留一条记录">4.1 给每笔入账保留一条记录</h3>
+<p>可以在积分数据库里增加一张表。为了突出处理过程，实验只保存业务事件号。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">CREATE TABLE</span> credits (</span><br><span class="line">    event_id TEXT <span class="keyword">PRIMARY KEY</span> <span class="keyword">NOT NULL</span></span><br><span class="line">);</span><br></pre></td></tr></table></figure>
+<p>每次处理消息，都先尝试插入这笔入账记录。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">INSERT INTO</span> credits(event_id)</span><br><span class="line"><span class="keyword">VALUES</span> (<span class="string">&#x27;pay-104&#x27;</span>)</span><br><span class="line"><span class="keyword">ON</span> CONFLICT(event_id) DO NOTHING;</span><br></pre></td></tr></table></figure>
+<p><code>event_id</code> 是主键。同一个事件号第一次插入会新增一行，以后再次插入会跳过。我们把这种重复执行多次仍只产生一次业务效果的性质称为<strong>幂等性</strong>。<a target="_blank" rel="noopener" href="https://www.sqlite.org/lang_upsert.html">SQLite UPSERT 文档</a></p>
+<p>下面是 A 和 B 共用的处理逻辑，省略了字段解析和数据库连接代码。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">with</span> transaction() <span class="keyword">as</span> tx:</span><br><span class="line">    inserted = insert_credit(tx, event_id)</span><br><span class="line">    <span class="keyword">if</span> inserted:</span><br><span class="line">        changed = add_points(tx, member_id, points)</span><br><span class="line">        <span class="keyword">if</span> changed != <span class="number">1</span>:</span><br><span class="line">            <span class="keyword">raise</span> RuntimeError(<span class="string">&quot;会员不存在&quot;</span>)</span><br><span class="line"></span><br><span class="line"><span class="comment"># 成功提交后再确认，包括已经处理过的重复事件</span></span><br><span class="line">ack(stream, group, message_id)</span><br></pre></td></tr></table></figure>
+<p>这里有两个容易遗漏的条件。</p>
+<p>第一，入账记录和余额更新必须在<strong>同一个数据库事务</strong>里完成。如果先独立提交了入账记录，后面加分失败，B 再次处理时就会把一笔没有到账的积分当成已经处理。</p>
+<p>第二，重发同一业务事件时，生产者必须沿用同一个事件号，会员和积分数也应保持一致。实际业务可以在入账表中同时保存会员、分值和入账时间。遇到相同事件号、不同分值时，应记录异常并核对原始支付流水。</p>
+<h3 id="4-2-把-A-退出的位置移动一行">4.2 把 A 退出的位置移动一行</h3>
+<p>再看开头的两种情况。</p>
+<p><strong>第一次，A 更新余额后、提交前退出。</strong> 数据库恢复后，<code>credits</code> 中没有 <code>pay-104</code>，余额仍是 0。B 插入记录成功，增加 100 积分，提交事务。</p>
+<p><strong>第二次，A 提交后、确认前退出。</strong> 数据库里已经有 <code>pay-104</code>，余额是 100。B 插入影响了 0 行，跳过余额更新，正常结束事务。</p>
+<p>两种情况下，B 最后都执行同一条命令。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">XACK paid rewards 1-0</span><br></pre></td></tr></table></figure>
+<p>本次实验中命令返回 1，表示移除了一条待确认记录。再执行 <code>XLEN paid</code>，结果仍然是 1。确认完成后，这条消息的正文还保留在 Stream 中。<a target="_blank" rel="noopener" href="https://redis.io/docs/latest/commands/xack/">XACK 文档</a> · <a target="_blank" rel="noopener" href="https://github.com/redis/redis/blob/7.2.11/src/t_stream.c#L2833-L2875">Redis 7.2.11 的确认实现</a></p>
+<p>在 <a href="/2026/12/04/2026-12-04-transactional-outbox/">Transactional Outbox 一文</a>里，支付服务把订单变更和待发送事件一起提交，解决订单已经更新、消息却没发出去的问题。这里消息已经到达 Redis，接下来要保证消费实例退出后，有人能找到这笔积分，并且知道是否还需要入账。</p>
+<h2 id="5-五组故障实验">5. 五组故障实验</h2>
+<p>我用 Redis 7.2.11、Python 3.13.5 和 SQLite 3.50.3 做了下面的实验。每组从空的 Redis 和余额为 0 的积分数据库开始。A 是一个独立子进程，在指定位置通过 <code>os._exit</code> 直接退出。父进程等待 A 结束，重新打开数据库读取余额，然后以消费者 B 的身份接管。</p>
+<p>实验把接管门槛缩短到 100 毫秒。脚本先用 <code>XPENDING ... IDLE 100</code> 确认消息已满足时间条件，再让 B 分别用 <code>&gt;</code> 和 <code>0</code> 尝试读取。两次都没有读到 A 的消息。随后才调用 <code>XAUTOCLAIM</code>。</p>
+<table>
+<thead>
+<tr>
+<th>实验</th>
+<th>A 退出时的情况</th>
+<th style="text-align:right">接管前余额</th>
+<th>B 的处理</th>
+<th style="text-align:right">最终余额</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>更新后未提交</td>
+<td style="text-align:right">0</td>
+<td>补发一次</td>
+<td style="text-align:right">100</td>
+</tr>
+<tr>
+<td>2</td>
+<td>提交后未确认</td>
+<td style="text-align:right">100</td>
+<td>命中入账记录，跳过加分</td>
+<td style="text-align:right">100</td>
+</tr>
+<tr>
+<td>3</td>
+<td>同实验 2，关闭去重</td>
+<td style="text-align:right">100</td>
+<td>再加一次</td>
+<td style="text-align:right">200</td>
+</tr>
+<tr>
+<td>4</td>
+<td>先确认，尚未入账</td>
+<td style="text-align:right">0</td>
+<td>没有待确认记录</td>
+<td style="text-align:right">0</td>
+</tr>
+<tr>
+<td>5</td>
+<td>同实验 1，接管前删除消息正文</td>
+<td style="text-align:right">0</td>
+<td>只拿到已删除的 ID</td>
+<td style="text-align:right">0</td>
+</tr>
+</tbody>
+</table>
+<p>五组实验各运行三次，结果一致。这里验证了消费者进程退出时的行为，Redis 在每组实验中始终运行，未模拟 Redis 重启或主从切换。<a target="_blank" rel="noopener" href="https://www.sqlite.org/atomiccommit.html">SQLite 的原子提交与崩溃恢复</a></p>
+<h3 id="5-1-为什么提前确认会丢掉一次补发机会？">5.1 为什么提前确认会丢掉一次补发机会？</h3>
+<p>实验 4 把 <code>XACK</code> 移到积分事务之前。A 确认完就退出了。此时 <code>lag=0</code>、<code>pending=0</code>，账户余额也是 0。</p>
+<p>这条消息还在 Stream 中，但组内的新消息读取已经越过它，待确认列表里也找不到它。只靠现在的消费循环，B 无从得知还欠用户 100 积分。</p>
+<p>这时需要由对账任务核对支付流水与积分入账记录，找出缺失的 <code>pay-104</code>，再带着原业务事件号补发。</p>
+<h3 id="5-2-待确认记录还在，正文去哪儿了？">5.2 待确认记录还在，正文去哪儿了？</h3>
+<p>实验 5 让 A 在提交前退出，再执行 <code>XDEL paid 1-0</code>。删除后，<code>XPENDING</code> 对应的待确认数量仍然是 1。</p>
+<p>B 发起接管，返回结果中的消息列表为空，第三项里出现了 <code>1-0</code>。Redis 7.2.11 在扫描时发现 Stream 中已经找不到这条记录，就把它从待确认列表中清除。<a target="_blank" rel="noopener" href="https://github.com/redis/redis/blob/7.2.11/src/t_stream.c#L3435-L3455">处理已删除消息的源码</a></p>
+<p>如果只保存了 <code>1-0</code>，这时连该给哪位会员加多少分都查不到。生产环境需要保留能重建事件的支付流水或事件归档。若要按 Stream ID 精确追查，还要在投递时记录 Stream ID 与业务事件号之间的对应关系。</p>
+<p><strong>五组实验结束时，<code>pending</code> 全部为 0。账户余额却分别是 100、100、200、0、0。</strong></p>
+<h3 id="5-3-在本地复现">5.3 在本地复现</h3>
+<p><a href="/examples/redis-stream-points.py">下载完整实验程序 redis-stream-points.py</a>。在 macOS 或 Linux 上准备好 Python 3.10 及以上版本、Redis 7.2 的服务端和命令行工具。在脚本所在目录执行以下命令。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">redis-server --version</span><br><span class="line">redis-cli --version</span><br><span class="line">python3 redis-stream-points.py</span><br></pre></td></tr></table></figure>
+<p>脚本只使用 Python 标准库。它在临时目录里启动独立 Redis，通过本地 Unix 套接字连接，关闭 TCP 监听。五组故障实验之后，还会执行前面的 101 条消息扫描实验。运行完成后关闭临时服务并清理目录。</p>
+<h2 id="6-生产环境应该观察什么？">6. 生产环境应该观察什么？</h2>
+<h3 id="6-1-把领取、确认和入账分别统计">6.1 把领取、确认和入账分别统计</h3>
+<table>
+<thead>
+<tr>
+<th>观察项</th>
+<th>值班时需要回答的问题</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>消费组 <code>lag</code></td>
+<td>新消息有没有及时被领走？</td>
+</tr>
+<tr>
+<td><code>pending</code>、空闲时长和投递次数</td>
+<td>哪些消息长时间未确认？是否反复被接管？</td>
+</tr>
+<tr>
+<td>接管时返回的已删除 ID</td>
+<td>有多少条消息在恢复前已经失去正文？</td>
+</tr>
+<tr>
+<td>已支付但未入账的事件数和等待时长</td>
+<td>用户实际还有多少积分没到账？</td>
+</tr>
+</tbody>
+</table>
+<p>可以用 <code>XPENDING paid rewards IDLE 60000 - + 10</code> 找出最多 10 条空闲至少一分钟的记录。结果按消息 ID 扫描。这是一批排查样本，要统计整个组的超时情况还需要继续分页。<a target="_blank" rel="noopener" href="https://redis.io/docs/latest/commands/xpending/">XPENDING 文档</a></p>
+<h3 id="6-2-怎样选接管时间？">6.2 怎样选接管时间？</h3>
+<p>Redis 记录的是距离消息上一次投递或接管过去了多久。A 正在等待数据库返回时，这个数也会继续增加。</p>
+<p>假设每次批量领取 100 条消息，单线程逐条执行，每条恰好花 50 毫秒。最后一条要等前 99 条完成，约 <code>99 × 50 = 4950</code> 毫秒后才开始处理。若接管门槛只有 3 秒，A 一直在正常工作，B 也可能提前接走这批消息中的一部分。</p>
+<p>这是按处理顺序推算的示例。确定门槛时，可以测量从<strong>批量领取到逐条确认</strong>的耗时分布，计入本地排队、数据库等待和重试。门槛越短，故障后的等待时间越短，两个实例同时处理同一事件的机会也越多。</p>
+<p>接管也不会中止 A 已经开始的数据库事务。上一篇<a href="/2026/12/12/2026-12-12-postgresql-job-lease-generation/">任务租约实验</a>用领取版本号拒绝旧实例提交导出结果。发积分时，两个实例处理的是同一笔固定金额的入账，数据库只允许同一个业务事件号成功登记一次。</p>
+<p>最后还要检查消息保留策略。恢复程序能够接手一笔积分，前提是它需要的消息仍可读取。容量规划时应考虑高峰写入速率、最长故障时间和恢复积压需要的时间，并为超过保留范围的事件准备独立的对账与补发流程。</p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>B 接管后发现 pay-104 已经在入账记录表中。按本文的事务设计，接下来该怎么办？</legend><div class="quiz-option"><input type="radio" id="quiz-debit-0" name="quiz-debit"><label for="quiz-debit-0">跳过余额更新，成功结束事务后确认这条消息</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>事件号对应的入账记录和加分在同一个数据库事务中提交。确认是同一笔业务事件后，B 可以安全地跳过重复入账。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-debit-1" name="quiz-debit"><label for="quiz-debit-1">重新加 100 分，因为投递次数已经变成 2</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>投递次数统计 Redis 发出了几次消息。它无法说明上一次数据库事务的结果。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-debit-2" name="quiz-debit"><label for="quiz-debit-2">保留待确认记录，直到 A 恢复</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>这笔入账已有数据库记录，B 可以完成确认。等待已经退出的实例会让待确认记录长期滞留。</p></div></div></fieldset>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/17/2026-12-17-redis-streams-pending-recovery/">https://roger-lv.github.io/2026/12/17/2026-12-17-redis-streams-pending-recovery/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Redis/">Redis</a><a class="post-meta__tags" href="/tags/%E6%95%B0%E6%8D%AE%E5%BA%93/">数据库</a><a class="post-meta__tags" href="/tags/%E6%B6%88%E6%81%AF%E9%98%9F%E5%88%97/">消息队列</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/17/2026-12-17-model-download-http-range/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">两版模型都算出 10，为什么用 HTTP Range 分段下载后算出了 2？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/14/2026-12-14-redis-cache-stale-fill-generation/"><time class="post-index-label" datetime="2026-12-14T06:05:00.000Z">2026-12-14</time><span class="post-index-title">价格改成 119 元，Redis 为什么又缓存了 99 元？</span></a></li><li><a class="post-index-row" href="/2026/12/11/2026-12-11-postgresql-listen-notify-outbox-reconnect/"><time class="post-index-label" datetime="2026-12-11T06:05:00.000Z">2026-12-11</time><span class="post-index-title">PostgreSQL LISTEN / NOTIFY：订单已提交，重连的 Relay 为什么还在等？</span></a></li><li><a class="post-index-row" href="/2024/07/29/2024-07-21-Redis%E5%B8%B8%E7%94%A8%E6%93%8D%E4%BD%9C/"><time class="post-index-label" datetime="2024-07-28T16:00:00.000Z">2024-07-29</time><span class="post-index-title">Redis常用操作</span></a></li><li><a class="post-index-row" href="/2024/08/11/2024-08-11-Redis%E5%AE%9E%E7%8E%B0%E5%88%86%E5%B8%83%E5%BC%8F%E9%94%81%E5%8F%8ARedisson/"><time class="post-index-label" datetime="2024-08-10T16:00:00.000Z">2024-08-11</time><span class="post-index-title">Redis实现分布式锁及Redisson</span></a></li><li><a class="post-index-row" href="/2026/07/17/2026-07-17-SQL%E8%AF%AD%E5%8F%A5%E5%AD%A6%E4%B9%A0%E6%89%8B%E5%86%8C/"><time class="post-index-label" datetime="2026-07-16T16:00:00.000Z">2026-07-17</time><span class="post-index-title">SQL 语句学习手册——从入门到面试通关</span></a></li><li><a class="post-index-row" href="/2026/12/05/2026-12-05-postgresql-keyset-pagination/"><time class="post-index-label" datetime="2026-12-05T06:30:00.000Z">2026-12-05</time><span class="post-index-title">订单 104 为什么出现了两次？PostgreSQL 游标分页的边界</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E7%94%A8%E6%88%B7%E4%BB%98%E5%AE%8C%E6%AC%BE%EF%BC%8C%E7%A7%AF%E5%88%86%E5%8D%B4%E6%B2%A1%E6%9C%89%E5%88%B0%E8%B4%A6"><span class="toc-text">1. 用户付完款，积分却没有到账</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-Redis-%E6%80%8E%E6%A0%B7%E8%AE%B0%E5%BD%95%E4%B8%80%E6%9D%A1%E6%B6%88%E6%81%AF%E7%9A%84%E8%BF%9B%E5%BA%A6%EF%BC%9F"><span class="toc-text">2. Redis 怎样记录一条消息的进度？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E7%AC%AC%E4%B8%80%E6%AC%A1%E6%8A%95%E9%80%92"><span class="toc-text">2.1 第一次投递</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-B-%E4%B8%BA%E4%BB%80%E4%B9%88%E4%B8%80%E7%9B%B4%E8%AF%BB%E4%B8%8D%E5%88%B0%EF%BC%9F"><span class="toc-text">2.2 B 为什么一直读不到？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E7%94%B1%E5%8F%A6%E4%B8%80%E4%B8%AA%E6%B6%88%E8%B4%B9%E8%80%85%E6%8E%A5%E7%AE%A1%E6%B6%88%E6%81%AF"><span class="toc-text">3. 由另一个消费者接管消息</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E4%B8%80%E6%AC%A1%E6%8E%A5%E7%AE%A1%E8%83%BD%E6%8A%8A%E6%89%80%E6%9C%89%E6%97%A7%E6%B6%88%E6%81%AF%E9%83%BD%E6%89%BE%E5%87%BA%E6%9D%A5%E5%90%97%EF%BC%9F"><span class="toc-text">3.1 一次接管能把所有旧消息都找出来吗？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E6%8E%A5%E7%AE%A1%E6%88%90%E5%8A%9F%EF%BC%8C%E7%A7%AF%E5%88%86%E5%BA%94%E8%AF%A5%E5%8A%A0%E5%87%A0%E6%AC%A1%EF%BC%9F"><span class="toc-text">4. 接管成功，积分应该加几次？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E7%BB%99%E6%AF%8F%E7%AC%94%E5%85%A5%E8%B4%A6%E4%BF%9D%E7%95%99%E4%B8%80%E6%9D%A1%E8%AE%B0%E5%BD%95"><span class="toc-text">4.1 给每笔入账保留一条记录</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E6%8A%8A-A-%E9%80%80%E5%87%BA%E7%9A%84%E4%BD%8D%E7%BD%AE%E7%A7%BB%E5%8A%A8%E4%B8%80%E8%A1%8C"><span class="toc-text">4.2 把 A 退出的位置移动一行</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E4%BA%94%E7%BB%84%E6%95%85%E9%9A%9C%E5%AE%9E%E9%AA%8C"><span class="toc-text">5. 五组故障实验</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E4%B8%BA%E4%BB%80%E4%B9%88%E6%8F%90%E5%89%8D%E7%A1%AE%E8%AE%A4%E4%BC%9A%E4%B8%A2%E6%8E%89%E4%B8%80%E6%AC%A1%E8%A1%A5%E5%8F%91%E6%9C%BA%E4%BC%9A%EF%BC%9F"><span class="toc-text">5.1 为什么提前确认会丢掉一次补发机会？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E5%BE%85%E7%A1%AE%E8%AE%A4%E8%AE%B0%E5%BD%95%E8%BF%98%E5%9C%A8%EF%BC%8C%E6%AD%A3%E6%96%87%E5%8E%BB%E5%93%AA%E5%84%BF%E4%BA%86%EF%BC%9F"><span class="toc-text">5.2 待确认记录还在，正文去哪儿了？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-3-%E5%9C%A8%E6%9C%AC%E5%9C%B0%E5%A4%8D%E7%8E%B0"><span class="toc-text">5.3 在本地复现</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E7%94%9F%E4%BA%A7%E7%8E%AF%E5%A2%83%E5%BA%94%E8%AF%A5%E8%A7%82%E5%AF%9F%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">6. 生产环境应该观察什么？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-%E6%8A%8A%E9%A2%86%E5%8F%96%E3%80%81%E7%A1%AE%E8%AE%A4%E5%92%8C%E5%85%A5%E8%B4%A6%E5%88%86%E5%88%AB%E7%BB%9F%E8%AE%A1"><span class="toc-text">6.1 把领取、确认和入账分别统计</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-%E6%80%8E%E6%A0%B7%E9%80%89%E6%8E%A5%E7%AE%A1%E6%97%B6%E9%97%B4%EF%BC%9F"><span class="toc-text">6.2 怎样选接管时间？</span></a></li></ol></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=789b8506bc"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=af6c354a4f48"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
