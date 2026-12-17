@@ -1,0 +1,454 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>一次 GPU 排障请求，怎样跑完整个 Agent 平台？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="两台机器各剩 4 张卡，一个申请 8 张卡的训练 Pod 还在排队。沿着一次排障请求拆解 Agent 平台，再用两个 Python 进程复现审批恢复时多出的一份工单草稿。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="一次 GPU 排障请求，怎样跑完整个 Agent 平台？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/17/2026-12-17-agent-platform-architecture/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="两台机器各剩 4 张卡，一个申请 8 张卡的训练 Pod 还在排队。沿着一次排障请求拆解 Agent 平台，再用两个 Python 进程复现审批恢复时多出的一份工单草稿。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-17T11:04:00.000Z">
+<meta property="article:modified_time" content="2026-12-17T11:04:00.000Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Agent">
+<meta property="article:tag" content="MCP">
+<meta property="article:tag" content="LangGraph">
+<meta property="article:tag" content="架构设计">
+<meta property="article:tag" content="Kubernetes">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "一次 GPU 排障请求，怎样跑完整个 Agent 平台？",
+  "url": "https://roger-lv.github.io/2026/12/17/2026-12-17-agent-platform-architecture/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-17T11:04:00.000Z",
+  "dateModified": "2026-12-17T11:04:00.000Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/17/2026-12-17-agent-platform-architecture/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '一次 GPU 排障请求，怎样跑完整个 Agent 平台？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">392</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">543</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">一次 GPU 排障请求，怎样跑完整个 Agent 平台？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">一次 GPU 排障请求，怎样跑完整个 Agent 平台？</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-17T11:04:00.000Z" title="Published 2026-12-17 19:04:00">2026-12-17</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/Agent/">AI Agents</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>“集群明明还剩 8 张 GPU，为什么我的训练任务一直在排队？帮我查一下，写个工单，发之前让我看一眼。”</p>
+<p>如果只回答前半句，查三项数据就够了。可用户看完草稿，半小时后才点确认。这期间，刚才负责排障的进程已经退出。新进程怎么知道用户刚才看的是哪一份？再跑一次，会不会多出一张工单？</p>
+<p><strong>一个 Agent 平台要把用户的请求、模型查到的证据和外部系统真正执行的操作对应起来，换了进程也得对得上。</strong></p>
+<p>下文用一个虚构的训练任务讲清这件事。集群数据和服务划分是教学示例。最后的审批恢复实验用了两个真实的 Python 进程，可以在本地复现。</p>
+<span id="more"></span>
+<h2 id="1-先把这-8-张卡算清楚">1. 先把这 8 张卡算清楚</h2>
+<p>假设训练任务 <code>train-42</code> 只有一个 Pod。Pod 是 Kubernetes 调度时放到一台节点上的基本单位。这个 Pod 只有一个训练容器，申请 8 张整卡。</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">resources:</span></span><br><span class="line">  <span class="attr">limits:</span></span><br><span class="line">    <span class="attr">nvidia.com/gpu:</span> <span class="number">8</span></span><br></pre></td></tr></table></figure>
+<p>这里采用设备插件提供整卡资源的常见用法。只填 GPU 的 <code>limits</code> 时，Kubernetes 也会用这个值作为资源请求量。详见 <a target="_blank" rel="noopener" href="https://kubernetes.io/docs/tasks/manage-gpus/scheduling-gpus/">Kubernetes GPU 调度文档</a>。</p>
+<p>先把问题简化。两台节点的卡型相同，CPU、内存和节点标签等条件都满足。表里的“剩余”指节点可分配总量扣掉已有资源申请后的余额。一张卡即使暂时不做计算，也可能早就分给了别的任务。</p>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th style="text-align:right">节点 A 剩余</th>
+<th style="text-align:right">节点 B 剩余</th>
+<th style="text-align:right">合计</th>
+<th>单个 Pod 能拿到 8 张卡吗</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>甲</td>
+<td style="text-align:right">4</td>
+<td style="text-align:right">4</td>
+<td style="text-align:right">8</td>
+<td>不能</td>
+</tr>
+<tr>
+<td>乙</td>
+<td style="text-align:right">8</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">8</td>
+<td>A 满足 GPU 数量要求</td>
+</tr>
+</tbody>
+</table>
+<p>只改了一件事，8 张卡分布在哪些节点上。</p>
+<p>用户看到的是 <code>4 + 4 = 8</code>。调度器给这个 Pod 选节点时，要逐台检查有没有一台能接下全部申请。场景甲里，<code>max(4, 4) = 4</code>。单个 Pod 无法把两台机器的整卡凑起来用。<a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/#how-pods-with-resource-requests-are-scheduled">Kubernetes 如何按资源请求调度 Pod</a></p>
+<p>所以我希望助手先查三项数据。</p>
+<ol>
+<li><strong>看申请。</strong> 这次提交的是一个 8 卡 Pod，还是两个 4 卡 Pod？</li>
+<li><strong>看事件。</strong> 对应 Pod 有没有调度失败事件？事件指向 GPU 数量、节点约束，还是别的原因？</li>
+<li><strong>看分布。</strong> 在失败发生的时间附近，符合条件的各个节点分别还剩多少张卡？</li>
+</ol>
+<p>假设工具返回了单 Pod 申请 8 卡、调度事件提示 GPU 不足、两台候选节点各余 4 卡。这时才有依据写下“单节点余量不足”。如果只有现在的资源快照，却在解释昨天的排队原因，就得把这个时间差告诉用户。</p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>监控显示 8 张 GPU 利用率为零，能断定一个申请 8 张整卡的 Pod 满足 GPU 调度条件吗？</legend><div class="quiz-option"><input type="radio" id="quiz-evidence-0" name="quiz-evidence"><label for="quiz-evidence-0">能，利用率为零就说明资源空闲</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>一张卡可能已经分给另一个正在等数据的 Pod。利用率反映计算活动，调度器还要看资源申请。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-evidence-1" name="quiz-evidence"><label for="quiz-evidence-1">不能，得看符合条件的单个节点还剩多少可分配的卡</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>还要扣掉已有资源申请。即使两台机器各有 4 张可分配的卡，单个 Pod 也无法把它们拼起来用。</p></div></div></fieldset>
+<h2 id="2-一条消息经过哪些服务">2. 一条消息经过哪些服务</h2>
+<p>先把排障过程画出来。图里的箭头表示这次请求传递了什么。为了看清分工，我把它们画成独立模块，写第一版时完全可以放在一个进程里。</p><div class="article-path"><path-figure src="/figures/agent-diagnosis.json"><details><summary>一次排障请求的往返路径 · 分步图解</summary><ol><li><strong>用户提出问题</strong>。查询 train-42 为什么排队。用户要求先看工单草稿。</li><li><strong>登记这次执行</strong>。控制面核对访问范围，给本次排障分配 run-51。</li><li><strong>Worker 接手</strong>。主助手保留用户的完整要求，把查证部分交给子助手。</li><li><strong>查申请和事件</strong>。工具读取 Pod 的资源申请、调度失败事件和同一时段的节点余量。</li><li><strong>还原节点分布</strong>。候选节点各余 4 卡。总数达到 8，单机最多只有 4。</li><li><strong>交回证据</strong>。诊断支持单机余量不足的判断。能否改为多机启动，还需要核对训练程序。</li><li><strong>等用户审阅</strong>。控制面记录等待确认的状态，入口把草稿展示给用户。此时没有提交工单。</li></ol></details></path-figure></div>
+<p><strong>接入层</strong>负责接消息。用户可以从网页发来问题，也可以在聊天工具里追问。两个入口把输入整理成统一的请求，带上经过验证的用户身份和当前会话。网页收到“正在查询调度事件”这样的进度消息时，后台任务还在继续。</p>
+<p><strong>控制面</strong>负责登记和管理任务。它确认用户能访问哪个项目、选中哪个版本的助手、这次执行归谁负责，并提供查询和取消入口。短任务可以直接交给执行进程。排障要排队时，也可以先保存任务，再把任务编号发到消息队列，让空闲的执行进程来领。</p>
+<p>比如团队发布了第 3 版排障助手，给它配好模型、操作说明和三个只读工具。用户发来问题后，控制面把这次执行绑定到第 3 版。半小时后第 4 版上线，新增了一个重启工具。对正在等待确认的旧任务，我会让它继续使用第 3 版，并在真正调用工具时重新核验用户权限。这样，发布新版不会悄悄改变用户刚才看到的操作范围。</p>
+<p><strong>执行层</strong>负责把问题查完。执行进程通常叫 Worker。它运行 Agent，也就是能根据上一步结果决定下一步动作的程序。模型决定还缺什么信息，程序校验参数、调用工具，再把结果交还给模型。模型可以继续查，也可以给出结论。程序还得限制轮数、时间和开销。</p>
+<p>这里有两次调度。Agent 平台给这次排障找一个 Worker，Kubernetes 给训练 Pod 找一台机器。前者顺利完成，后者仍然可以一直排队。</p>
+<p>为了让用户关掉网页以后还能回来，先给这次请求记几个编号。</p>
+<table>
+<thead>
+<tr>
+<th>示例编号</th>
+<th>指向的对象</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>conversation-7</code></td>
+<td>一段会话</td>
+<td>把“那还得等多久”接回原来的对话</td>
+</tr>
+<tr>
+<td><code>run-51</code></td>
+<td>这次排障执行</td>
+<td>查进度、停止执行、关联调用记录</td>
+</tr>
+<tr>
+<td><code>train-42</code></td>
+<td>被排查的训练任务</td>
+<td>限定读哪个作业的事件和资源申请</td>
+</tr>
+<tr>
+<td><code>run-51/draft/v1</code></td>
+<td>本次排障的第一版草稿</td>
+<td>重试时找回同一份草稿</td>
+</tr>
+</tbody>
+</table>
+<p>把这几个编号分开有一个很直接的好处。用户说“停止排查”，平台应当停止 <code>run-51</code>。训练任务 <code>train-42</code> 还在等资源，用户并没有要求把它取消。</p>
+<h2 id="3-主助手、子助手和工具怎样分工">3. 主助手、子助手和工具怎样分工</h2>
+<p>用户接着问，“那我改成两台机器各跑 4 张卡行不行？”</p>
+<p>这句话里有两个问题。集群当前有没有这样的资源，得读实时状态。训练程序是否支持多机启动，还得查启动参数和使用文档。</p>
+<h3 id="主助手什么时候需要分工">主助手什么时候需要分工</h3>
+<p>只有三次只读查询时，一个助手就够了。等到排障过程还涉及大量事件、历史快照、多个容器的日志时，可以让专门的诊断子助手去查，给它限定任务范围和工具集合。主助手保留用户要求，尤其是“发之前让我看一眼”。</p>
+<p>我会让子助手交回这样一份结构化结果。字段和数据都是为这个例子设计的。</p>
+<figure class="highlight json"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br></pre></td><td class="code"><pre><span class="line"><span class="punctuation">&#123;</span></span><br><span class="line">  <span class="attr">&quot;job&quot;</span><span class="punctuation">:</span> <span class="string">&quot;train-42&quot;</span><span class="punctuation">,</span></span><br><span class="line">  <span class="attr">&quot;pod_count&quot;</span><span class="punctuation">:</span> <span class="number">1</span><span class="punctuation">,</span></span><br><span class="line">  <span class="attr">&quot;gpus_per_pod&quot;</span><span class="punctuation">:</span> <span class="number">8</span><span class="punctuation">,</span></span><br><span class="line">  <span class="attr">&quot;event&quot;</span><span class="punctuation">:</span> <span class="string">&quot;FailedScheduling&quot;</span><span class="punctuation">,</span></span><br><span class="line">  <span class="attr">&quot;reason&quot;</span><span class="punctuation">:</span> <span class="string">&quot;insufficient GPU&quot;</span><span class="punctuation">,</span></span><br><span class="line">  <span class="attr">&quot;free_by_node&quot;</span><span class="punctuation">:</span> <span class="punctuation">[</span><span class="number">4</span><span class="punctuation">,</span> <span class="number">4</span><span class="punctuation">]</span><span class="punctuation">,</span></span><br><span class="line">  <span class="attr">&quot;multi_node_support&quot;</span><span class="punctuation">:</span> <span class="string">&quot;unknown&quot;</span></span><br><span class="line"><span class="punctuation">&#125;</span></span><br></pre></td></tr></table></figure>
+<p>这里我最在意最后一行。卡数对得上，只能说明资源数量有可能满足两个小 Pod 的需求。程序能否拆成两台机器跑，还要看它怎样启动多个进程、怎样建立通信组。把这个未知项保留下来，主助手就能明确告诉用户下一步要核实什么。</p>
+<h3 id="MCP、Skills-和沙箱分别做什么">MCP、Skills 和沙箱分别做什么</h3>
+<p><strong>MCP（Model Context Protocol）</strong> 定义了客户端发现工具、读取参数说明和调用工具的协议。比如工具服务提供“查询 Pod 事件”，运行时通过 <code>tools/list</code> 取得工具说明，之后通过 <code>tools/call</code> 传入具体参数。真正读取事件的是工具服务。<a target="_blank" rel="noopener" href="https://modelcontextprotocol.io/specification/2025-06-18/server/tools">MCP 工具规范</a></p>
+<p><strong>Skill</strong> 可以理解成一份可复用的操作说明。比如“先确认 Pod 有没有被调度，再决定查调度事件还是训练日志”。一个还没绑定节点的 Pod，训练容器可能根本没启动。这时反复查训练日志，会白白消耗好几轮调用。</p>
+<p><strong>沙箱</strong>提供隔离的执行环境。查三项结构化数据可以直接调只读工具。假如需要临时写一段 Python，把几百条调度事件按时间和节点聚合，就可以把裁剪后的数据交给沙箱，限制它能读写的目录、资源和运行时长，最后取回汇总结果。</p>
+<p>沙箱还涉及第三种调度。假设第一段代码在沙箱 S 中生成了 <code>events.csv</code>，第二段代码还要读它。平台要么把后续请求送回 S，要么把文件保存到可恢复的位置，再交给新的执行环境。只保存聊天记录里的文件名，换个环境就找不到文件了。</p>
+<h2 id="4-为什么平台里要存这么多份数据">4. 为什么平台里要存这么多份数据</h2>
+<p>假设用户过了半小时才回来。Agent 应该记得刚才查过的结果，也应该知道半小时前的节点余额可能已经变了。</p>
+<table>
+<thead>
+<tr>
+<th>存储内容</th>
+<th>它回答的问题</th>
+<th>本例中的数据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>任务记录</td>
+<td>谁在执行，处于什么状态</td>
+<td><code>run-51</code> 正等待确认</td>
+</tr>
+<tr>
+<td>检查点（Checkpoint）</td>
+<td>工作流从哪一步恢复</td>
+<td>已查完事件，正在审阅草稿</td>
+</tr>
+<tr>
+<td>长期记忆（Memory）</td>
+<td>跨会话还能沿用什么</td>
+<td>用户习惯先看结论再看证据</td>
+</tr>
+<tr>
+<td>知识库</td>
+<td>哪份资料解释了这个机制</td>
+<td>多机训练启动指南</td>
+</tr>
+<tr>
+<td>工单库</td>
+<td>哪份草稿已经落盘</td>
+<td>草稿 1 的正文和版本</td>
+</tr>
+</tbody>
+</table>
+<p>知识库常用检索增强生成（RAG）。先根据问题从文档中找出相关片段，再交给模型组织答案。例如先召回 10 段说明，重排后保留最相关的 3 段。这只能帮助解释多机启动条件。要回答“现在能不能调度”，还得重新查询节点。</p>
+<p>以 LangGraph 为例，程序将读事件、整理证据、审阅草稿写成图中的几个节点。检查点保存这条执行线程的图状态，<code>thread_id</code> 用来找到对应的记录。<a target="_blank" rel="noopener" href="https://docs.langchain.com/oss/python/langgraph/persistence">LangGraph 持久化机制</a></p>
+<p>这里还有个容易漏掉的问题。图状态已经保存了，工单库也提交了草稿，这两件事能一起恢复吗？</p>
+<h2 id="5-用户只点了一次确认，怎么多出一份草稿">5. 用户只点了一次确认，怎么多出一份草稿</h2>
+<p>把上面的流程缩到两个节点。第一个节点算出单机最多还剩 4 张卡，生成诊断文字。第二个节点把文字保存成工单草稿，等待用户确认。</p><div class="article-path"><path-figure src="/figures/agent-review.json"><details><summary>恢复同一次审批，为什么会写两次？ · 分步图解</summary><ol><li><strong>第一次进入审阅节点</strong>。进程 A 写草稿，工单库给它分配了编号 1。</li><li><strong>暂停，退出进程 A</strong>。用户看到 1 号草稿。检查点已经保存，进程 A 可以退出。</li><li><strong>由进程 B 恢复</strong>。用户确认的是 1 号。进程 B 读取检查点，从审阅节点开头重新执行。</li><li><strong>普通插入又写了一行</strong>。第二次插入生成编号 2。恢复后拿到的编号和用户确认的不同。</li><li><strong>重跑对照组</strong>。换全新的两个数据库。进程 A 写入时带上固定操作键，再次展示 1 号草稿并退出。</li><li><strong>相同操作键，再次写入</strong>。进程 B 恢复后仍用同一个键。唯一约束使这次插入不再新增行。</li><li><strong>取回同一份草稿</strong>。进程 B 读回编号 1 并校验正文，用户的确认与当前草稿对应。</li></ol></details></path-figure></div>
+<p>先看本地实验里最关键的几行。进程 A 跑到 <code>interrupt</code> 时把草稿展示给用户，随后退出。进程 B 重新构建同一张图，打开同一个检查点文件，带着用户确认的草稿编号恢复。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">def</span> <span class="title function_">review</span>(<span class="params">state</span>):</span><br><span class="line">    key = state[<span class="string">&quot;run&quot;</span>] + <span class="string">&quot;/draft/v1&quot;</span></span><br><span class="line">    draft_id = save_draft(directory, key, state[<span class="string">&quot;text&quot;</span>], mode == <span class="string">&quot;keyed&quot;</span>)</span><br><span class="line">    decision = interrupt(&#123;<span class="string">&quot;draft&quot;</span>: draft_id, <span class="string">&quot;text&quot;</span>: state[<span class="string">&quot;text&quot;</span>]&#125;)</span><br><span class="line">    <span class="keyword">return</span> &#123;</span><br><span class="line">        <span class="string">&quot;draft&quot;</span>: draft_id,</span><br><span class="line">        <span class="string">&quot;approved&quot;</span>: decision[<span class="string">&quot;approve&quot;</span>] <span class="keyword">and</span> decision[<span class="string">&quot;draft&quot;</span>] == draft_id,</span><br><span class="line">    &#125;</span><br></pre></td></tr></table></figure>
+<p>第一轮用最朴素的写法。每次调用 <code>save_draft</code>，就在工单库里插入一行。</p>
+<table>
+<thead>
+<tr>
+<th>时刻</th>
+<th>程序做了什么</th>
+<th>工单库中的草稿</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>进程 A 进入审阅节点</td>
+<td>插入草稿，拿到编号 1</td>
+<td>1</td>
+</tr>
+<tr>
+<td>进程 A 暂停并退出</td>
+<td>用户看到草稿 1</td>
+<td>1</td>
+</tr>
+<tr>
+<td>进程 B 收到确认</td>
+<td>用户同意的是草稿 1</td>
+<td>1</td>
+</tr>
+<tr>
+<td>进程 B 恢复审阅节点</td>
+<td>再次执行插入，拿到编号 2</td>
+<td>1、2</td>
+</tr>
+</tbody>
+</table>
+<p><strong>用户确认的是 1，恢复后的局部变量 <code>draft_id</code> 却等于 2。</strong> 示例程序对比了两个编号，拒绝把确认结果套用到另一份草稿上。</p>
+<p>原因藏在“恢复”两个字里。LangGraph 收到 <code>Command(resume=...)</code> 后，会从发生中断的节点开头重新执行。再次走到 <code>interrupt()</code> 时，才会拿到这次传入的反馈。于是写在它前面的 <code>save_draft()</code> 又执行了一遍。这个行为在 <a target="_blank" rel="noopener" href="https://docs.langchain.com/oss/python/langgraph/interrupts">LangGraph 中断与恢复文档</a> 中有明确说明。</p>
+<h3 id="只改草稿的写入方式">只改草稿的写入方式</h3>
+<p>第二轮仍用两个进程、相同的图结构、输入、检查点配置和确认步骤。两组的草稿表都有一列带唯一约束的 <code>op</code>。第一轮插入时留空，<a target="_blank" rel="noopener" href="https://sqlite.org/lang_createtable.html#unique_constraints">SQLite 的唯一约束</a>允许多行的这一列都为 NULL。第二轮填入一个固定的操作键，同一次操作只能对应一个草稿编号。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">INSERT INTO</span> drafts(op, body)</span><br><span class="line"><span class="keyword">VALUES</span> (?, ?)</span><br><span class="line"><span class="keyword">ON</span> CONFLICT(op) DO NOTHING;</span><br><span class="line"></span><br><span class="line"><span class="keyword">SELECT</span> id, body <span class="keyword">FROM</span> drafts <span class="keyword">WHERE</span> op <span class="operator">=</span> ?;</span><br></pre></td></tr></table></figure>
+<p>进程 A 和进程 B 都用 <code>run-51/draft/v1</code>。第二次写入碰到已有记录，就取回原来的编号和正文。如果相同的键带来了不同的正文，程序会报错。用户修改草稿后，应该生成新版本，重新展示给用户。</p>
+<p>这种做法叫<strong>幂等</strong>。同一操作执行多次，工单库里仍然只有一份对应的草稿。写入函数依然被调用了两次。</p>
+<h3 id="在本地复现">在本地复现</h3>
+<p><a href="/examples/agent-draft-replay.py">下载完整 Python 实验程序</a>。把文件放到空目录，安装了 uv 的环境可以直接运行。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">uv run --no-project --python 3.12 --script agent-draft-replay.py</span><br></pre></td></tr></table></figure>
+<p>我用 Python 3.12、LangGraph 1.2.9 和 langgraph-checkpoint-sqlite 3.1.0 跑出的结果如下。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">plain: shown=1 resumed=2 rows=2 approved=False</span><br><span class="line">keyed: shown=1 resumed=1 rows=1 approved=True</span><br></pre></td></tr></table></figure>
+<p>每组都有两个先后启动的子进程，检查点和草稿分别写入两个 SQLite 文件。<code>shown</code> 是用户看到的编号，<code>resumed</code> 是恢复后拿到的编号，<code>rows</code> 是工单库最终行数。<code>approved</code> 只表示确认与草稿是否匹配。实验没有提交真实工单，也没有调用模型或连接集群。</p>
+<p>如果产品允许只预览正文，我更愿意先把正文和版本存进图状态，用户同意后再创建正式工单。正式提交也需要独立的幂等保护。假如工单服务已经创建成功，响应却在半路丢了，重试前仍要能按操作键查到原来的工单。</p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>进程 B 恢复任务时能读到完整检查点。只要两次传入同一个 thread_id，草稿就一定只有一份吗？</legend><div class="quiz-option"><input type="radio" id="quiz-replay-0" name="quiz-replay"><label for="quiz-replay-0">一定，检查点包含所有数据库的提交记录</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>检查点保存图状态。工单库有独立的提交过程，恢复图状态不会撤销已提交的插入。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-replay-1" name="quiz-replay"><label for="quiz-replay-1">不一定，恢复时可能再次执行写草稿的操作</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>本例重新进入审批节点。工单库用同一个操作键找到第一份草稿，才让两次执行得到相同的编号。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-replay-2" name="quiz-replay"><label for="quiz-replay-2">只要把恢复请求发回原进程就能避免重复</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>这里触发重放的是节点恢复语义。在同一个进程恢复，也会从该节点开头执行。</p></div></div></fieldset>
+<h2 id="6-扩到多个-Worker，谁来处理取消请求">6. 扩到多个 Worker，谁来处理取消请求</h2>
+<p>假设排障由 Worker A 执行，它在进程内用一个字典记录正在运行的任务。用户点了“停止排查”，负载均衡把请求送到了 Worker B。B 查自己的字典，里面当然没有 <code>run-51</code>。</p>
+<p>这时直接回答“任务不存在”，用户就可能一边看到停止失败，一边看到 A 继续发来的进度。</p>
+<p>一种做法是把任务状态保存在共享存储中。接到取消请求的实例先记录取消意图，再通知当前执行者。Worker 在下一次工具调用前检查状态。正在执行的操作若支持取消，就向下游传递取消请求。若下游已经接单，则要单独查询最终结果。</p>
+<p>还得考虑 A 失去联系后，B 接手了任务，A 过一会儿又恢复。可以给每次领取分配一个递增版本，限制旧执行者回写。之前的<a href="/2026/12/12/2026-12-12-postgresql-job-lease-generation/">任务租约实验</a>演示了这个过程。</p>
+<p>注意这里有两个方向相反的要求。<strong>换了执行者，领取版本要变。同一份草稿被重试，操作键要保持不变。</strong> 如果把 Worker 编号或领取版本拼进草稿的操作键，换进程后就又会多写一份。</p>
+<h2 id="7-最后怎样验收这个平台">7. 最后怎样验收这个平台</h2>
+<p>只看聊天窗口，两个系统都可能给出一句正确的“单节点 GPU 数量不足”。要区分它们，我会把 <code>run-51</code> 的执行记录串起来，看它查了什么、据此做了什么，以及最后留下哪些记录。</p>
+<p>比如按时间记录领取任务、调用模型、读取事件、检索文档、等待确认和写入工单，再把子助手的调用挂到发起它的那一步下面。这条记录就是一次执行的追踪信息（Trace）。如果用户等了半小时才确认，统计模型耗时的时候就应该单独扣出这段等待。工具参数里可能带着凭据，排障日志也可能含有用户数据，追踪系统只保留排查所需的编号、耗时、状态和经处理的证据摘要。</p>
+<table>
+<thead>
+<tr>
+<th>测试时只改一件事</th>
+<th>应当看到的结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>两台机器的余量从 4、4 改成 8、0</td>
+<td>助手撤回“没有单机能放下”的判断，继续核对其他条件</td>
+</tr>
+<tr>
+<td>工具只能返回当前快照，缺少事发时的记录</td>
+<td>回答说明时间限制，不把当前状态当作历史证据</td>
+</tr>
+<tr>
+<td>用户看完草稿后，换进程恢复</td>
+<td>用户看到的编号和恢复后的编号一致，数据库只有一行</td>
+</tr>
+<tr>
+<td>用户拒绝提交</td>
+<td>工单系统没有新增正式工单</td>
+</tr>
+<tr>
+<td>取消请求落到另一个实例</td>
+<td>能查到取消进度，训练任务本身不受影响</td>
+</tr>
+</tbody>
+</table>
+<p>前三行分别检查模型判断、证据质量和任务恢复。后两行要去看外部系统的实际状态。自动评测时，可以固定工具返回值，多次回放同一条请求。涉及写入的用例，再加上数据库断言。</p>
+<p>如果今天从零搭这套平台，我会先做一条能跑完的路径。一个入口、一个 Worker、三项只读查询、一份能恢复的草稿。先让它在进程退出后还能认出用户刚才看到的那一份。等到工具多了、任务需要排队了，再分别引入子助手、消息队列和沙箱。</p>
+<p>回到最开始的提问。前半句考的是助手能不能看懂 <code>4 + 4</code>。后半句考的是用户离开半小时以后，系统还记不记得他同意了什么。</p>
+<script defer src="/js/path-figure.js"></script></article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/17/2026-12-17-agent-platform-architecture/">https://roger-lv.github.io/2026/12/17/2026-12-17-agent-platform-architecture/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Agent/">Agent</a><a class="post-meta__tags" href="/tags/MCP/">MCP</a><a class="post-meta__tags" href="/tags/LangGraph/">LangGraph</a><a class="post-meta__tags" href="/tags/%E6%9E%B6%E6%9E%84%E8%AE%BE%E8%AE%A1/">架构设计</a><a class="post-meta__tags" href="/tags/Kubernetes/">Kubernetes</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/16/2026-12-16-kubernetes-gpu-pod-terminating/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">训练 Pod 卡在 Terminating，为什么 8 张 GPU 迟迟分不出去？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/07/21/2025-07-21-MCP%E5%AE%89%E5%85%A8%E4%B8%8EPromptInjection%E6%94%BB%E9%98%B2%E5%AE%9E%E6%88%98/"><time class="post-index-label" datetime="2026-07-20T16:00:00.000Z">2026-07-21</time><span class="post-index-title">MCP 安全与 Prompt Injection 攻防实战</span></a></li><li><a class="post-index-row" href="/2025/08/13/2025-08-13-MCP-Zero%EF%BC%9ALLM%E6%99%BA%E8%83%BD%E4%BD%93%E4%B8%BB%E5%8A%A8%E5%B7%A5%E5%85%B7%E5%8F%91%E7%8E%B0%E7%9A%84%E6%96%B0%E8%8C%83%E5%BC%8F/"><time class="post-index-label" datetime="2025-08-12T16:00:00.000Z">2025-08-13</time><span class="post-index-title">MCP-Zero：LLM智能体主动工具发现的新范式</span></a></li><li><a class="post-index-row" href="/2025/09/03/2025-09-03-%E6%B7%B1%E5%85%A5-FastMCP-%E6%BA%90%E7%A0%81%E8%AE%A4%E8%AF%86-tool()%E3%80%81resource()-%E5%92%8C-prompt()-%E8%A3%85%E9%A5%B0%E5%99%A8/"><time class="post-index-label" datetime="2025-09-02T16:00:00.000Z">2025-09-03</time><span class="post-index-title">深入 FastMCP 源码:认识 tool()、resource() 和 prompt() 装饰器</span></a></li><li><a class="post-index-row" href="/2025/09/04/2025-09-04-ICML25-%E5%8D%A1%E5%86%85%E5%9F%BA%E6%A2%85%E9%9A%86%E5%A4%A7%E5%AD%A6%E8%AE%A9Agent%E4%BB%8E%E2%80%9C%E5%A4%8D%E8%AF%BB%E6%9C%BA%E2%80%9D%E5%8F%98%E2%80%9C%E6%8E%A2%E7%B4%A2%E5%AE%B6%E2%80%9D/"><time class="post-index-label" datetime="2025-09-03T16:00:00.000Z">2025-09-04</time><span class="post-index-title">ICML'25 卡内基梅隆大学让Agent从“复读机”变“探索家”</span></a></li><li><a class="post-index-row" href="/2025/09/04/2025-09-04-ITBenchEvaluating-AI-Agents-across-Diverse-Real-World-IT-Automation-Tasks/"><time class="post-index-label" datetime="2025-09-03T16:00:00.000Z">2025-09-04</time><span class="post-index-title">ITBench:Evaluating AI Agents across Diverse Real-World IT Automation Tasks</span></a></li><li><a class="post-index-row" href="/2025/09/11/2025-09-11-Agent%E4%B8%ADmulti-hop-reasoning%E7%9A%84%E8%B7%B3%E6%95%B0%E5%A6%82%E4%BD%95%E6%8E%A7%E5%88%B6%E5%A6%82%E4%BD%95%E9%81%BF%E5%85%8D%E6%97%A0%E9%99%90%E5%BE%AA%E7%8E%AF/"><time class="post-index-label" datetime="2025-09-10T16:00:00.000Z">2025-09-11</time><span class="post-index-title">Agent中multi-hop reasoning的跳数如何控制?如何避免无限循环?</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E5%85%88%E6%8A%8A%E8%BF%99-8-%E5%BC%A0%E5%8D%A1%E7%AE%97%E6%B8%85%E6%A5%9A"><span class="toc-text">1. 先把这 8 张卡算清楚</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E4%B8%80%E6%9D%A1%E6%B6%88%E6%81%AF%E7%BB%8F%E8%BF%87%E5%93%AA%E4%BA%9B%E6%9C%8D%E5%8A%A1"><span class="toc-text">2. 一条消息经过哪些服务</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E4%B8%BB%E5%8A%A9%E6%89%8B%E3%80%81%E5%AD%90%E5%8A%A9%E6%89%8B%E5%92%8C%E5%B7%A5%E5%85%B7%E6%80%8E%E6%A0%B7%E5%88%86%E5%B7%A5"><span class="toc-text">3. 主助手、子助手和工具怎样分工</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%B8%BB%E5%8A%A9%E6%89%8B%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E9%9C%80%E8%A6%81%E5%88%86%E5%B7%A5"><span class="toc-text">主助手什么时候需要分工</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#MCP%E3%80%81Skills-%E5%92%8C%E6%B2%99%E7%AE%B1%E5%88%86%E5%88%AB%E5%81%9A%E4%BB%80%E4%B9%88"><span class="toc-text">MCP、Skills 和沙箱分别做什么</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%B9%B3%E5%8F%B0%E9%87%8C%E8%A6%81%E5%AD%98%E8%BF%99%E4%B9%88%E5%A4%9A%E4%BB%BD%E6%95%B0%E6%8D%AE"><span class="toc-text">4. 为什么平台里要存这么多份数据</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E7%94%A8%E6%88%B7%E5%8F%AA%E7%82%B9%E4%BA%86%E4%B8%80%E6%AC%A1%E7%A1%AE%E8%AE%A4%EF%BC%8C%E6%80%8E%E4%B9%88%E5%A4%9A%E5%87%BA%E4%B8%80%E4%BB%BD%E8%8D%89%E7%A8%BF"><span class="toc-text">5. 用户只点了一次确认，怎么多出一份草稿</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%8F%AA%E6%94%B9%E8%8D%89%E7%A8%BF%E7%9A%84%E5%86%99%E5%85%A5%E6%96%B9%E5%BC%8F"><span class="toc-text">只改草稿的写入方式</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%9C%A8%E6%9C%AC%E5%9C%B0%E5%A4%8D%E7%8E%B0"><span class="toc-text">在本地复现</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E6%89%A9%E5%88%B0%E5%A4%9A%E4%B8%AA-Worker%EF%BC%8C%E8%B0%81%E6%9D%A5%E5%A4%84%E7%90%86%E5%8F%96%E6%B6%88%E8%AF%B7%E6%B1%82"><span class="toc-text">6. 扩到多个 Worker，谁来处理取消请求</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E6%9C%80%E5%90%8E%E6%80%8E%E6%A0%B7%E9%AA%8C%E6%94%B6%E8%BF%99%E4%B8%AA%E5%B9%B3%E5%8F%B0"><span class="toc-text">7. 最后怎样验收这个平台</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=789b8506bc"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
