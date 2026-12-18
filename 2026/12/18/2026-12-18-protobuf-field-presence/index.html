@@ -1,0 +1,507 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>Protobuf 字段存在性：包邮订单为什么多了 8 元运费？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="一笔包邮订单经过旧版仓库服务，结算金额从 39.80 元变成了 47.80 元。用三版 proto3 定义复现零值丢失，分析 optional、未知字段和 JSON 转换对接口升级的影响。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Protobuf 字段存在性：包邮订单为什么多了 8 元运费？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/18/2026-12-18-protobuf-field-presence/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="一笔包邮订单经过旧版仓库服务，结算金额从 39.80 元变成了 47.80 元。用三版 proto3 定义复现零值丢失，分析 optional、未知字段和 JSON 转换对接口升级的影响。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-18T06:02:00.000Z">
+<meta property="article:modified_time" content="2026-12-18T06:02:39.837Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="protobuf">
+<meta property="article:tag" content="架构设计">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "Protobuf 字段存在性：包邮订单为什么多了 8 元运费？",
+  "url": "https://roger-lv.github.io/2026/12/18/2026-12-18-protobuf-field-presence/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-18T06:02:00.000Z",
+  "dateModified": "2026-12-18T06:02:39.837Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/18/2026-12-18-protobuf-field-presence/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'Protobuf 字段存在性：包邮订单为什么多了 8 元运费？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">396</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">543</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">Protobuf 字段存在性：包邮订单为什么多了 8 元运费？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-subject">Protobuf 字段存在性<span class="title-stop">：</span></span><span class="title-deck">包邮订单为什么多了 8 元运费？</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-18T06:02:00.000Z" title="Published 2026-12-18 14:02:00">2026-12-18</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%90%8E%E7%AB%AF/">Backend Engineering</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>从一笔包邮订单出发，分析 Protobuf 如何区分字段缺失和默认值，以及多个版本的服务同时运行时，怎样保留上游已经确定的报价。</p>
+</blockquote>
+<h2 id="1-仓库服务只改了一个字段">1. 仓库服务只改了一个字段</h2>
+<p>用户购买两件单价 19.90 元的商品，正好赶上包邮活动。确认订单时，页面显示商品金额 39.80 元，运费 0 元。</p>
+<p>提交订单后，结算页显示的应付金额却变成了 47.80 元。</p>
+<p>假设这笔订单依次经过三个服务。</p>
+<ol>
+<li>报价服务根据活动规则计算运费，将结果写入消息。</li>
+<li>仓库服务为订单选择发货仓，补上仓库编号。</li>
+<li>结算服务将商品金额和运费相加，生成应付金额。</li>
+</ol>
+<p>仓库服务只需要处理第二步。用 Python 实现，核心代码很简单。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">def</span> <span class="title function_">assign_warehouse</span>(<span class="params">data</span>):</span><br><span class="line">    quote = Quote.FromString(data)</span><br><span class="line">    quote.warehouse_id = <span class="number">7</span></span><br><span class="line">    <span class="keyword">return</span> quote.SerializeToString()</span><br></pre></td></tr></table></figure>
+<p>这里的 <code>Quote</code> 是三个服务之间传递的报价消息。仓库服务先把收到的字节解析成对象，修改仓库编号，再把对象编码成字节发出去。最后一步叫<strong>序列化</strong>。</p>
+<p>检查日志会发现，报价服务写入的运费是 0，仓库服务读到的运费也是 0。甚至在结算服务中，打印运费字段，结果仍然是 0。</p>
+<p>那 8 元从哪里来？</p>
+<p><strong>旧版仓库服务重新序列化时省略了值为 0 的运费字段。结算服务发现消息里没有运费，按约定使用了 8 元的默认配送费。</strong></p>
+<span id="more"></span>
+<h2 id="2-没有报价和报价为零">2. 没有报价和报价为零</h2>
+<p>沿用<a href="/2026/12/04/2026-12-04-backend-dto-domain-object-biz/">订单分层那篇文章</a>里的商品和价格，金额统一用分表示。两件商品合计 3980 分。</p>
+<p>最初，系统只有一种配送方式，每单固定收取 800 分。后来支持按活动报价，结算服务还需要处理没有运费信息的历史订单。于是，双方约定了三种情况。</p>
+<table>
+<thead>
+<tr>
+<th>报价消息中的运费</th>
+<th>业务含义</th>
+<th style="text-align:right">应付金额</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>没有这个字段</td>
+<td>沿用原来的配送规则</td>
+<td style="text-align:right">47.80 元</td>
+</tr>
+<tr>
+<td>明确填写 0 分</td>
+<td>已经报价，本单包邮</td>
+<td style="text-align:right">39.80 元</td>
+</tr>
+<tr>
+<td>明确填写 500 分</td>
+<td>已经报价，收取 5 元</td>
+<td style="text-align:right">44.80 元</td>
+</tr>
+</tbody>
+</table>
+<p>要实现这条规则，结算服务需要知道两件事。</p>
+<ul>
+<li>报价服务有没有提供运费？</li>
+<li>如果提供了，具体是多少？</li>
+</ul>
+<p>Protobuf 把第一项信息称为<strong>字段存在性（Field Presence）</strong>。</p>
+<h3 id="2-1-怎样表示一份-0-元的报价？">2.1 怎样表示一份 0 元的报价？</h3>
+<p>Protobuf 使用 <code>.proto</code> 文件约定消息结构。新版报价服务和结算服务使用下面的定义。</p>
+<figure class="highlight protobuf"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line">syntax = <span class="string">&quot;proto3&quot;</span>;</span><br><span class="line"><span class="keyword">package</span> shop;</span><br><span class="line"></span><br><span class="line"><span class="keyword">message </span><span class="title class_">Quote</span> &#123;</span><br><span class="line">  <span class="type">uint32</span> order_id = <span class="number">1</span>;</span><br><span class="line">  <span class="type">uint32</span> warehouse_id = <span class="number">2</span>;</span><br><span class="line">  <span class="keyword">optional</span> <span class="type">uint32</span> shipping_fee_cents = <span class="number">3</span>;</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p><code>uint32</code> 表示无符号的 32 位整数。字段名后面的 3 是这项数据在消息中的编号。加上 <code>optional</code>，程序就能单独记录这个整数有没有被设置过。</p>
+<p>例如，创建两份订单 104 的报价。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line">pending = Quote(order_id=<span class="number">104</span>)</span><br><span class="line">free = Quote(order_id=<span class="number">104</span>, shipping_fee_cents=<span class="number">0</span>)</span><br><span class="line"></span><br><span class="line"><span class="built_in">print</span>(pending.shipping_fee_cents)             <span class="comment"># 0</span></span><br><span class="line"><span class="built_in">print</span>(free.shipping_fee_cents)                <span class="comment"># 0</span></span><br><span class="line"><span class="built_in">print</span>(pending.HasField(<span class="string">&quot;shipping_fee_cents&quot;</span>)) <span class="comment"># False</span></span><br><span class="line"><span class="built_in">print</span>(free.HasField(<span class="string">&quot;shipping_fee_cents&quot;</span>))    <span class="comment"># True</span></span><br></pre></td></tr></table></figure>
+<p>直接读取一个没有设置过的整数字段，Python 的 Protobuf 接口会返回整数的默认值 0。只有调用 <code>HasField</code>，才能看出这两份报价的区别。</p>
+<h3 id="2-2-结算服务如何使用这项信息？">2.2 结算服务如何使用这项信息？</h3>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">def</span> <span class="title function_">total</span>(<span class="params">quote</span>):</span><br><span class="line">    <span class="keyword">if</span> quote.HasField(<span class="string">&quot;shipping_fee_cents&quot;</span>):</span><br><span class="line">        <span class="keyword">return</span> <span class="number">3980</span> + quote.shipping_fee_cents</span><br><span class="line">    <span class="keyword">return</span> <span class="number">3980</span> + <span class="number">800</span></span><br></pre></td></tr></table></figure>
+<p>这里有两个容易混淆的默认值。<strong>0 是整数类型的默认值，800 是这套系统为历史订单制定的收费规则。</strong> Protobuf 只负责告诉结算服务有没有收到这个字段。给用户加上 800 分的是上面最后一行代码。</p>
+<p>如果写成 <code>quote.shipping_fee_cents or 800</code>，即使消息完整到达，Python 也会把 0 当成假值，选中 800。下面的实验始终使用 <code>HasField</code>，只改变消息经过仓库服务的方式。</p>
+<h2 id="3-旧版服务转发时发生了什么？">3. 旧版服务转发时发生了什么？</h2>
+<h3 id="3-1-相同的字段编号，不同的处理方式">3.1 相同的字段编号，不同的处理方式</h3>
+<p>假设运费字段最初只用于传递非零报价，当时的仓库服务使用普通的整数定义。支持包邮以后，报价和结算服务先完成升级，仓库服务还在运行旧代码。</p>
+<figure class="highlight protobuf"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 旧版仓库服务</span></span><br><span class="line"><span class="type">uint32</span> shipping_fee_cents = <span class="number">3</span>;</span><br><span class="line"></span><br><span class="line"><span class="comment">// 新版报价服务、结算服务</span></span><br><span class="line"><span class="keyword">optional</span> <span class="type">uint32</span> shipping_fee_cents = <span class="number">3</span>;</span><br></pre></td></tr></table></figure>
+<p>这两行分别属于两个版本的 <code>Quote</code>。字段编号和类型都相同，旧服务可以正常解析新消息。</p>
+<p>区别出现在收到 0 以后。</p>
+<p>普通的 proto3 整数字段只保留数值。无论上游没有设置这个字段，还是明确写了 0，仓库服务解析后都只看到一个整数 0。重新序列化时，普通整数字段会省略默认值。</p>
+<p>带有 <code>optional</code> 的字段会额外保留是否设置过的信息。只要上游明确填写了 0，重新序列化时就会把这个 0 写出去。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TB
+  A[&quot;报价服务&lt;br&#x2F;&gt;运费已设置为 0 分&quot;] --&gt; B[&quot;仓库服务补上 7 号仓&quot;]
+  B --&gt;|&quot;普通 uint32&quot;| C[&quot;省略运费字段&quot;]
+  B --&gt;|&quot;optional uint32&quot;| D[&quot;写出 0 分运费&quot;]
+  C --&gt; E[&quot;结算使用 800 分&lt;br&#x2F;&gt;应付 47.80 元&quot;]
+  D --&gt; F[&quot;结算使用 0 分&lt;br&#x2F;&gt;应付 39.80 元&quot;]</pre></div>
+<p>把运费改成 500 分再测一次，两条路径都会算出 44.80 元。500 不是整数的默认值，旧服务也会把它写出去。只用一笔正常收运费的订单做联调，很容易漏掉这个问题。</p>
+<h3 id="3-2-消失的两个字节">3.2 消失的两个字节</h3>
+<p>直接看实验中订单 104 的二进制消息。下表按十六进制展示，每两个字符表示一个字节。</p>
+<table>
+<thead>
+<tr>
+<th>观察位置</th>
+<th>消息内容</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>报价服务发出包邮报价</td>
+<td><code>08 68 18 00</code></td>
+</tr>
+<tr>
+<td>旧版仓库服务补上 7 号仓</td>
+<td><code>08 68 10 07</code></td>
+</tr>
+<tr>
+<td>新版仓库服务补上 7 号仓</td>
+<td><code>08 68 10 07 18 00</code></td>
+</tr>
+</tbody>
+</table>
+<p>这几个整数都很小，每个字段刚好用了两个字节。第一个字节说明字段编号和编码方式，第二个字节表示数值。</p>
+<ul>
+<li><code>08 68</code> 表示 1 号字段，订单编号为 104。</li>
+<li><code>10 07</code> 表示 2 号字段，仓库编号为 7。</li>
+<li><code>18 00</code> 表示 3 号字段，运费为 0。</li>
+</ul>
+<p>为什么 3 号字段以 <code>18</code> 开头？按 <a target="_blank" rel="noopener" href="https://protobuf.dev/programming-guides/encoding/#structure">Protobuf 二进制编码规则</a>，这类整数的编码类型为 0。把字段编号 3 左移三位，再合入编码类型，得到十进制的 24，写成十六进制就是 <code>18</code>。</p>
+<p>现在把没有报价的订单也交给旧版仓库服务。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">未提供运费    08 68        → 08 68 10 07</span><br><span class="line">明确包邮      08 68 18 00  → 08 68 10 07</span><br></pre></td></tr></table></figure>
+<p>两份输入经过转发后变成了相同的字节。<strong>只拿到右侧的消息，结算服务已经无法还原左侧的区别。</strong> 这也解释了为什么单独升级结算服务，仍然会遇到包邮订单多收运费的问题。</p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>报价服务发出了 0 分运费。仓库服务按普通 uint32 解析消息，随后原样序列化。结算服务用 optional 读取，能看到什么？</legend><div class="quiz-option"><input type="radio" id="quiz-fee-0" name="quiz-fee"><label for="quiz-fee-0">取值为 0，HasField 返回 true</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>这要求仓库服务把明确写入的 0 再编码一次。普通 proto3 整数字段在序列化时会省略零值。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-fee-1" name="quiz-fee"><label for="quiz-fee-1">取值为 0，HasField 返回 false</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>仓库服务发出的消息里已经没有 3 号字段。结算端读取缺失的整数时仍得到 0，所以还需要检查字段是否存在。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-fee-2" name="quiz-fee"><label for="quiz-fee-2">解析失败，因为字段声明不完全相同</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>两边都能按相同的编号和整数编码读取数据。这里丢失的是上游是否明确给过报价的信息。</p></div></div></fieldset>
+<h2 id="4-更早的服务完全不认识运费，会怎么样？">4. 更早的服务完全不认识运费，会怎么样？</h2>
+<p>有些系统保留了多个仓库服务版本。现在再往前退一个版本，让仓库服务只认识订单编号和仓库编号。</p>
+<figure class="highlight protobuf"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">message </span><span class="title class_">Quote</span> &#123;</span><br><span class="line">  <span class="type">uint32</span> order_id = <span class="number">1</span>;</span><br><span class="line">  <span class="type">uint32</span> warehouse_id = <span class="number">2</span>;</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>仍然执行开头的三行转发代码。这一次，结算金额反而恢复到了 39.80 元。</p>
+<h3 id="4-1-未知字段的保留">4.1 未知字段的保留</h3>
+<p>对这个版本来说，3 号字段属于<strong>未知字段（Unknown Field）</strong>。消息本身符合编码规则，只是本地定义里找不到对应的字段。</p>
+<p>在本例使用的 proto3 二进制解析和序列化过程中，运行库保留了这段数据。仓库服务修改 2 号字段，再把同一个消息对象写出去时，3 号字段也跟着发了出去。</p>
+<table>
+<thead>
+<tr>
+<th>仓库服务使用的定义</th>
+<th>如何处理收到的 <code>18 00</code></th>
+<th style="text-align:right">结算结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>V0，没有 3 号字段</td>
+<td>作为未知字段保留</td>
+<td style="text-align:right">39.80 元</td>
+</tr>
+<tr>
+<td>V1，普通整数</td>
+<td>读出 0，写出时省略</td>
+<td style="text-align:right">47.80 元</td>
+</tr>
+<tr>
+<td>V2，带 <code>optional</code> 的整数</td>
+<td>记录字段存在，写出 0</td>
+<td style="text-align:right">39.80 元</td>
+</tr>
+</tbody>
+</table>
+<p>这里的 V0、V1 和 V2 是仓库服务使用的三版业务定义，都采用 proto3。</p>
+<p>在<a href="/2026/07/22/2026-07-22-apis%E4%BB%93%E5%BA%93proto%E5%88%B0Go-gRPC%E7%94%9F%E6%88%90%E6%B5%81%E7%A8%8B/">介绍 proto 代码生成流程的文章</a>中，我们关心的是怎样从一份接口定义生成各端代码。到了滚动发布阶段，还要检查实际运行的每个版本如何读写同一份消息。</p>
+<h3 id="4-2-转成-JSON-再转回来">4.2 转成 JSON 再转回来</h3>
+<p>假设 V0 仓库服务为了方便处理，把收到的二进制消息解析成旧版对象，再通过 Protobuf 的 JSON 映射格式（ProtoJSON）转成文本，后面又从文本恢复对象。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">quote = QuoteV0.FromString(data)</span><br><span class="line">text = json_format.MessageToJson(quote)</span><br><span class="line">quote = json_format.Parse(text, QuoteV0())</span><br><span class="line">quote.warehouse_id = <span class="number">7</span></span><br></pre></td></tr></table></figure>
+<p>此时 <code>text</code> 中只有订单编号。</p>
+<figure class="highlight json"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="punctuation">&#123;</span><span class="attr">&quot;orderId&quot;</span><span class="punctuation">:</span> <span class="number">104</span><span class="punctuation">&#125;</span></span><br></pre></td></tr></table></figure>
+<p>V0 不认识运费字段，生成的 JSON 里也没有这项数据。后面再怎么转换都找不回原始报价。即使运费是 500 分，这条路径也会丢掉它。</p>
+<p>如果只是把 JSON 写进日志，转发时继续使用原来的二进制消息对象，上述转换就不会影响下游。排查时需要确认，<strong>下一跳实际发送的数据是从哪个对象生成的</strong>。</p>
+<h2 id="5-用三版接口验证七种转发方式">5. 用三版接口验证七种转发方式</h2>
+<p><a href="/examples/protobuf-shipping.py">下载完整实验脚本</a>。脚本通过 Protobuf 编译器 <code>protoc</code> 分别编译三份同名的 <code>shop.Quote</code> 定义，再用三个独立的描述符池加载它们。每个池保存一个版本的消息结构，模拟三个版本的服务各自持有一份协议。</p>
+<p>本地使用 Python 3.13.5、Python protobuf 7.35.1 和 protoc 29.2。安装好 <a target="_blank" rel="noopener" href="https://protobuf.dev/installation/">protoc</a> 并确认命令可以执行后，在脚本所在目录运行以下命令。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">protoc --version</span><br><span class="line">python3 -m venv .venv</span><br><span class="line">.venv/bin/python -m pip install protobuf==7.35.1</span><br><span class="line">.venv/bin/python protobuf-shipping.py</span><br></pre></td></tr></table></figure>
+<p>发送端和结算端始终使用 V2。每次输入同一笔订单，分别传入未报价、0 分和 500 分。下表是本地三次运行得到的相同结果，金额单位为元。</p>
+<table>
+<thead>
+<tr>
+<th>仓库服务的处理方式</th>
+<th style="text-align:right">未报价</th>
+<th style="text-align:right">0 分</th>
+<th style="text-align:right">500 分</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>业务预期</td>
+<td style="text-align:right">47.80</td>
+<td style="text-align:right">39.80</td>
+<td style="text-align:right">44.80</td>
+</tr>
+<tr>
+<td>V0，直接转发消息对象</td>
+<td style="text-align:right">47.80</td>
+<td style="text-align:right">39.80</td>
+<td style="text-align:right">44.80</td>
+</tr>
+<tr>
+<td>V1，直接转发消息对象</td>
+<td style="text-align:right">47.80</td>
+<td style="text-align:right"><strong>47.80</strong></td>
+<td style="text-align:right">44.80</td>
+</tr>
+<tr>
+<td>V2，直接转发消息对象</td>
+<td style="text-align:right">47.80</td>
+<td style="text-align:right">39.80</td>
+<td style="text-align:right">44.80</td>
+</tr>
+<tr>
+<td>V0，使用 <code>CopyFrom</code> 复制整个消息</td>
+<td style="text-align:right">47.80</td>
+<td style="text-align:right">39.80</td>
+<td style="text-align:right">44.80</td>
+</tr>
+<tr>
+<td>V0，逐字段构造新对象</td>
+<td style="text-align:right">47.80</td>
+<td style="text-align:right"><strong>47.80</strong></td>
+<td style="text-align:right"><strong>47.80</strong></td>
+</tr>
+<tr>
+<td>V0，通过 JSON 重建对象</td>
+<td style="text-align:right">47.80</td>
+<td style="text-align:right"><strong>47.80</strong></td>
+<td style="text-align:right"><strong>47.80</strong></td>
+</tr>
+<tr>
+<td>V2，通过 JSON 重建对象</td>
+<td style="text-align:right">47.80</td>
+<td style="text-align:right">39.80</td>
+<td style="text-align:right">44.80</td>
+</tr>
+</tbody>
+</table>
+<p>21 组组合中，5 组改变了运费。可以根据表里的两列快速缩小排查范围。</p>
+<ul>
+<li><strong>只有包邮订单出错。</strong> 先检查中间服务有没有把明确设置的 0 当作普通默认值省略。</li>
+<li><strong>包邮和 5 元运费都出错。</strong> 先检查是否经过不认识该字段的 JSON 转换，或者只把旧版定义里的字段复制到了新对象。</li>
+</ul>
+<p>脚本还核对了每组输出中的订单编号和仓库编号。21 组都正确写入了 7 号仓。因此，只验证仓库服务自己的业务结果，发现不了这 5 次异常。</p>
+<p>实验在一个进程内执行真实的编码和解析。运费规则和订单数据用于演示，没有调用线上服务或发起支付。</p>
+<h2 id="6-生产环境如何升级这类接口？">6. 生产环境如何升级这类接口？</h2>
+<h3 id="6-1-先升级读取和转发路径">6.1 先升级读取和转发路径</h3>
+<p>对一个已经在使用普通整数字段的系统，可以将发布拆成三个步骤。</p>
+<ol>
+<li><strong>升级结算服务。</strong> 能区分未提供报价和明确报价，同时保留历史订单的处理规则。</li>
+<li><strong>升级所有会重新编码消息的服务。</strong> 除了仓库服务，还要检查网关、队列消费者、重试任务和负责回放历史消息的程序。用明确的 0 和非零报价分别走完每条路径。</li>
+<li><strong>开启包邮报价。</strong> 确认旧实例已经退出，并且回滚版本也能保留零值，再让报价服务开始发送 0 分。</li>
+</ol>
+<p>对于新字段，如果业务从一开始就区分“未填写”和“填写了 0”，可以直接使用 <code>optional</code>。这样就不必等到上线包邮活动时，再去改变同一个字段的语义。</p>
+<h3 id="6-2-给历史订单和新订单分别制定规则">6.2 给历史订单和新订单分别制定规则</h3>
+<p>上线后还要处理一个问题。收到缺失的运费字段时，结算服务怎么知道这是一笔历史订单，还是一笔丢了报价的新订单？</p>
+<p>可以在创建订单时，将适用的计价规则版本和报价编号一起保存到订单记录中。结算时根据订单编号读取这份记录。</p>
+<table>
+<thead>
+<tr>
+<th>订单记录</th>
+<th>收到的运费字段</th>
+<th>处理方式</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>历史固定运费订单</td>
+<td>缺失</td>
+<td>使用原来的固定运费</td>
+</tr>
+<tr>
+<td>新版报价订单</td>
+<td>存在</td>
+<td>核对订单关联的报价，再计算金额</td>
+</tr>
+<tr>
+<td>新版报价订单</td>
+<td>缺失</td>
+<td>暂停结算，按报价编号查询原始记录</td>
+</tr>
+</tbody>
+</table>
+<p>这里有一个前提。判断订单属于哪套规则的依据，要能独立于这次转发保存下来。如果把唯一的规则标记也放在同一份可能丢字段的消息里，结算端仍然无法可靠地区分两种情况。</p>
+<p>对已经进入队列的旧消息，单纯重新投递只会再次得到那份缺少运费的消息。修复程序应从下单时保存的报价恢复金额。找不到原始依据时，保留待核对状态。已经收款的订单需要走对账和差额处理流程，避免重放时再次扣款。</p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>修复仓库服务后，队列里只剩旧服务转发过的消息，运费字段缺失。怎么判断订单 104 当时是否包邮？</legend><div class="quiz-option"><input type="radio" id="quiz-replay-0" name="quiz-replay"><label for="quiz-replay-0">根据订单关联的原始报价记录核对当时生效的运费</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>原始报价保留了当时的决定。核对报价版本和订单后，才能确认该收多少，已经结算的订单还要单独对账。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-replay-1" name="quiz-replay"><label for="quiz-replay-1">用新版协议再解析一次队列中的消息</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>旧服务把缺失和明确的零写成了同样的字节。换一版解析器也无法从这份消息里区分它们。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-replay-2" name="quiz-replay"><label for="quiz-replay-2">重新执行今天的包邮活动规则</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>活动可能已经结束。今天算出的价格无法证明用户下单时拿到的报价。</p></div></div></fieldset>
+<h3 id="6-3-监控和回归测试">6.3 监控和回归测试</h3>
+<p>生产环境可以按仓库服务版本分别统计以下信号。</p>
+<ul>
+<li>新版报价订单中，结算时缺失运费字段的数量。</li>
+<li>原始报价为 0 分，结算运费却大于 0 的订单数量。</li>
+<li>因报价缺失暂停结算的订单数量及最早一笔的等待时间。</li>
+</ul>
+<p>发生异常时，用同一个订单编号和报价编号串起各段记录。在支持存在性检查的服务上，同时记录字段是否存在和字段值。对仍用 V1 的服务，可以在测试环境用 V2 定义分别解析它的输入和输出。只在 V1 内打印运费数值，前后看到的都会是 0。</p>
+<p>回归测试也要保留三种输入。除仓库编号以外，分别断言运费字段的存在性、值和最终应付金额。上面的十六进制结果适合定位差异，跨版本测试应比较解析后的业务结果，因为 Protobuf 并不保证字段始终按相同顺序写出。</p>
+<h2 id="7-总结">7. 总结</h2>
+<p>回到订单 104。仓库服务成功选出了 7 号仓，结算服务也正确执行了缺少报价时的处理规则。问题发生在两者交接的地方。</p>
+<p><strong>只要业务允许 0 成为一份有效报价，接口就需要把“有没有报价”和“报价是多少”一起传到结算端。</strong> 检查接口兼容性时，除了确认新旧版本能互相解析，还要把一笔包邮订单送进旧服务，再看它出来时是否仍然包邮。</p>
+<h2 id="参考资料">参考资料</h2>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://protobuf.dev/programming-guides/field_presence/#change-compatibility">Protobuf Field Presence · 显式与隐式存在性之间的兼容性</a></li>
+<li><a target="_blank" rel="noopener" href="https://protobuf.dev/programming-guides/proto3/#unknowns">Proto3 Language Guide · 未知字段的保留与丢失</a></li>
+<li><a target="_blank" rel="noopener" href="https://protobuf.dev/reference/python/python-generated/#singular-explicit">Python Generated Code Guide · HasField 和 ClearField</a></li>
+<li><a target="_blank" rel="noopener" href="https://protobuf.dev/programming-guides/json/#presence">ProtoJSON Format · 字段存在性与默认值</a></li>
+<li><a target="_blank" rel="noopener" href="https://protobuf.dev/programming-guides/encoding/#order">Protobuf Encoding · 字段写入顺序</a></li>
+</ol>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/18/2026-12-18-protobuf-field-presence/">https://roger-lv.github.io/2026/12/18/2026-12-18-protobuf-field-presence/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/protobuf/">protobuf</a><a class="post-meta__tags" href="/tags/%E6%9E%B6%E6%9E%84%E8%AE%BE%E8%AE%A1/">架构设计</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/18/2026-12-18-pytorch-all-gather-object-buffer/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">8 MiB 的评测结果，为什么每个进程要留 20 MiB？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/07/22/2026-07-22-apis%E4%BB%93%E5%BA%93proto%E5%88%B0Go-gRPC%E7%94%9F%E6%88%90%E6%B5%81%E7%A8%8B/"><time class="post-index-label" datetime="2026-07-21T16:00:00.000Z">2026-07-22</time><span class="post-index-title">apis 仓库的 proto→Go gRPC 代码生成流程</span></a></li><li><a class="post-index-row" href="/2026/07/31/2026-07-31-Speculator-as-a-Service%E5%A4%A7%E6%A8%A1%E5%9E%8B%E6%8E%A8%E7%90%86%E6%9E%B6%E6%9E%84%E7%9A%84%E8%A7%A3%E8%80%A6%E6%BC%94%E8%BF%9B/"><time class="post-index-label" datetime="2026-07-30T16:00:00.000Z">2026-07-31</time><span class="post-index-title">Speculator as a Service：大模型推理架构的一次“解耦”演进</span></a></li><li><a class="post-index-row" href="/2026/11/01/2026-11-01-Super-agent%E8%AE%BE%E8%AE%A1%E6%8E%A2%E7%B4%A2%EF%BC%9A%E4%BB%8E%E6%9E%B6%E6%9E%84%E7%90%86%E5%BF%B5%E5%88%B0dsh-superagent%E5%8E%9F%E5%9E%8B%E5%AE%9E%E7%8E%B0/"><time class="post-index-label" datetime="2026-10-31T16:00:00.000Z">2026-11-01</time><span class="post-index-title">Super-agent 设计探索：从架构理念到 dsh-superagent 原型实现</span></a></li><li><a class="post-index-row" href="/2026/12/04/2026-12-04-backend-dto-domain-object-biz/"><time class="post-index-label" datetime="2026-12-04T05:58:00.000Z">2026-12-04</time><span class="post-index-title">DTO、DO 和 Biz 各管什么？跟一笔 39.80 元的订单走一遍</span></a></li><li><a class="post-index-row" href="/2026/12/04/2026-12-04-transactional-outbox/"><time class="post-index-label" datetime="2026-12-04T11:25:00.000Z">2026-12-04</time><span class="post-index-title">Transactional Outbox：构建可靠的数据库与消息队列通信机制</span></a></li><li><a class="post-index-row" href="/2026/12/06/2026-12-06-http-if-match-postgres-conditional-write/"><time class="post-index-label" datetime="2026-12-06T06:03:00.000Z">2026-12-06</time><span class="post-index-title">两个人同时改价，谁的保存该成功？从 HTTP If-Match 到数据库条件更新</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%BB%93%E5%BA%93%E6%9C%8D%E5%8A%A1%E5%8F%AA%E6%94%B9%E4%BA%86%E4%B8%80%E4%B8%AA%E5%AD%97%E6%AE%B5"><span class="toc-text">1. 仓库服务只改了一个字段</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E6%B2%A1%E6%9C%89%E6%8A%A5%E4%BB%B7%E5%92%8C%E6%8A%A5%E4%BB%B7%E4%B8%BA%E9%9B%B6"><span class="toc-text">2. 没有报价和报价为零</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E6%80%8E%E6%A0%B7%E8%A1%A8%E7%A4%BA%E4%B8%80%E4%BB%BD-0-%E5%85%83%E7%9A%84%E6%8A%A5%E4%BB%B7%EF%BC%9F"><span class="toc-text">2.1 怎样表示一份 0 元的报价？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E7%BB%93%E7%AE%97%E6%9C%8D%E5%8A%A1%E5%A6%82%E4%BD%95%E4%BD%BF%E7%94%A8%E8%BF%99%E9%A1%B9%E4%BF%A1%E6%81%AF%EF%BC%9F"><span class="toc-text">2.2 结算服务如何使用这项信息？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E6%97%A7%E7%89%88%E6%9C%8D%E5%8A%A1%E8%BD%AC%E5%8F%91%E6%97%B6%E5%8F%91%E7%94%9F%E4%BA%86%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">3. 旧版服务转发时发生了什么？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E7%9B%B8%E5%90%8C%E7%9A%84%E5%AD%97%E6%AE%B5%E7%BC%96%E5%8F%B7%EF%BC%8C%E4%B8%8D%E5%90%8C%E7%9A%84%E5%A4%84%E7%90%86%E6%96%B9%E5%BC%8F"><span class="toc-text">3.1 相同的字段编号，不同的处理方式</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-%E6%B6%88%E5%A4%B1%E7%9A%84%E4%B8%A4%E4%B8%AA%E5%AD%97%E8%8A%82"><span class="toc-text">3.2 消失的两个字节</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E6%9B%B4%E6%97%A9%E7%9A%84%E6%9C%8D%E5%8A%A1%E5%AE%8C%E5%85%A8%E4%B8%8D%E8%AE%A4%E8%AF%86%E8%BF%90%E8%B4%B9%EF%BC%8C%E4%BC%9A%E6%80%8E%E4%B9%88%E6%A0%B7%EF%BC%9F"><span class="toc-text">4. 更早的服务完全不认识运费，会怎么样？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E6%9C%AA%E7%9F%A5%E5%AD%97%E6%AE%B5%E7%9A%84%E4%BF%9D%E7%95%99"><span class="toc-text">4.1 未知字段的保留</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E8%BD%AC%E6%88%90-JSON-%E5%86%8D%E8%BD%AC%E5%9B%9E%E6%9D%A5"><span class="toc-text">4.2 转成 JSON 再转回来</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E7%94%A8%E4%B8%89%E7%89%88%E6%8E%A5%E5%8F%A3%E9%AA%8C%E8%AF%81%E4%B8%83%E7%A7%8D%E8%BD%AC%E5%8F%91%E6%96%B9%E5%BC%8F"><span class="toc-text">5. 用三版接口验证七种转发方式</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E7%94%9F%E4%BA%A7%E7%8E%AF%E5%A2%83%E5%A6%82%E4%BD%95%E5%8D%87%E7%BA%A7%E8%BF%99%E7%B1%BB%E6%8E%A5%E5%8F%A3%EF%BC%9F"><span class="toc-text">6. 生产环境如何升级这类接口？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-%E5%85%88%E5%8D%87%E7%BA%A7%E8%AF%BB%E5%8F%96%E5%92%8C%E8%BD%AC%E5%8F%91%E8%B7%AF%E5%BE%84"><span class="toc-text">6.1 先升级读取和转发路径</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-%E7%BB%99%E5%8E%86%E5%8F%B2%E8%AE%A2%E5%8D%95%E5%92%8C%E6%96%B0%E8%AE%A2%E5%8D%95%E5%88%86%E5%88%AB%E5%88%B6%E5%AE%9A%E8%A7%84%E5%88%99"><span class="toc-text">6.2 给历史订单和新订单分别制定规则</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-3-%E7%9B%91%E6%8E%A7%E5%92%8C%E5%9B%9E%E5%BD%92%E6%B5%8B%E8%AF%95"><span class="toc-text">6.3 监控和回归测试</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E6%80%BB%E7%BB%93"><span class="toc-text">7. 总结</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8F%82%E8%80%83%E8%B5%84%E6%96%99"><span class="toc-text">参考资料</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=789b8506bc"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=af6c354a4f48"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
