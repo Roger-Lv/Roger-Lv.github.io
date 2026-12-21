@@ -1,0 +1,516 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>PostgreSQL 的 ON CONFLICT 跳过插入后，为什么查不到 ID？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="两名客服同时创建「加急」标签，数据库里只有一条记录，一个请求却拿不到标签 ID。用 PostgreSQL 18.3 的六组实验，分析唯一性检查、语句快照和 RETURNING 的关系。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PostgreSQL 的 ON CONFLICT 跳过插入后，为什么查不到 ID？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/21/2026-12-21-postgresql-on-conflict-returning/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="两名客服同时创建「加急」标签，数据库里只有一条记录，一个请求却拿不到标签 ID。用 PostgreSQL 18.3 的六组实验，分析唯一性检查、语句快照和 RETURNING 的关系。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-21T02:52:00.000Z">
+<meta property="article:modified_time" content="2026-12-21T02:56:22.389Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="SQL">
+<meta property="article:tag" content="数据库">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "PostgreSQL 的 ON CONFLICT 跳过插入后，为什么查不到 ID？",
+  "url": "https://roger-lv.github.io/2026/12/21/2026-12-21-postgresql-on-conflict-returning/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-21T02:52:00.000Z",
+  "dateModified": "2026-12-21T02:56:22.389Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/21/2026-12-21-postgresql-on-conflict-returning/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'PostgreSQL 的 ON CONFLICT 跳过插入后，为什么查不到 ID？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">399</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">545</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">PostgreSQL 的 ON CONFLICT 跳过插入后，为什么查不到 ID？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">PostgreSQL 的 ON CONFLICT 跳过插入后，为什么查不到 ID？</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-21T02:52:00.000Z" title="Published 2026-12-21 10:52:00">2026-12-21</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%90%8E%E7%AB%AF/">Backend Engineering</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>从工单系统的标签创建接口出发，分析 PostgreSQL 的唯一性检查、查询快照，以及并发请求如何取得同一个业务 ID。</p>
+</blockquote>
+<h2 id="1-两张工单，共用一个标签">1. 两张工单，共用一个标签</h2>
+<p>客服在处理工单时，可以给工单添加「加急」标签。</p>
+<p>同一个团队中，标签名称不能重复。第一次使用时，系统自动创建标签。以后再给其他工单添加「加急」，直接复用已有的标签即可。</p>
+<p>最直观的实现分为三步。</p>
+<ol>
+<li>根据团队 ID 和标签名称查询标签。</li>
+<li>如果不存在，创建标签，取得数据库生成的 ID。</li>
+<li>将工单 ID 和标签 ID 写入关联表。</li>
+</ol>
+<p>假设两名客服分别给工单 801 和 802 添加「加急」。如果标签 ID 是 101，最终应该有以下三条记录。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line">labels</span><br><span class="line">  id    team_id    name</span><br><span class="line">  101      7       加急</span><br><span class="line"></span><br><span class="line">ticket_labels</span><br><span class="line">  ticket_id    label_id</span><br><span class="line">     801          101</span><br><span class="line">     802          101</span><br></pre></td></tr></table></figure>
+<p>现在，两个请求同时查询，都发现团队 7 还没有「加急」标签。接下来，两个请求都会尝试插入。</p>
+<p>给标签表增加唯一约束，可以保证同一个团队只有一条「加急」记录。但对于工单服务来说，还有一个问题。</p>
+<p><strong>创建标签的请求拿到了 101，另一个请求怎样拿到同一个 101？</strong></p>
+<span id="more"></span>
+<h2 id="2-将插入和查询合并成一条-SQL">2. 将插入和查询合并成一条 SQL</h2>
+<h3 id="2-1-冲突时跳过插入">2.1 冲突时跳过插入</h3>
+<p>为了便于观察，下面让标签 ID 从 101 开始分配。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">CREATE TABLE</span> labels (</span><br><span class="line">    id <span class="type">bigint</span> GENERATED ALWAYS <span class="keyword">AS</span> <span class="keyword">IDENTITY</span> (<span class="keyword">START</span> <span class="keyword">WITH</span> <span class="number">101</span>) <span class="keyword">PRIMARY KEY</span>,</span><br><span class="line">    team_id <span class="type">bigint</span> <span class="keyword">NOT NULL</span>,</span><br><span class="line">    name text <span class="keyword">NOT NULL</span>,</span><br><span class="line">    <span class="keyword">UNIQUE</span> (team_id, name)</span><br><span class="line">);</span><br></pre></td></tr></table></figure>
+<p>PostgreSQL 提供了 <code>ON CONFLICT</code>，允许应用在插入发生唯一键冲突时指定处理方式。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">INSERT INTO</span> labels (team_id, name)</span><br><span class="line"><span class="keyword">VALUES</span> (<span class="number">7</span>, <span class="string">&#x27;加急&#x27;</span>)</span><br><span class="line"><span class="keyword">ON</span> CONFLICT (team_id, name) DO NOTHING</span><br><span class="line">RETURNING id;</span><br></pre></td></tr></table></figure>
+<p>第一次执行，数据库插入记录，返回 101。</p>
+<p>再执行一次，数据库发现相同的团队和标签名称已经存在，跳过插入，返回零行。</p>
+<p><code>RETURNING</code> 返回的是这条命令实际插入或更新的记录。这里没有发生写入，自然也就没有 ID 可以返回。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/sql-insert.html">PostgreSQL INSERT 文档</a></p>
+<p>在 <a href="/2026/12/04/2026-12-04-transactional-outbox/">Transactional Outbox 的幂等消费示例</a> 中，消费者插入事件处理记录，发现已经处理过，就可以直接结束。工单服务还需要用已有标签的 ID 建立关联，此时直接结束，工单 802 就少了一个标签。</p>
+<h3 id="2-2-从已有记录中补查-ID">2.2 从已有记录中补查 ID</h3>
+<p>一种常见的写法是用 <code>WITH</code> 给插入结果起一个名字。这个具名的查询结果叫公用表表达式（Common Table Expression，CTE）。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">WITH</span> added <span class="keyword">AS</span> (</span><br><span class="line">    <span class="keyword">INSERT INTO</span> labels (team_id, name)</span><br><span class="line">    <span class="keyword">VALUES</span> (<span class="number">7</span>, <span class="string">&#x27;加急&#x27;</span>)</span><br><span class="line">    <span class="keyword">ON</span> CONFLICT (team_id, name) DO NOTHING</span><br><span class="line">    RETURNING id</span><br><span class="line">)</span><br><span class="line"><span class="keyword">SELECT</span> id <span class="keyword">FROM</span> added</span><br><span class="line"><span class="keyword">UNION</span> <span class="keyword">ALL</span></span><br><span class="line"><span class="keyword">SELECT</span> id <span class="keyword">FROM</span> labels</span><br><span class="line"><span class="keyword">WHERE</span> team_id <span class="operator">=</span> <span class="number">7</span> <span class="keyword">AND</span> name <span class="operator">=</span> <span class="string">&#x27;加急&#x27;</span>;</span><br></pre></td></tr></table></figure>
+<p><code>UNION ALL</code> 把两个查询的结果合在一起。第一个查询读取本次插入返回的 ID，第二个查询直接从标签表里查找记录。</p>
+<p>顺序执行时，这条 SQL 可以正常工作。</p>
+<table>
+<thead>
+<tr>
+<th>执行前的状态</th>
+<th>从 added 读取</th>
+<th>从 labels 读取</th>
+<th>最终结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>尚未创建标签</td>
+<td>101</td>
+<td>零行</td>
+<td>101</td>
+</tr>
+<tr>
+<td>101 已经提交</td>
+<td>零行</td>
+<td>101</td>
+<td>101</td>
+</tr>
+</tbody>
+</table>
+<p>第一行中，为什么第二个查询没有再读到一次 101？</p>
+<p>因为这条语句中的数据修改和主查询使用同一份快照。快照决定了普通查询能看到哪些版本的记录。主查询要取得本次插入的结果，需要通过 <code>RETURNING</code> 传给 <code>added</code> 的数据来读。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/queries-with.html">PostgreSQL 数据修改语句与 WITH</a></p>
+<p>接下来只调整两个请求的执行时间。</p>
+<h2 id="3-两个查询为什么都返回了零行？">3. 两个查询为什么都返回了零行？</h2>
+<h3 id="3-1-A-暂时不提交">3.1 A 暂时不提交</h3>
+<p>使用 PostgreSQL 默认的读已提交（Read Committed）隔离级别。请求 A 开启事务，执行插入。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">BEGIN</span>;</span><br><span class="line"></span><br><span class="line"><span class="keyword">INSERT INTO</span> labels (team_id, name)</span><br><span class="line"><span class="keyword">VALUES</span> (<span class="number">7</span>, <span class="string">&#x27;加急&#x27;</span>)</span><br><span class="line">RETURNING id;</span><br><span class="line"></span><br><span class="line"><span class="comment">-- 返回 101，暂不执行 COMMIT</span></span><br></pre></td></tr></table></figure>
+<p>此时 A 已经拿到了 101，其他事务的普通查询还看不到这条记录。</p>
+<p>让请求 B 执行上一节完整的 <code>WITH</code> 语句。B 没有立即返回，它在等待 A 的事务结束。</p>
+<p>等到确认 B 正在等待，再让 A 执行 <code>COMMIT</code>。</p>
+<table>
+<thead>
+<tr>
+<th>时刻</th>
+<th>请求 A</th>
+<th>请求 B</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>T1</td>
+<td>插入标签，取得 101</td>
+<td></td>
+</tr>
+<tr>
+<td>T2</td>
+<td>事务尚未提交</td>
+<td>开始执行 SQL，取得快照</td>
+</tr>
+<tr>
+<td>T3</td>
+<td></td>
+<td>检查唯一键，等待 A</td>
+</tr>
+<tr>
+<td>T4</td>
+<td>提交事务</td>
+<td>等待结束，跳过插入</td>
+</tr>
+<tr>
+<td>T5</td>
+<td></td>
+<td>整条 SQL 返回零行</td>
+</tr>
+<tr>
+<td>T6</td>
+<td></td>
+<td>单独执行一次 SELECT，返回 101</td>
+</tr>
+</tbody>
+</table>
+<p>B 在 T5 没有收到任何数据库错误。程序如果直接取结果集的第一行，就会在这里遇到空结果。</p>
+<h3 id="3-2-唯一性检查和普通查询各自看到了什么？">3.2 唯一性检查和普通查询各自看到了什么？</h3>
+<p>先看插入。</p>
+<p>数据库需要保证 <code>(7, '加急')</code> 只能有一条记录。假如唯一性检查也仅根据 B 在 T2 能看到的记录来判断，A 和 B 就都有可能成功插入。</p>
+<p>因此，检查唯一索引时，如果发现相同的键属于一个尚未提交的事务，PostgreSQL 会等待这个事务结束，再重新检查冲突是否存在。A 提交后，B 确认冲突，执行 <code>DO NOTHING</code>。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/index-unique-checks.html">唯一索引的并发检查过程</a></p>
+<p>再看普通查询。</p>
+<p>B 在 T2 取得快照时，A 还没有提交。即使 B 等到了 T4，<strong>等待结束也不会给同一条 SQL 换一份查询快照</strong>。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TB
+  S[&quot;B 取得快照时，A 尚未提交&quot;]
+  S --&gt; I[&quot;等待 A 提交&quot;]
+  S --&gt; R[&quot;查询旧快照&quot;]
+  I --&gt; C[&quot;跳过插入&quot;]
+  R --&gt; V[&quot;读不到 101&quot;]
+  C --&gt; Z[&quot;合并结果为零行&quot;]
+  V --&gt; Z
+  Z --&gt; N[&quot;下一条查询取得新快照&quot;]
+  N --&gt; O[&quot;读到标签 101&quot;]</pre></div>
+<p>左侧是唯一性检查，右侧是普通查询。图中只展示各自的判断依据，应用不能依赖两个子查询的实际执行顺序。</p>
+<p><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/transaction-iso.html">PostgreSQL 事务隔离文档</a> 专门说明了这种情况。在读已提交级别，另一个事务的结果可以阻止 <code>ON CONFLICT DO NOTHING</code> 插入，即使这个结果对当前语句的快照还不可见。</p>
+<h3 id="3-3-如果-A-回滚会怎么样？">3.3 如果 A 回滚会怎么样？</h3>
+<p>仍然让 B 等待，只把 A 的 <code>COMMIT</code> 换成 <code>ROLLBACK</code>。</p>
+<p>这一次，A 创建的记录被撤销，唯一键冲突消失。B 完成插入，从 <code>added</code> 中拿到了 <strong>102</strong>。</p>
+<p>为什么没有继续使用 101？数据库已经把 101 分配给了 A。生成自增 ID 的序列不会随着 A 的事务回滚而收回这个数字。最终表里只有一条标签记录，ID 为 102。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/functions-sequence.html">PostgreSQL 序列函数</a></p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>A 插入了加急标签，B 已经在等 A。现在 A 回滚，B 继续执行原来的 WITH 语句。B 从哪里拿到 ID？</legend><div class="quiz-option"><input type="radio" id="quiz-commit-0" name="quiz-commit"><label for="quiz-commit-0">从普通 SELECT 读取 A 分配的 101</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>A 回滚以后，101 对应的标签没有提交。普通查询看不到这条记录。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-commit-1" name="quiz-commit"><label for="quiz-commit-1">从自己的 INSERT RETURNING 拿到 102</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>唯一键空出来了，B 可以完成插入。本实验中 101 已经分配给 A，序列不会随事务回滚。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-commit-2" name="quiz-commit"><label for="quiz-commit-2">两个分支都返回零行</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>只有 A 在 B 取得快照后提交并保留记录，才会在这个例子里同时出现插入被跳过、普通查询又看不见记录的情况。</p></div></div></fieldset>
+<h2 id="4-工单服务怎样可靠地取得-ID？">4. 工单服务怎样可靠地取得 ID？</h2>
+<h3 id="4-1-冲突后单独执行查询">4.1 冲突后单独执行查询</h3>
+<p>如果重复使用标签不需要修改标签本身，可以把插入和查询分成两条命令。</p>
+<p>下面用同一个读已提交事务处理工单 802。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">BEGIN</span> ISOLATION LEVEL READ COMMITTED;</span><br><span class="line"></span><br><span class="line"><span class="keyword">INSERT INTO</span> labels (team_id, name)</span><br><span class="line"><span class="keyword">VALUES</span> (<span class="number">7</span>, <span class="string">&#x27;加急&#x27;</span>)</span><br><span class="line"><span class="keyword">ON</span> CONFLICT (team_id, name) DO NOTHING</span><br><span class="line">RETURNING id;</span><br><span class="line"></span><br><span class="line"><span class="comment">-- 仅当上面的 INSERT 没有返回记录时，由应用执行</span></span><br><span class="line"><span class="keyword">SELECT</span> id <span class="keyword">FROM</span> labels</span><br><span class="line"><span class="keyword">WHERE</span> team_id <span class="operator">=</span> <span class="number">7</span> <span class="keyword">AND</span> name <span class="operator">=</span> <span class="string">&#x27;加急&#x27;</span></span><br><span class="line"><span class="keyword">FOR</span> KEY SHARE;</span><br><span class="line"></span><br><span class="line"><span class="comment">-- 应用取得 ID 后写入工单关联，再提交事务</span></span><br></pre></td></tr></table></figure>
+<p>这两条 SQL 可以共用一个事务。读已提交级别下，第二条命令会取得一份新快照。A 在第一条命令结束前就已经提交，因此第二条命令可以看到 101。</p>
+<p>之前在 <a href="/2026/12/05/2026-12-05-postgresql-keyset-pagination/">PostgreSQL 游标分页</a> 中，第二次查询看到刚插入的订单，会改变用户翻页时读到的内容。这里恰好利用同一个特性，读取刚刚提交的标签。</p>
+<p>为什么查询时还加了 <code>FOR KEY SHARE</code>？</p>
+<p>假设后台允许删除标签。B 查询到 101 以后，还要往关联表里写入 <code>(802, 101)</code>。在这两步之间，如果其他请求删除了 101，关联写入就可能违反外键约束。</p>
+<p><code>FOR KEY SHARE</code> 会给查到的记录加行锁。在当前事务结束前，其他事务不能删除这条记录或修改受保护的键值。关联表也应当通过外键引用 <code>labels.id</code>。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/explicit-locking.html">PostgreSQL 行级锁</a></p>
+<h3 id="4-2-第二次查询仍然为空怎么办？">4.2 第二次查询仍然为空怎么办？</h3>
+<p>行锁只能保护已经找到的记录。还有一种执行顺序需要考虑。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">A 提交标签 101</span><br><span class="line">B 发现冲突，跳过插入</span><br><span class="line">C 删除标签 101 并提交</span><br><span class="line">B 开始第二条查询，返回零行</span><br></pre></td></tr></table></figure>
+<p>如果接口的业务含义是「标签不存在就创建」，服务可以重新尝试插入。如果用户明确选择了原来的标签 101，删除以后就应提示用户重新选择。自动创建同名标签会得到一个新的业务对象。</p>
+<p>下面给出第一种语义的事务伪代码。示例最多尝试三次，具体次数应结合请求超时设置。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br></pre></td><td class="code"><pre><span class="line">BEGIN ISOLATION LEVEL READ COMMITTED</span><br><span class="line">    最多尝试 3 次</span><br><span class="line">        id = 尝试插入标签并取得返回值</span><br><span class="line">        如果 id 为空</span><br><span class="line">            id = 按团队和名称查询，并加 FOR KEY SHARE</span><br><span class="line">        如果取得 id</span><br><span class="line">            写入工单和标签的关联</span><br><span class="line">            COMMIT</span><br><span class="line">            返回 id</span><br><span class="line"></span><br><span class="line">    ROLLBACK</span><br><span class="line">    返回可重试的冲突</span><br></pre></td></tr></table></figure>
+<p>这里的循环只处理 SQL 正常执行却没有记录的情况。出现数据库异常时，应先按错误类型处理事务。关联表还可以对 <code>(ticket_id, label_id)</code> 建立联合主键，防止同一个请求重试时重复建立关联。</p>
+<h2 id="5-另外两种处理方式">5. 另外两种处理方式</h2>
+<h3 id="5-1-将名称更新成原来的值">5.1 将名称更新成原来的值</h3>
+<p>如果希望一条 SQL 就拿到 ID，还可以使用 <code>ON CONFLICT DO UPDATE</code>。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">INSERT INTO</span> labels (team_id, name)</span><br><span class="line"><span class="keyword">VALUES</span> (<span class="number">7</span>, <span class="string">&#x27;加急&#x27;</span>)</span><br><span class="line"><span class="keyword">ON</span> CONFLICT (team_id, name)</span><br><span class="line">DO <span class="keyword">UPDATE</span> <span class="keyword">SET</span> name <span class="operator">=</span> EXCLUDED.name</span><br><span class="line">RETURNING id;</span><br></pre></td></tr></table></figure>
+<p><code>EXCLUDED.name</code> 表示本次准备插入的标签名称。这里发生冲突的条件就是团队和名称相同，因此更新前后都是「加急」。</p>
+<p>在同样的并发顺序下，B 确实拿到了 101。</p>
+<p>为了观察这次更新，我给标签表增加了一个行级触发器。每次执行涉及 <code>name</code> 的更新，它都会将标签 ID、旧名称和新名称写入审计表。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">CREATE</span> <span class="keyword">TRIGGER</span> log_name</span><br><span class="line">AFTER <span class="keyword">UPDATE</span> <span class="keyword">OF</span> name <span class="keyword">ON</span> labels</span><br><span class="line"><span class="keyword">FOR</span> <span class="keyword">EACH</span> <span class="type">ROW</span> <span class="keyword">EXECUTE</span> <span class="keyword">FUNCTION</span> log_label_change();</span><br></pre></td></tr></table></figure>
+<p>实验结束后，审计表里多了一条记录。</p>
+<table>
+<thead>
+<tr>
+<th style="text-align:right">label_id</th>
+<th>old_name</th>
+<th>new_name</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align:right">101</td>
+<td>加急</td>
+<td>加急</td>
+</tr>
+</tbody>
+</table>
+<p>对客服来说，只是给另一张工单添加了标签。对审计系统来说，标签 101 刚被编辑了一次。</p>
+<p>如果业务本来就需要更新标签的最近使用时间，可以把这次更新写进 <code>DO UPDATE</code>。如果业务只需要读取 ID，就要考虑这次写入带来的行锁、触发器以及下游变更通知。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/sql-createtrigger.html">PostgreSQL 触发器的执行条件</a></p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>标签已经存在。为避免触发更新审计，给 DO UPDATE 加上 WHERE false。还能靠 RETURNING 拿到已有标签的 ID 吗？</legend><div class="quiz-option"><input type="radio" id="quiz-audit-0" name="quiz-audit"><label for="quiz-audit-0">不能，冲突行没有被实际更新</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>即使数据库锁住了冲突行，只要更新条件没有通过，这条记录就不会进入 RETURNING 的结果。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-audit-1" name="quiz-audit"><label for="quiz-audit-1">能，数据库已经从唯一索引中找到了冲突行</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>找到冲突行决定了下一步如何处理。只有实际插入或更新的行才会由这条 INSERT 返回。</p></div></div></fieldset>
+<h3 id="5-2-将事务隔离级别提高到可重复读">5.2 将事务隔离级别提高到可重复读</h3>
+<p>保持 A 在 B 等待后提交，让 B 以可重复读（Repeatable Read）执行原来的 <code>WITH</code> 语句。</p>
+<p>这次 B 收到的结果是数据库错误。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">SQLSTATE 40001</span><br></pre></td></tr></table></figure>
+<p>可重复读事务需要保持一致的数据视图。在这次实验中，B 尝试插入时遇到另一个事务刚提交的冲突记录，而这条记录对 B 的事务快照不可见。</p>
+<p>B 回滚整个事务，重新开启事务执行相同的 SQL，取得了 101。</p>
+<p><code>40001</code> 表示序列化失败。应用应重新执行完整事务，包括根据查询结果决定执行哪些写入的业务逻辑。对于已经执行过的外部操作，例如发通知，还需要单独考虑重复执行的影响。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/mvcc-serialization-failure-handling.html">PostgreSQL 序列化失败处理</a></p>
+<h2 id="6-用两个数据库连接复现">6. 用两个数据库连接复现</h2>
+<p><a href="/examples/postgres-label-id.py">下载完整实验脚本 postgres-label-id.py</a>。脚本使用临时目录初始化一个独立的 PostgreSQL 实例，只通过私有目录中的 Unix 套接字连接，结束后关闭实例并清理目录。</p>
+<p>本地需要安装 PostgreSQL 18，确保 <code>initdb</code> 和 <code>pg_ctl</code> 位于 <code>PATH</code> 中。使用普通用户执行。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">python3 -m venv .venv</span><br><span class="line">. .venv/bin/activate</span><br><span class="line">python -m pip install <span class="string">&#x27;psycopg[binary]==3.3.10&#x27;</span></span><br><span class="line">python postgres-label-id.py</span><br></pre></td></tr></table></figure>
+<p>实验使用 A、B 两条业务连接，另外用一条连接观察阻塞关系和验证行锁。每组都清空标签表和审计表，并把自增序列重置到 101。</p>
+<p>除了第一组之外，脚本都先确认 <a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/functions-info.html"><code>pg_blocking_pids</code></a> 返回的阻塞者包含 A，再让 A 提交或者回滚。这样就能确定 B 已经开始执行，避免依靠固定的休眠时间猜测事务顺序。</p>
+<p>以下是 PostgreSQL 18.3、Python 3.12.11 上的本地实测结果。六组实验连续执行三次，结果一致。</p>
+<table>
+<thead>
+<tr>
+<th>组别</th>
+<th>实验条件</th>
+<th>B 第一条命令的结果</th>
+<th style="text-align:right">后续读到的 ID</th>
+<th style="text-align:right">更新审计条数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>early</td>
+<td>A 提前提交，B 执行 CTE</td>
+<td>101</td>
+<td style="text-align:right">101</td>
+<td style="text-align:right">0</td>
+</tr>
+<tr>
+<td>late</td>
+<td>B 等待后 A 提交，B 执行 CTE</td>
+<td>零行</td>
+<td style="text-align:right">101</td>
+<td style="text-align:right">0</td>
+</tr>
+<tr>
+<td>rollback</td>
+<td>B 等待后 A 回滚</td>
+<td>102</td>
+<td style="text-align:right">102</td>
+<td style="text-align:right">0</td>
+</tr>
+<tr>
+<td>split</td>
+<td>拆成插入和查询两条命令</td>
+<td>零行</td>
+<td style="text-align:right">101</td>
+<td style="text-align:right">0</td>
+</tr>
+<tr>
+<td>update</td>
+<td>冲突时更新为原值</td>
+<td>101</td>
+<td style="text-align:right">101</td>
+<td style="text-align:right">1</td>
+</tr>
+<tr>
+<td>rr</td>
+<td>可重复读，B 等待后 A 提交</td>
+<td>错误 40001</td>
+<td style="text-align:right">101</td>
+<td style="text-align:right">0</td>
+</tr>
+</tbody>
+</table>
+<p><code>late</code> 和 <code>split</code> 的数字一样，含义有所不同。</p>
+<ul>
+<li><code>late</code> 的零行来自整条 CTE。应用原先期望它一定能返回一个 ID，实验额外执行了一次查询来核对结果。</li>
+<li><code>split</code> 的零行只来自插入命令。应用已经为这种结果准备了下一条查询。</li>
+</ul>
+<p><code>rr</code> 的 101 是回滚并重试事务后读到的。其余组别的后续查询都在 B 原来的事务内执行。</p>
+<p>脚本还验证了 <code>split</code> 组获取的行锁。B 提交前，另一个连接执行 <code>FOR UPDATE NOWAIT</code>，要求立即取得冲突的行锁，收到错误码 <code>55P03</code>。B 提交后，再执行同一条查询就成功了。</p>
+<p>实验覆盖的是标签 ID 的获取、更新审计和行锁。工单关联写入及并发删除属于前面的业务设计示例。</p>
+<h2 id="7-生产环境中应该观察什么？">7. 生产环境中应该观察什么？</h2>
+<p>如果这个接口在线上偶尔报「未找到标签」，建议先区分以下几类结果。</p>
+<table>
+<thead>
+<tr>
+<th>观察项</th>
+<th>对应的排查方向</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>插入返回零行，下一条查询成功</td>
+<td>正常复用了已有标签</td>
+</tr>
+<tr>
+<td>单条 CTE 返回零行</td>
+<td>检查同一团队和名称是否存在并发创建</td>
+</tr>
+<tr>
+<td>独立查询仍然返回零行</td>
+<td>检查标签是否在两次操作之间被删除或改名</td>
+</tr>
+<tr>
+<td><code>40001</code> 次数和事务重试次数增加</td>
+<td>检查事务隔离级别、并发写入和重试范围</td>
+</tr>
+<tr>
+<td>标签名称未变，更新审计量却明显增加</td>
+<td>检查是否为了返回 ID 执行了额外更新</td>
+</tr>
+</tbody>
+</table>
+<p>建议把创建标签和复用标签分别计数，并单独记录最终没有拿到 ID 的请求。正常复用越多，<code>DO NOTHING</code> 返回零行的次数也会越多，直接用这个数字告警容易误判。</p>
+<h2 id="8-总结">8. 总结</h2>
+<p>同一个团队只能有一个「加急」标签，这是唯一约束负责的事情。两张工单都要关联到这个标签，还需要应用正确处理冲突以后的返回结果。</p>
+<p>在读已提交级别下，唯一性检查可以等待另一个事务提交，而同一条 SQL 中的普通查询仍然使用原来的快照。这就解释了为什么数据库里已经有了 101，B 却拿到了空结果。</p>
+<p>对于只需要复用标签的接口，可以先尝试插入，发生冲突后单独执行查询。需要保证记录一直存在到关联写入完成时，再在同一事务中配合行锁和外键。这样，两名客服都能给工单添加「加急」，审计系统也不会多记一次标签编辑。</p>
+<h2 id="参考资料">参考资料</h2>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/transaction-iso.html">PostgreSQL 18 · 事务隔离与读已提交</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/index-unique-checks.html">PostgreSQL 18 · 唯一索引检查</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/sql-insert.html">PostgreSQL 18 · INSERT、ON CONFLICT 与 RETURNING</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/queries-with.html">PostgreSQL 18 · WITH 中的数据修改语句</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/mvcc-serialization-failure-handling.html">PostgreSQL 18 · 序列化失败与完整事务重试</a></li>
+</ol>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/21/2026-12-21-postgresql-on-conflict-returning/">https://roger-lv.github.io/2026/12/21/2026-12-21-postgresql-on-conflict-returning/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/SQL/">SQL</a><a class="post-meta__tags" href="/tags/%E6%95%B0%E6%8D%AE%E5%BA%93/">数据库</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/21/2026-12-21-torchrun-restart-error-file/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">torchrun 返回了 0，第一次失败的报错去哪了？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/07/17/2026-07-17-SQL%E8%AF%AD%E5%8F%A5%E5%AD%A6%E4%B9%A0%E6%89%8B%E5%86%8C/"><time class="post-index-label" datetime="2026-07-16T16:00:00.000Z">2026-07-17</time><span class="post-index-title">SQL 语句学习手册——从入门到面试通关</span></a></li><li><a class="post-index-row" href="/2026/12/05/2026-12-05-postgresql-keyset-pagination/"><time class="post-index-label" datetime="2026-12-05T06:30:00.000Z">2026-12-05</time><span class="post-index-title">订单 104 为什么出现了两次？PostgreSQL 游标分页的边界</span></a></li><li><a class="post-index-row" href="/2026/12/06/2026-12-06-http-if-match-postgres-conditional-write/"><time class="post-index-label" datetime="2026-12-06T06:03:00.000Z">2026-12-06</time><span class="post-index-title">两个人同时改价，谁的保存该成功？从 HTTP If-Match 到数据库条件更新</span></a></li><li><a class="post-index-row" href="/2026/12/08/2026-12-08-postgresql-exclusion-booking/"><time class="post-index-label" datetime="2026-12-08T06:02:00.000Z">2026-12-08</time><span class="post-index-title">同一间会议室，为什么能订两次？用 PostgreSQL 排斥约束处理时段冲突</span></a></li><li><a class="post-index-row" href="/2026/12/12/2026-12-12-postgresql-job-lease-generation/"><time class="post-index-label" datetime="2026-12-12T12:02:00.000Z">2026-12-12</time><span class="post-index-title">任务租约过期后，怎样挡住旧 Worker 的迟到回写？</span></a></li><li><a class="post-index-row" href="/2024/07/30/2024-07-30-SQL%E5%88%B7%E9%A2%98/"><time class="post-index-label" datetime="2024-07-29T16:00:00.000Z">2024-07-30</time><span class="post-index-title">SQL刷题</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%B8%A4%E5%BC%A0%E5%B7%A5%E5%8D%95%EF%BC%8C%E5%85%B1%E7%94%A8%E4%B8%80%E4%B8%AA%E6%A0%87%E7%AD%BE"><span class="toc-text">1. 两张工单，共用一个标签</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E5%B0%86%E6%8F%92%E5%85%A5%E5%92%8C%E6%9F%A5%E8%AF%A2%E5%90%88%E5%B9%B6%E6%88%90%E4%B8%80%E6%9D%A1-SQL"><span class="toc-text">2. 将插入和查询合并成一条 SQL</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E5%86%B2%E7%AA%81%E6%97%B6%E8%B7%B3%E8%BF%87%E6%8F%92%E5%85%A5"><span class="toc-text">2.1 冲突时跳过插入</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E4%BB%8E%E5%B7%B2%E6%9C%89%E8%AE%B0%E5%BD%95%E4%B8%AD%E8%A1%A5%E6%9F%A5-ID"><span class="toc-text">2.2 从已有记录中补查 ID</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E4%B8%A4%E4%B8%AA%E6%9F%A5%E8%AF%A2%E4%B8%BA%E4%BB%80%E4%B9%88%E9%83%BD%E8%BF%94%E5%9B%9E%E4%BA%86%E9%9B%B6%E8%A1%8C%EF%BC%9F"><span class="toc-text">3. 两个查询为什么都返回了零行？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-A-%E6%9A%82%E6%97%B6%E4%B8%8D%E6%8F%90%E4%BA%A4"><span class="toc-text">3.1 A 暂时不提交</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-%E5%94%AF%E4%B8%80%E6%80%A7%E6%A3%80%E6%9F%A5%E5%92%8C%E6%99%AE%E9%80%9A%E6%9F%A5%E8%AF%A2%E5%90%84%E8%87%AA%E7%9C%8B%E5%88%B0%E4%BA%86%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">3.2 唯一性检查和普通查询各自看到了什么？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-3-%E5%A6%82%E6%9E%9C-A-%E5%9B%9E%E6%BB%9A%E4%BC%9A%E6%80%8E%E4%B9%88%E6%A0%B7%EF%BC%9F"><span class="toc-text">3.3 如果 A 回滚会怎么样？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E5%B7%A5%E5%8D%95%E6%9C%8D%E5%8A%A1%E6%80%8E%E6%A0%B7%E5%8F%AF%E9%9D%A0%E5%9C%B0%E5%8F%96%E5%BE%97-ID%EF%BC%9F"><span class="toc-text">4. 工单服务怎样可靠地取得 ID？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E5%86%B2%E7%AA%81%E5%90%8E%E5%8D%95%E7%8B%AC%E6%89%A7%E8%A1%8C%E6%9F%A5%E8%AF%A2"><span class="toc-text">4.1 冲突后单独执行查询</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E7%AC%AC%E4%BA%8C%E6%AC%A1%E6%9F%A5%E8%AF%A2%E4%BB%8D%E7%84%B6%E4%B8%BA%E7%A9%BA%E6%80%8E%E4%B9%88%E5%8A%9E%EF%BC%9F"><span class="toc-text">4.2 第二次查询仍然为空怎么办？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E5%8F%A6%E5%A4%96%E4%B8%A4%E7%A7%8D%E5%A4%84%E7%90%86%E6%96%B9%E5%BC%8F"><span class="toc-text">5. 另外两种处理方式</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E5%B0%86%E5%90%8D%E7%A7%B0%E6%9B%B4%E6%96%B0%E6%88%90%E5%8E%9F%E6%9D%A5%E7%9A%84%E5%80%BC"><span class="toc-text">5.1 将名称更新成原来的值</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E5%B0%86%E4%BA%8B%E5%8A%A1%E9%9A%94%E7%A6%BB%E7%BA%A7%E5%88%AB%E6%8F%90%E9%AB%98%E5%88%B0%E5%8F%AF%E9%87%8D%E5%A4%8D%E8%AF%BB"><span class="toc-text">5.2 将事务隔离级别提高到可重复读</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E7%94%A8%E4%B8%A4%E4%B8%AA%E6%95%B0%E6%8D%AE%E5%BA%93%E8%BF%9E%E6%8E%A5%E5%A4%8D%E7%8E%B0"><span class="toc-text">6. 用两个数据库连接复现</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E7%94%9F%E4%BA%A7%E7%8E%AF%E5%A2%83%E4%B8%AD%E5%BA%94%E8%AF%A5%E8%A7%82%E5%AF%9F%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">7. 生产环境中应该观察什么？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-%E6%80%BB%E7%BB%93"><span class="toc-text">8. 总结</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8F%82%E8%80%83%E8%B5%84%E6%96%99"><span class="toc-text">参考资料</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=789b8506bc"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=af6c354a4f48"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
