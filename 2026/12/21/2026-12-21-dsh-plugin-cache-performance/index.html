@@ -1,0 +1,622 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>一个 621 KiB 的插件，为什么让 Agent 多等了 25 秒？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="从一次 53 秒的创建请求，到 DSH 常驻沙箱的两级缓存设计。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="一个 621 KiB 的插件，为什么让 Agent 多等了 25 秒？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/21/2026-12-21-dsh-plugin-cache-performance/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="从一次 53 秒的创建请求，到 DSH 常驻沙箱的两级缓存设计。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-21T06:19:00.000Z">
+<meta property="article:modified_time" content="2026-12-21T06:19:29.238Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Kata">
+<meta property="article:tag" content="JuiceFS">
+<meta property="article:tag" content="Agent沙盒">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "一个 621 KiB 的插件，为什么让 Agent 多等了 25 秒？",
+  "url": "https://roger-lv.github.io/2026/12/21/2026-12-21-dsh-plugin-cache-performance/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-21T06:19:00.000Z",
+  "dateModified": "2026-12-21T06:19:29.238Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/21/2026-12-21-dsh-plugin-cache-performance/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '一个 621 KiB 的插件，为什么让 Agent 多等了 25 秒？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">400</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">545</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">一个 621 KiB 的插件，为什么让 Agent 多等了 25 秒？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">一个 621 KiB 的插件，为什么让 Agent 多等了 25 秒？</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-21T06:19:00.000Z" title="Published 2026-12-21 14:19:00">2026-12-21</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/Agent/">AI Agents</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p><em>从一次 53 秒的创建请求，到 DSH 常驻沙箱的两级缓存设计</em></p>
+<p>在 Agent 创建页选中 ModSearch，点下「创建并绑定沙箱」，等了大约 <strong>53 秒</strong>，页面才显示就绪。</p>
+<p>这个数字让我想起设计评审时的一个问题。冷启动已经要创建沙箱、拉镜像、启动 DSH，现在又多了一步动态安装插件，下载会不会把用户等急了？</p>
+<p>翻出这次创建的日志，有两个数字特别扎眼。Harness 从交付目录读出插件包用了 <strong>2.73 毫秒</strong>，把它解压出来用了 <strong>23.04 秒</strong>。这个包只有 636,204 字节。</p>
+<p>我们保留了压缩格式、依赖和验签流程，改了一个存储决策。<strong>持久卷只保存一份压缩包，在沙箱内的 tmpfs 上展开和使用插件。</strong> 发布新镜像后，用同一份 ModSearch 再创建一个 Agent，网关记录的创建接口耗时从 <strong>51.453 秒降至 25.510 秒</strong>。两次都是首次安装。</p>
+<h2 id="1-先把-53-秒拆开">1. 先把 53 秒拆开</h2>
+<p>动态加载解决的是发布问题。管理员导入插件时，发布服务将插件及其依赖打成一个 <code>.tgz</code> 包，并对包含包摘要的版本记录签名。用户选择插件后，控制面锁定版本，常驻沙箱里的 DSH Harness 负责安装、校验和加载。这样新增兼容插件时，不用给每种插件组合重新构建镜像。</p>
+<p>理解这次故障，先要分清两个沙箱。任务沙箱执行 Agent 发出的任务。常驻沙箱运行 DSH，维护会话和插件。<strong>插件安装发生在常驻沙箱里。</strong> 只盯着第一个启动的 Pod，很容易看错地方。</p>
+<p>这次用的是本地交付模式。控制面先探测常驻沙箱的缓存，再通过已有的文件交付接口将缺少的压缩包送到沙箱的临时交付区。随后发送 <code>configure</code>，让 Harness 应用配置并预热默认会话。这次沙箱无需访问插件市场或远程对象存储。</p>
+<p>我们把控制面的创建回执、沙箱服务的请求日志和 Kubernetes 事件对齐，得到下面这条时间线。</p>
+<table>
+<thead>
+<tr>
+<th>观测区间</th>
+<th style="text-align:right">耗时</th>
+<th>关键证据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>创建任务沙箱</td>
+<td style="text-align:right">4.21 s</td>
+<td>创建接口返回 201，镜像拉取约 0.90 s，已计入本段</td>
+</tr>
+<tr>
+<td>创建常驻沙箱并等到控制面确认就绪</td>
+<td style="text-align:right">约 8.76 s</td>
+<td>常驻 Pod 所在节点已缓存镜像，控制面轮询状态</td>
+</tr>
+<tr>
+<td>缓存探测、下发配置和启动配置命令等</td>
+<td style="text-align:right">约 1.54 s</td>
+<td>从确认就绪到 Harness 开始处理配置</td>
+</tr>
+<tr>
+<td>Harness 应用配置</td>
+<td style="text-align:right"><strong>34.87 s</strong></td>
+<td>容器内 <code>configure.total</code></td>
+</tr>
+<tr>
+<td>最终检查、登记和返回</td>
+<td style="text-align:right">约 0.70 s</td>
+<td>创建请求返回 201，Agent 进入运行态</td>
+</tr>
+</tbody>
+</table>
+<p>从创建任务沙箱到控制面返回，跨服务时间戳拼出的区间约 50.08 秒。不同机器有时钟偏差，所以最终比较采用 网关对 Agent 创建请求记录的完整耗时。旧版是 51,453 毫秒，覆盖了创建沙箱之前的处理。浏览器里估算的 53 秒还包含网关计时之外的等待。无论选哪个起点，最值得先看的都是 <code>configure</code>。</p>
+<h2 id="2-Profiling-的第一步，给「安装插件」划清边界">2. Profiling 的第一步，给「安装插件」划清边界</h2>
+<p>Harness 在配置锁内记录各阶段的开始和结束时间。耗时用 <a target="_blank" rel="noopener" href="https://docs.python.org/3.11/library/time.html#time.monotonic">Python 的单调时钟</a> 计算，另记时间戳用于与其他进程的日志对齐。每次保存配置都会覆盖上一份计时记录。复现后，先导出常驻容器里最新的分阶段日志，再用 <code>df -T</code> 分别检查持久卷、运行时内存卷和系统临时目录的文件系统类型。这样可以把一条慢日志对应到实际发生读写的那块存储。</p>
+<p>这次现场记录如下。父阶段包含子阶段，表中用缩进表示层级。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">configure.total                      34,866.32 ms</span><br><span class="line">├─ configure.validate                    103.12 ms</span><br><span class="line">├─ plugins.prepare                    26,215.47 ms</span><br><span class="line">│  ├─ plugins.signatures                 269.17 ms</span><br><span class="line">│  ├─ plugins.inbox                        2.73 ms</span><br><span class="line">│  ├─ plugins.unpack                  23,042.28 ms</span><br><span class="line">│  └─ plugins.validate                 2,799.73 ms</span><br><span class="line">└─ dsh.prewarm                         7,756.66 ms</span><br></pre></td></tr></table></figure>
+<p>这里有两个容易看错的地方。</p>
+<p><strong>第一，2.73 毫秒只覆盖容器读包。</strong> 控制面传输压缩包发生在 <code>configure</code> 之前，已经落在前一段约 1.54 秒的区间内。用 <code>plugins.inbox</code> 去推算控制面到沙箱的网络带宽会得出错误结论。</p>
+<p><strong>第二，23 秒的「解压」包含文件系统操作。</strong> 这个埋点包住 gzip 解码、tar 遍历、创建目录、逐文件写入和创建宿主依赖链接。后面的 <code>plugins.validate</code> 还要重新遍历文件树、读文件算摘要、检查包身份与入口。两段合计 25.84 秒。</p>
+<p>先前我们已经把远程下载的并发度提高到 4。这次只有一个本地包，调高下载并发度根本碰不到最慢的代码。配置命令的时间预算又只有 50 秒，再选几个文件多的插件，等待就可能演变成超时。</p>
+<h2 id="3-看起来只写一个包，实际上做了多少事？">3. 看起来只写一个包，实际上做了多少事？</h2>
+<p>旧实现先在最终缓存位置旁创建临时目录，解压、校验成功后再改名。这样 DSH 只会看见完整的插件。决定性能的细节藏在一个很普通的参数里，<code>dir=dest.parent</code>。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 简化的旧版逻辑。用存储用途代替实际部署路径。</span></span><br><span class="line">dest = persistent_cache.entry_for(package_digest)</span><br><span class="line"><span class="keyword">with</span> tempfile.TemporaryDirectory(<span class="built_in">dir</span>=dest.parent) <span class="keyword">as</span> tmp:</span><br><span class="line">    unpack(data, tmp)</span><br><span class="line">    link_host_dependencies(tmp)</span><br><span class="line">    validate_cache(tmp, signed_record)</span><br><span class="line">    publish_by_rename(tmp, dest)</span><br></pre></td></tr></table></figure>
+<p>最终缓存位于持久卷，临时目录也跟着建在了同一个卷上。<strong>从创建第一个文件开始，每次写入就都经过了持久卷。</strong></p>
+<p>打开 ModSearch 5.10.14 的包，里面有 260 个普通文件，展开后共 2.34 MiB。其中 130 个小于 4 KiB。仅 <code>undici</code> 这个依赖就带了 210 个文件。对每个文件，解压器都要执行类似下面的操作。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">target.parent.mkdir(parents=<span class="literal">True</span>, exist_ok=<span class="literal">True</span>)</span><br><span class="line"><span class="keyword">with</span> archive.extractfile(item) <span class="keyword">as</span> source, target.<span class="built_in">open</span>(<span class="string">&quot;xb&quot;</span>) <span class="keyword">as</span> out:</span><br><span class="line">    shutil.copyfileobj(source, out)</span><br></pre></td></tr></table></figure>
+<p>为了知道这两行究竟重复了多少工作，我们又做了一次独立的操作计数。在新旧两个真实的 DSH 镜像中，用 <a target="_blank" rel="noopener" href="https://docs.python.org/3.11/library/sys.html#sys.addaudithook">CPython 审计钩子</a> 过滤出本次解压区域内的<a target="_blank" rel="noopener" href="https://docs.python.org/3.11/library/audit_events.html">文件操作事件</a>，计数过程与后面的性能测试分开。</p>
+<table>
+<thead>
+<tr>
+<th>Python 层观察到的事件</th>
+<th style="text-align:right">旧版</th>
+<th style="text-align:right">新版</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>解压阶段尝试创建目录</td>
+<td style="text-align:right">272</td>
+<td style="text-align:right">272</td>
+</tr>
+<tr>
+<td>以独占创建模式打开文件</td>
+<td style="text-align:right">260</td>
+<td style="text-align:right">260</td>
+</tr>
+<tr>
+<td>创建宿主依赖软链接</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1</td>
+</tr>
+<tr>
+<td>校验阶段打开文件读取</td>
+<td style="text-align:right">261</td>
+<td style="text-align:right">261</td>
+</tr>
+<tr>
+<td>校验阶段扫描目录</td>
+<td style="text-align:right">82</td>
+<td style="text-align:right">82</td>
+</tr>
+</tbody>
+</table>
+<p>解压后只有 40 个真实子目录，为什么会有 272 次创建尝试？同一目录下的每个文件都会再次调用 <code>mkdir</code>。父目录已存在时，<code>exist_ok=True</code> 允许调用成功返回，前面的检查和尝试仍有成本。校验时多出的一次读取也有来由，遍历完 260 个文件后，校验器还会单独打开插件的包描述文件，核对包名、版本和入口。</p>
+<p><strong>这张表里最重要的是两列相同。</strong> 新版仍做同样的校验，也仍要生成同样的文件树。改变的是这些操作要经过的路径。审计事件只能说明 Python 层请求了哪些操作，不能用来计数内核系统调用、跨虚拟机请求或远端 RPC。</p>
+<h2 id="4-为什么持久卷写-2-34-MiB-会等这么久？">4. 为什么持久卷写 2.34 MiB 会等这么久？</h2>
+<p>先看挂载。这个 Pod 用 Kata 运行，分配了 1.25 核 CPU 和 2 GiB 内存。容器内看到的文件系统如下。</p>
+<table>
+<thead>
+<tr>
+<th>存储区域</th>
+<th><code>df -T</code> 显示的类型</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>持久卷</td>
+<td><code>virtiofs</code></td>
+<td>保留跨重启的状态，旧版也在这里展开插件</td>
+</tr>
+<tr>
+<td>系统临时目录</td>
+<td><code>virtiofs</code></td>
+<td>存放临时文件，仍经过虚拟机共享文件系统</td>
+</tr>
+<tr>
+<td>运行时内存卷</td>
+<td><code>tmpfs</code></td>
+<td>存放可重建的运行数据，新版在这里展开插件</td>
+</tr>
+</tbody>
+</table>
+<p>这次检查纠正了两个容易造成误判的直觉。系统临时目录里的文件生命周期短，但仍可能写到共享存储。持久卷在节点上有本地挂载点，背后却可能连接远端存储。我们继续核对了卷的挂载配置，确认这次测试用的持久卷落在节点挂载的 JuiceFS 上。</p>
+<h3 id="小文件会放大每次操作的固定成本">小文件会放大每次操作的固定成本</h3>
+<p>写一个 2 MiB 文件和写 260 个合计 2 MiB 的文件，传输的有效字节数差不多，内核要维护的文件对象数量却差得很远。</p>
+<p>进程打开一个嵌套在多层依赖中的文件时，<a target="_blank" rel="noopener" href="https://docs.kernel.org/filesystems/vfs.html">Linux VFS</a> 要逐段解析路径。目录项缓存（dentry cache）可以加速名字到文件对象的查找，inode 保存类型、权限、大小等元数据。读已有文件时，目录项和文件内容都可能命中缓存。独占创建新文件时，文件系统还得确认名字可用、在父目录增加记录、建立文件对象，最后处理写入与关闭。</p>
+<p>落到这个沙箱里，两个目录的文件操作路径大致如下。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">旧版，展开 260 个文件</span><br><span class="line">  Harness → 客体 Linux VFS → virtiofs → virtqueue → 宿主机文件服务</span><br><span class="line">                                                      ↓</span><br><span class="line">                                            节点上的 JuiceFS 客户端</span><br><span class="line">                                            ├─ 元数据引擎</span><br><span class="line">                                            └─ 数据缓存及对象存储</span><br><span class="line"></span><br><span class="line">新版，展开同样的 260 个文件</span><br><span class="line">  Harness → 客体 Linux VFS → tmpfs → 客体内核管理的内存页</span><br><span class="line"></span><br><span class="line">新版，保留重建所需的一个 .tgz</span><br><span class="line">  Harness → 原来的持久卷路径 → 经过校验的压缩包</span><br></pre></td></tr></table></figure>
+<p><a target="_blank" rel="noopener" href="https://docs.kernel.org/filesystems/virtiofs.html#internals">virtiofs 使用 FUSE 协议</a>。当请求需要交给宿主机处理时，客体将请求放进 virtqueue，宿主端处理后返回结果。底层的 <a target="_blank" rel="noopener" href="https://juicefs.com/docs/community/architecture/">JuiceFS 客户端</a> 又分别管理元数据和文件内容。对于需要等待结果才能继续的操作，跨虚拟机通信、排队、元数据更新和数据写回都可能贡献延迟。</p>
+<p>可以用一个简化的模型理解顺序解压的耗时。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">耗时 ≈ gzip 和 tar 处理时间</span><br><span class="line">     + 顺序执行的文件操作在关键路径上消耗的时间</span><br><span class="line">     + 实际数据读写中无法被缓存或并行隐藏的时间</span><br></pre></td></tr></table></figure>
+<p>这也解释了为什么只看磁盘吞吐量容易走偏。压缩包体积能帮助估计要搬运多少字节，却没告诉我们要创建多少个文件、多少次要等待上一步完成。旧版校验还要把整个目录再走一遍。就算刚写入的内容已经留在页缓存里，按名字查找文件、检查属性、打开文件和遍历目录的工作仍然存在。</p>
+<p>这里要守住证据边界。我们没有采集宿主机 virtqueue 的逐请求延迟，也没有拿到 JuiceFS 元数据引擎的 RPC 追踪。一次 Python 文件操作可能由缓存满足，也可能产生多次底层请求。现有证据可以检验<strong>更换展开目录能省多少时间</strong>，还无法把 23 秒精确分摊给 virtiofs、元数据服务或对象存储。</p>
+<h3 id="为什么选-tmpfs">为什么选 tmpfs</h3>
+<p><a target="_blank" rel="noopener" href="https://docs.kernel.org/filesystems/tmpfs.html">tmpfs</a> 在内核虚拟内存中维护文件，保留普通目录、权限、文件描述符和软链接的语义。解压器仍能按原样写文件，Node.js 仍能沿路径加载依赖，大量小文件操作在客体内部完成。主机导出目录那条路径只需要处理少量归档操作。</p>
+<p>它也有代价。内存压力下，允许交换的 tmpfs 可以换出页面。卸载后内容会丢失。使用 Kubernetes 的 <a target="_blank" rel="noopener" href="https://kubernetes.io/docs/reference/storage/volume-types/#emptydir">内存型 emptyDir</a> 时，文件占用要计入内存预算，同一 Pod 内的容器重启可能保留该卷，Pod 被移除后卷会消失。因此恢复逻辑检查的是文件是否存在、内容是否可信，不能根据“重启过”直接判断缓存状态。</p>
+<h2 id="5-第一组对照，只换解压目标">5. 第一组对照，只换解压目标</h2>
+<p>如果主要开销来自 gzip 或 SHA-256 计算，保持相同 CPU、相同包和相同算法，只换目录，耗时应该接近。这个预测很容易验证。</p>
+<p>我们在原常驻 Pod 里，从同一份签名清单读取 ModSearch 5.10.14，核对签名和压缩包摘要。随后保持压缩包字节不变，交替在两个挂载点的独立空目录调用旧版 Harness 的解压与文件树校验逻辑。每组跑三轮，不复用已展开的目录，不清空节点级缓存。计时不含读包、验签和清理临时目录。</p>
+<table>
+<thead>
+<tr>
+<th>轮次</th>
+<th style="text-align:right">持久卷，解压加校验</th>
+<th style="text-align:right">tmpfs，解压加校验</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td style="text-align:right">24,036.07 ms</td>
+<td style="text-align:right">32.06 ms</td>
+</tr>
+<tr>
+<td>2</td>
+<td style="text-align:right">24,916.50 ms</td>
+<td style="text-align:right">58.43 ms</td>
+</tr>
+<tr>
+<td>3</td>
+<td style="text-align:right">24,361.99 ms</td>
+<td style="text-align:right">27.53 ms</td>
+</tr>
+<tr>
+<td><strong>中位数</strong></td>
+<td style="text-align:right"><strong>24,361.99 ms</strong></td>
+<td style="text-align:right"><strong>32.06 ms</strong></td>
+</tr>
+</tbody>
+</table>
+<p>两个中位数相差约 <strong>760 倍</strong>。还有一条很有用的旁证，删掉测试目录在持久卷上要 4.87～5.55 秒，在 tmpfs 上只要 1～2 毫秒。删除不需要 gzip 解码，也不需要计算文件摘要。它同样慢，进一步支持了大量文件操作拖慢这条路径的判断。</p>
+<p>这组数据也否决了一个看似简单的改法。先在 tmpfs 解压，随后把整个目录搬回持久卷，仍得在持久卷创建 260 个文件。跨挂载点直接调用 <a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man2/rename.2.html"><code>rename(2)</code></a> 还会遇到 <code>EXDEV</code>。改用复制再删除，只是把耗时移到了另一个埋点。</p>
+<p>真正要回答的问题是，<strong>重启后，恢复同一个插件到底需要保存什么？</strong></p>
+<h2 id="6-修复，让持久卷保存原包，让-tmpfs-保存运行目录">6. 修复，让持久卷保存原包，让 tmpfs 保存运行目录</h2>
+<p>已经有一份签名记录，里面固定了插件 ID、包名、版本、目标 DSH 版本、压缩包 SHA-256 和文件树摘要。只要保留这份记录和对应的压缩包，就能在没有网络的情况下重新生成同一棵经过验证的文件树。持久化 260 个解压文件没有给这个恢复过程增加必要信息。</p>
+<p>新版用同一个压缩包摘要关联两份数据。下图按数据的用途和生命周期展示它们之间的关系。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">持久卷    已校验的压缩包</span><br><span class="line">              │ 运行缓存缺失时，重新验签、解压和校验</span><br><span class="line">              ▼</span><br><span class="line">tmpfs     可直接加载的插件及其依赖</span><br><span class="line">              ▲</span><br><span class="line">              │ 各会话通过软链接引用已启用的插件</span><br><span class="line">              │</span><br><span class="line">会话配置  记录本次选择，多个会话共享同一份运行文件</span><br></pre></td></tr></table></figure>
+<h3 id="读路径，先找能直接运行的目录，再找能重建它的包">读路径，先找能直接运行的目录，再找能重建它的包</h3>
+<table>
+<thead>
+<tr>
+<th>找到了什么</th>
+<th>配置阶段如何处理</th>
+<th>需要控制面重新传包吗</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>tmpfs 有完整目录</td>
+<td>复核文件树摘要、宿主链接、包身份和入口，直接复用</td>
+<td>否</td>
+</tr>
+<tr>
+<td>tmpfs 缺失，持久卷有压缩包</td>
+<td>检查普通文件类型、大小上限和包摘要，解压到 tmpfs 后再校验</td>
+<td>否</td>
+</tr>
+<tr>
+<td>两层都缺失</td>
+<td>从临时交付区读取本地包，或用临时链接下载远程包</td>
+<td>本地包需要，远程包由 Harness 下载</td>
+</tr>
+<tr>
+<td>命中的内容损坏</td>
+<td>拒绝候选配置，保留上一个已确认版本</td>
+<td>禁止把校验失败当成未命中自动重试</td>
+</tr>
+</tbody>
+</table>
+<p>控制面下发配置前，会先请 Harness 做一次只读缓存探测。如果探测只检查运行目录，每次丢失 tmpfs，控制面就会重复传包。新版也能核对持久卷里的包，命中后直接返回摘要，等到配置阶段再解压。</p>
+<p>探测结果只用来减少传输。<code>configure</code> 仍然独立验签并复核内容。如果探测后两层缓存都消失了，且临时交付区也没有这个包，沿用原来的缺包回执，控制面只补发本次跳过的缺失包，再试一次配置。这样就复用了原有协议。</p>
+<h3 id="写路径，先验证，再分两次发布">写路径，先验证，再分两次发布</h3>
+<p>下面的伪代码展示了新包从验签到发布的顺序。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br></pre></td><td class="code"><pre><span class="line">verify_signatures(records)</span><br><span class="line">data = read_verified_package(record)     <span class="comment"># 核对归档字节的 SHA-256</span></span><br><span class="line"><span class="keyword">with</span> memory_cache.stage() <span class="keyword">as</span> staged:</span><br><span class="line">    unpack(data, staged)</span><br><span class="line">    link_host_dependencies(staged)</span><br><span class="line">    validate_cache(staged, record)        <span class="comment"># 核对文件树、包名、版本和入口</span></span><br><span class="line">    make_room(staged, protect=active | candidate)</span><br><span class="line">    <span class="keyword">if</span> newly_received:</span><br><span class="line">        archive_cache.atomic_write(package_digest, data)</span><br><span class="line">    memory_cache.publish_by_rename(staged, package_digest)</span><br></pre></td></tr></table></figure>
+<p>为什么要做两次发布？因为两个文件系统要各自完成一次原子替换。</p>
+<ol>
+<li><strong>持久卷发布原包。</strong> 先在归档目录写临时文件，刷新缓冲区并对文件执行 <code>fsync</code>，再用 <code>os.replace</code> 切换到最终包名。写入失败时，本次临时运行目录不会对外生效。</li>
+<li><strong>tmpfs 发布目录。</strong> 解压和验证都在 tmpfs 的临时目录完成，最后在同一挂载点内改名。使用方只会按最终摘要路径加载，不会扫到刚解压了一半的依赖。</li>
+</ol>
+<p>两步之间如果进程退出，持久卷上可能已有完整包，运行目录还没出现。下次按第二级缓存命中处理即可。这里保证的是单个文件或目录发布时的原子可见性。两次改名没有组成跨文件系统事务，<a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man2/fsync.2.html">文件本身的 <code>fsync</code> 也不能单独保证父目录项在断电后一定保留</a>。因此恢复时仍要检查文件存在性和摘要。</p>
+<h3 id="会话恢复，必须赶在-Profile-缓存提前返回之前">会话恢复，必须赶在 Profile 缓存提前返回之前</h3>
+<p>DSH 为每个会话生成 Profile，其中记录本轮启用的插件。Profile 通过软链接指向共享运行目录。<a target="_blank" rel="noopener" href="https://nodejs.org/api/modules.html#package-manager-tips">Node.js 默认沿模块的真实路径解析依赖</a>，因此解压时需要保留标准的依赖布局，让 ModSearch 在通过软链接加载后仍然能找到 <code>undici</code> 和 <code>commander</code>。</p>
+<p>这次改动有个比路径替换更隐蔽的问题。容器重建后，持久化的会话和配置可能还在，运行目录却没了。如果第一条请求是恢复对话，且配置版本没变，旧逻辑可能直接复用 Profile，留下指向空目录的链接。</p>
+<p>Harness 在安装或复用 Profile 前，会先检查运行目录是否就绪。缺失时，在恢复锁内再次检查，只有第一个拿到锁且仍发现缺失的会话执行重建。第二个会话拿到锁后就可以复用结果。这里采用 <a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man2/flock.2.html"><code>flock</code> 排他锁</a> 协调同一沙箱内的进程。恢复期间不使用过期链接，也不会偷偷访问外网。连压缩包也丢了，就需要重新下发配置。</p>
+<h3 id="给缓存留出上限，也给回滚留出空间">给缓存留出上限，也给回滚留出空间</h3>
+<p>这个容器只有 2 GiB 内存。当前实现给<strong>已发布运行目录</strong>设了 256 MiB 预算，按每个条目的实际分配块估算，最少计 4 KiB。新目录发布前优先清理最早写入的闲置版本，保护当前生效和正在验证的版本。仍然放不下时，返回 <code>ASSET_LIMIT</code>，避免为了安装新版本先删掉仍在使用的版本。</p>
+<p>256 MiB 是运行目录的预算。解压临时目录、压缩包缓冲区、Python 和 Node.js 还会消耗额外内存。持久卷上的历史压缩包也需要独立监控容量。取消勾选只改变加载集合，重新启用同一个版本时仍有机会复用缓存。</p>
+<h2 id="7-第二组对照，把新方案增加的成本也算进去">7. 第二组对照，把新方案增加的成本也算进去</h2>
+<p>第一组实验回答了“换目录有没有用”。它没算新方案必须付出的代价，尤其是把压缩包可靠地写进持久卷。于是我们回到同一个常驻 Pod，用独立的临时状态目录交替运行新旧两版 <code>plugins.prepare</code>。每轮都从空缓存开始，读取同一份已交付的压缩包，执行真正的验签、解压和文件校验。</p>
+<table>
+<thead>
+<tr>
+<th>同一常驻 Pod 的测试项目</th>
+<th style="text-align:right">第 1 轮</th>
+<th style="text-align:right">第 2 轮</th>
+<th style="text-align:right">第 3 轮</th>
+<th style="text-align:right">中位数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>v1 首次准备</td>
+<td style="text-align:right">25,669.44 ms</td>
+<td style="text-align:right">24,928.76 ms</td>
+<td style="text-align:right">25,512.15 ms</td>
+<td style="text-align:right"><strong>25,512.15 ms</strong></td>
+</tr>
+<tr>
+<td>v2 首次准备，含归档写入</td>
+<td style="text-align:right">425.48 ms</td>
+<td style="text-align:right">408.67 ms</td>
+<td style="text-align:right">444.78 ms</td>
+<td style="text-align:right"><strong>425.48 ms</strong></td>
+</tr>
+<tr>
+<td>v2 保留运行目录，重新配置</td>
+<td style="text-align:right">137.89 ms</td>
+<td style="text-align:right">188.90 ms</td>
+<td style="text-align:right">153.70 ms</td>
+<td style="text-align:right"><strong>153.70 ms</strong></td>
+</tr>
+<tr>
+<td>v2 清空运行目录，从持久卷恢复</td>
+<td style="text-align:right">227.99 ms</td>
+<td style="text-align:right">212.66 ms</td>
+<td style="text-align:right">190.73 ms</td>
+<td style="text-align:right"><strong>212.66 ms</strong></td>
+</tr>
+</tbody>
+</table>
+<p>新版本保存原包的中位耗时是 228.17 毫秒。这个代价很值得付。它让我们把数百个小文件的创建、遍历和读取移出持久卷，同时保留离线恢复能力。算上这笔开销，首次准备仍然快了约 <strong>60 倍</strong>。</p>
+<p>我们还在开发机做了相同插件的冷启动对照。本地 Docker 卷上，准备耗时中位数从 319.69 毫秒变成 312.33 毫秒，三轮样本的波动大于这点差距。<strong>如果只在开发机测，很可能根本发现不了这个问题。</strong></p>
+<p>性能验证之外，还做了一次故障演练。在真实的 Linux AMD64 DSH 镜像里创建会话并调用 ModSearch 的 <code>read_page</code>，清空临时交付区，销毁容器。保留数据卷，挂一块空 tmpfs 启动新容器，直接恢复原会话。模型请求中仍然有上一轮消息，<code>read_page</code> 成功读到本轮测试页的独立标记，全程没有重新取包。模型和网页由容器内的回环服务模拟，插件、依赖解析和 DSH 进程都实际运行。</p>
+<h2 id="8-最后一组验证，重新创建一个-Agent">8. 最后一组验证，重新创建一个 Agent</h2>
+<p>上线测试镜像后，我们用同一份 ModSearch 5.10.14 重新创建了一个 Agent。两个常驻 Pod 在同一节点，CPU 和内存配额相同，插件压缩包的 SHA-256 一致。新版日志中有 <code>plugins.inbox</code>、<code>plugins.unpack</code> 和 <code>plugins.archive_write</code>，没有任何缓存命中事件。<strong>这次测到的是首次安装。</strong></p>
+<h3 id="Agent-创建各阶段耗时">Agent 创建各阶段耗时</h3>
+<table>
+<thead>
+<tr>
+<th>阶段</th>
+<th style="text-align:right">优化前（v1）</th>
+<th style="text-align:right">优化后（v2）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>创建任务沙箱</td>
+<td style="text-align:right">4.21 秒</td>
+<td style="text-align:right">4.19 秒</td>
+</tr>
+<tr>
+<td>创建常驻沙箱并等待就绪</td>
+<td style="text-align:right">约 8.76 秒</td>
+<td style="text-align:right">约 8.52 秒</td>
+</tr>
+<tr>
+<td>配置下发、缓存探测等</td>
+<td style="text-align:right">约 1.54 秒</td>
+<td style="text-align:right">约 2.17 秒</td>
+</tr>
+<tr>
+<td><strong>Harness 配置及初始化</strong></td>
+<td style="text-align:right"><strong>34.87 秒</strong></td>
+<td style="text-align:right"><strong>8.36 秒</strong></td>
+</tr>
+<tr>
+<td>最终检查及返回</td>
+<td style="text-align:right">约 0.70 秒</td>
+<td style="text-align:right">约 0.47 秒</td>
+</tr>
+<tr>
+<td><strong>服务端可观测耗时</strong></td>
+<td style="text-align:right"><strong>约 50.08 秒</strong></td>
+<td style="text-align:right"><strong>约 23.71 秒</strong></td>
+</tr>
+<tr>
+<td><strong>网关记录的创建接口总耗时</strong></td>
+<td style="text-align:right"><strong>51.453 秒</strong></td>
+<td style="text-align:right"><strong>25.510 秒</strong></td>
+</tr>
+</tbody>
+</table>
+<p>前五行从创建任务沙箱算到控制面返回，按跨服务时间戳估算。最后一行取自网关对同一请求的完整计时，包含上述区间。两行总数不能相加。</p>
+<h3 id="Harness-配置及初始化耗时">Harness 配置及初始化耗时</h3>
+<p>以下数据来自两个常驻容器各自的分阶段计时日志。</p>
+<table>
+<thead>
+<tr>
+<th>埋点</th>
+<th>操作</th>
+<th style="text-align:right">优化前（v1）</th>
+<th style="text-align:right">优化后（v2）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>configure.validate</code></td>
+<td>校验运行配置</td>
+<td style="text-align:right">0.103 秒</td>
+<td style="text-align:right">0.094 秒</td>
+</tr>
+<tr>
+<td><code>plugins.signatures</code></td>
+<td>插件签名验证</td>
+<td style="text-align:right">0.269 秒</td>
+<td style="text-align:right">0.220 秒</td>
+</tr>
+<tr>
+<td><code>plugins.inbox</code></td>
+<td>读取已下发的插件压缩包</td>
+<td style="text-align:right">0.003 秒</td>
+<td style="text-align:right">0.002 秒</td>
+</tr>
+<tr>
+<td><strong><code>plugins.unpack</code></strong></td>
+<td><strong>解压插件</strong></td>
+<td style="text-align:right"><strong>23.042 秒</strong></td>
+<td style="text-align:right"><strong>0.025 秒</strong></td>
+</tr>
+<tr>
+<td><strong><code>plugins.validate</code></strong></td>
+<td><strong>校验插件文件树</strong></td>
+<td style="text-align:right"><strong>2.800 秒</strong></td>
+<td style="text-align:right"><strong>0.008 秒</strong></td>
+</tr>
+<tr>
+<td><code>plugins.archive_write</code></td>
+<td>持久化压缩包</td>
+<td style="text-align:right">无此步骤</td>
+<td style="text-align:right">0.191 秒</td>
+</tr>
+<tr>
+<td><code>dsh.prewarm</code></td>
+<td>DSH 进程预热</td>
+<td style="text-align:right">7.757 秒</td>
+<td style="text-align:right">7.062 秒</td>
+</tr>
+<tr>
+<td>其他</td>
+<td>状态持久化、阶段间开销等</td>
+<td style="text-align:right">约 0.893 秒</td>
+<td style="text-align:right">约 0.759 秒</td>
+</tr>
+<tr>
+<td><strong><code>configure.total</code></strong></td>
+<td><strong>配置及初始化合计</strong></td>
+<td style="text-align:right"><strong>34.866 秒</strong></td>
+<td style="text-align:right"><strong>8.360 秒</strong></td>
+</tr>
+</tbody>
+</table>
+<p>把 <code>plugins.prepare</code> 单独拿出来看，两次真实创建分别用了 <strong>26.215 秒和 0.450 秒</strong>，包含表中的插件子阶段。将它从接口总时间中扣掉，可以做一个很直观的交叉检查。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">v1 其余耗时 = 51.453 − 26.215 ≈ 25.238 秒</span><br><span class="line">v2 其余耗时 = 25.510 −  0.450 ≈ 25.060 秒</span><br></pre></td></tr></table></figure>
+<p>接口总耗时缩短了 <strong>25.943 秒（50.42%）</strong>，其中插件准备缩短了约 <strong>25.765 秒</strong>。其他环节合计只差约 0.18 秒。两次请求都返回 HTTP 201。前面的受控实验和这次真实创建指向了同一个解释。</p>
+<p>这也是为什么同一次优化能同时出现三个看起来相差很大的数字。<strong>760 倍</strong>对应解压与文件校验，<strong>60 倍</strong>对应受控实验中包含验签和写包的插件准备，<strong>50.42%</strong> 对应两次真实创建接口的耗时降幅。三轮局部实验和一对创建请求足以展示这次现象，还不能外推到集群的 P95 或所有插件组合。</p>
+<h2 id="9-再往下优化，先看剩下的-25-秒">9. 再往下优化，先看剩下的 25 秒</h2>
+<p>在新版这次真实创建里，即使凭空省掉剩下的全部插件准备时间，也只能再节省约 0.45 秒。现在更值得关注的是两个沙箱的创建和等待，合计约 12.71 秒，以及 7.06 秒的 DSH 预热。下一轮可以先把“Pod 已经 Ready”和“控制面观察到 Ready”分开计时，再拆出 Node.js 启动、依赖加载与插件注册的耗时。</p>
+<p>回头看，最有用的排查动作，是把一个看起来很自然的设计选择翻出来重新问了一次。我们最初把解压目录放在持久卷上，是为了重启后不用再下载。但要满足这个目标，真正需要留下的只有 621 KiB 的压缩包和能验证它的签名记录。<strong>运行时需要一棵文件树，重启时只需要能重建这棵树。</strong> 两个需求分开后，性能和恢复能力就能同时保住。</p>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/21/2026-12-21-dsh-plugin-cache-performance/">https://roger-lv.github.io/2026/12/21/2026-12-21-dsh-plugin-cache-performance/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Kata/">Kata</a><a class="post-meta__tags" href="/tags/JuiceFS/">JuiceFS</a><a class="post-meta__tags" href="/tags/Agent%E6%B2%99%E7%9B%92/">Agent沙盒</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/21/2026-12-21-postgresql-on-conflict-returning/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">PostgreSQL 的 ON CONFLICT 跳过插入后，为什么查不到 ID？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/08/27/2026-08-27-%E4%BB%8E%E5%86%AF%E8%AF%BA%E4%BE%9D%E6%9B%BC%E5%88%B0Agent%E6%B2%99%E7%AE%B1%E8%99%9A%E6%8B%9F%E5%8C%96%E9%9A%94%E7%A6%BB%E6%8A%80%E6%9C%AF%E6%A0%88%E6%8B%86%E8%A7%A3/"><time class="post-index-label" datetime="2026-08-26T16:00:00.000Z">2026-08-27</time><span class="post-index-title">从冯·诺依曼到 Agent 沙箱:虚拟化隔离技术栈的一次完整拆解</span></a></li><li><a class="post-index-row" href="/2026/11/05/2026-11-05-%E4%BB%8Ekubelet%E5%88%B0%E6%B2%99%E7%9B%92%E9%AB%98%E7%BA%A7%E8%BF%90%E8%A1%8C%E6%97%B6%E4%B8%8E%E4%BD%8E%E7%BA%A7%E8%BF%90%E8%A1%8C%E6%97%B6%E7%9A%84%E6%98%A0%E5%B0%84%E5%85%A8%E6%99%AF/"><time class="post-index-label" datetime="2026-11-04T16:00:00.000Z">2026-11-05</time><span class="post-index-title">从 kubelet 到沙盒：高级运行时与低级运行时的映射全景</span></a></li><li><a class="post-index-row" href="/2026/11/06/2026-11-06-%E5%AE%B9%E5%99%A8%E5%88%B0%E5%BA%95%E6%9C%89%E6%B2%A1%E6%9C%89%E5%86%85%E6%A0%B8%E6%8B%86%E8%A7%A3Docker-Kata-Firecracker%E7%9A%84%E5%86%85%E6%A0%B8%E8%BE%B9%E7%95%8C/"><time class="post-index-label" datetime="2026-11-05T16:00:00.000Z">2026-11-06</time><span class="post-index-title">容器到底有没有内核？——拆解 Docker、Kata、Firecracker 的内核边界</span></a></li><li><a class="post-index-row" href="/2026/10/22/2026-10-22-%E5%85%B7%E8%BA%AB%E6%99%BA%E8%83%BD%E8%AE%AD%E7%BB%83%E5%AD%98%E5%82%A8%E4%B8%8E%E6%95%B0%E6%8D%AE%E7%AE%A1%E7%BA%BFJuiceFS-Lance%E6%B7%B1%E5%BA%A6%E5%AE%9E%E8%B7%B5/"><time class="post-index-label" datetime="2026-10-21T16:00:00.000Z">2026-10-22</time><span class="post-index-title">具身智能训练存储与数据管线:JuiceFS + Lance 深度实践</span></a></li><li><a class="post-index-row" href="/2026/11/05/2026-11-05-%E4%BB%8EK8s%E5%88%B0AI-Infra%E8%B7%A8%E8%B6%8A%E4%BA%94%E9%81%93%E6%8A%80%E6%9C%AF%E9%B8%BF%E6%B2%9F/"><time class="post-index-label" datetime="2026-11-04T16:00:00.000Z">2026-11-05</time><span class="post-index-title">从 K8s 到 AI Infra：跨越五道技术鸿沟</span></a></li><li><a class="post-index-row" href="/2026/11/05/2026-11-05-%E5%88%86%E5%B8%83%E5%BC%8F%E5%AD%98%E5%82%A8%E7%89%A9%E7%90%86%E5%AD%A6%E5%AF%B9%E8%B1%A1%E5%AD%98%E5%82%A8%E5%B9%B6%E8%A1%8C%E6%96%87%E4%BB%B6%E7%B3%BB%E7%BB%9F%E4%B8%8ECheckpoint%E9%A3%8E%E6%9A%B4/"><time class="post-index-label" datetime="2026-11-04T16:00:00.000Z">2026-11-05</time><span class="post-index-title">分布式存储物理学：对象存储、POSIX 并行文件系统与 Checkpoint 存储风暴</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E5%85%88%E6%8A%8A-53-%E7%A7%92%E6%8B%86%E5%BC%80"><span class="toc-text">1. 先把 53 秒拆开</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-Profiling-%E7%9A%84%E7%AC%AC%E4%B8%80%E6%AD%A5%EF%BC%8C%E7%BB%99%E3%80%8C%E5%AE%89%E8%A3%85%E6%8F%92%E4%BB%B6%E3%80%8D%E5%88%92%E6%B8%85%E8%BE%B9%E7%95%8C"><span class="toc-text">2. Profiling 的第一步，给「安装插件」划清边界</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E7%9C%8B%E8%B5%B7%E6%9D%A5%E5%8F%AA%E5%86%99%E4%B8%80%E4%B8%AA%E5%8C%85%EF%BC%8C%E5%AE%9E%E9%99%85%E4%B8%8A%E5%81%9A%E4%BA%86%E5%A4%9A%E5%B0%91%E4%BA%8B%EF%BC%9F"><span class="toc-text">3. 看起来只写一个包，实际上做了多少事？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E4%B8%BA%E4%BB%80%E4%B9%88%E6%8C%81%E4%B9%85%E5%8D%B7%E5%86%99-2-34-MiB-%E4%BC%9A%E7%AD%89%E8%BF%99%E4%B9%88%E4%B9%85%EF%BC%9F"><span class="toc-text">4. 为什么持久卷写 2.34 MiB 会等这么久？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%B0%8F%E6%96%87%E4%BB%B6%E4%BC%9A%E6%94%BE%E5%A4%A7%E6%AF%8F%E6%AC%A1%E6%93%8D%E4%BD%9C%E7%9A%84%E5%9B%BA%E5%AE%9A%E6%88%90%E6%9C%AC"><span class="toc-text">小文件会放大每次操作的固定成本</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%B8%BA%E4%BB%80%E4%B9%88%E9%80%89-tmpfs"><span class="toc-text">为什么选 tmpfs</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E7%AC%AC%E4%B8%80%E7%BB%84%E5%AF%B9%E7%85%A7%EF%BC%8C%E5%8F%AA%E6%8D%A2%E8%A7%A3%E5%8E%8B%E7%9B%AE%E6%A0%87"><span class="toc-text">5. 第一组对照，只换解压目标</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E4%BF%AE%E5%A4%8D%EF%BC%8C%E8%AE%A9%E6%8C%81%E4%B9%85%E5%8D%B7%E4%BF%9D%E5%AD%98%E5%8E%9F%E5%8C%85%EF%BC%8C%E8%AE%A9-tmpfs-%E4%BF%9D%E5%AD%98%E8%BF%90%E8%A1%8C%E7%9B%AE%E5%BD%95"><span class="toc-text">6. 修复，让持久卷保存原包，让 tmpfs 保存运行目录</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E8%AF%BB%E8%B7%AF%E5%BE%84%EF%BC%8C%E5%85%88%E6%89%BE%E8%83%BD%E7%9B%B4%E6%8E%A5%E8%BF%90%E8%A1%8C%E7%9A%84%E7%9B%AE%E5%BD%95%EF%BC%8C%E5%86%8D%E6%89%BE%E8%83%BD%E9%87%8D%E5%BB%BA%E5%AE%83%E7%9A%84%E5%8C%85"><span class="toc-text">读路径，先找能直接运行的目录，再找能重建它的包</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%86%99%E8%B7%AF%E5%BE%84%EF%BC%8C%E5%85%88%E9%AA%8C%E8%AF%81%EF%BC%8C%E5%86%8D%E5%88%86%E4%B8%A4%E6%AC%A1%E5%8F%91%E5%B8%83"><span class="toc-text">写路径，先验证，再分两次发布</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%BC%9A%E8%AF%9D%E6%81%A2%E5%A4%8D%EF%BC%8C%E5%BF%85%E9%A1%BB%E8%B5%B6%E5%9C%A8-Profile-%E7%BC%93%E5%AD%98%E6%8F%90%E5%89%8D%E8%BF%94%E5%9B%9E%E4%B9%8B%E5%89%8D"><span class="toc-text">会话恢复，必须赶在 Profile 缓存提前返回之前</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%BB%99%E7%BC%93%E5%AD%98%E7%95%99%E5%87%BA%E4%B8%8A%E9%99%90%EF%BC%8C%E4%B9%9F%E7%BB%99%E5%9B%9E%E6%BB%9A%E7%95%99%E5%87%BA%E7%A9%BA%E9%97%B4"><span class="toc-text">给缓存留出上限，也给回滚留出空间</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E7%AC%AC%E4%BA%8C%E7%BB%84%E5%AF%B9%E7%85%A7%EF%BC%8C%E6%8A%8A%E6%96%B0%E6%96%B9%E6%A1%88%E5%A2%9E%E5%8A%A0%E7%9A%84%E6%88%90%E6%9C%AC%E4%B9%9F%E7%AE%97%E8%BF%9B%E5%8E%BB"><span class="toc-text">7. 第二组对照，把新方案增加的成本也算进去</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-%E6%9C%80%E5%90%8E%E4%B8%80%E7%BB%84%E9%AA%8C%E8%AF%81%EF%BC%8C%E9%87%8D%E6%96%B0%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA-Agent"><span class="toc-text">8. 最后一组验证，重新创建一个 Agent</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#Agent-%E5%88%9B%E5%BB%BA%E5%90%84%E9%98%B6%E6%AE%B5%E8%80%97%E6%97%B6"><span class="toc-text">Agent 创建各阶段耗时</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#Harness-%E9%85%8D%E7%BD%AE%E5%8F%8A%E5%88%9D%E5%A7%8B%E5%8C%96%E8%80%97%E6%97%B6"><span class="toc-text">Harness 配置及初始化耗时</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#9-%E5%86%8D%E5%BE%80%E4%B8%8B%E4%BC%98%E5%8C%96%EF%BC%8C%E5%85%88%E7%9C%8B%E5%89%A9%E4%B8%8B%E7%9A%84-25-%E7%A7%92"><span class="toc-text">9. 再往下优化，先看剩下的 25 秒</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=789b8506bc"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
