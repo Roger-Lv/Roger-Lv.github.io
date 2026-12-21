@@ -7,12 +7,19 @@ const decode = require('entities').decodeHTML
 const catalog = JSON.parse(
   fs.readFileSync(path.join(hexo.source_dir, '_data/article-figures.json'), 'utf8'),
 )
+const durationFigure = require('../lib/duration-figure')
 const figures = new Map()
 
 function markup(id) {
   if (figures.has(id)) return figures.get(id)
   const file = path.join(hexo.source_dir, 'figures', id + '.json')
-  const { title, steps } = JSON.parse(fs.readFileSync(file, 'utf8'))
+  const model = JSON.parse(fs.readFileSync(file, 'utf8'))
+  if (model.kind === 'durations') {
+    const chart = durationFigure(model)
+    figures.set(id, chart)
+    return chart
+  }
+  const { title, steps } = model
   const list = steps
     .map((s) => '<li><strong>' + escapeHTML(s.title) + '</strong>。' + escapeHTML(s.text) + '</li>')
     .join('')
@@ -43,7 +50,7 @@ hexo.extend.filter.register(
       .normalize('NFC')
     const entries = catalog[key]
     if (!entries) return content
-    return content.replace(
+    const rendered = content.replace(
       /(<article\b[^>]*\bid="article-container"[^>]*>)([\s\S]*?)(<\/article>)/,
       (_, open, body, close) => {
         const positions = new Map()
@@ -63,6 +70,8 @@ hexo.extend.filter.register(
         return open + body + '<script defer src="/js/path-figure.js"></script>' + close
       },
     )
+    if (!rendered.includes('class="duration-figure"')) return rendered
+    return rendered.replace('</head>', '<link rel="stylesheet" href="/css/duration-figure.css"></head>')
   },
   30,
 )
