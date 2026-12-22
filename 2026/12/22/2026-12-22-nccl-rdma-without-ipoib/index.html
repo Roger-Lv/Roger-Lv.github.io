@@ -1,0 +1,505 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>Pod 里没有 ib0，NCCL 怎么用 RDMA 传梯度？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="跟踪两个训练 Pod 之间的一次连接，看看 NCCL 怎样用 eth0 交换连接参数、用原生 InfiniBand 传输张量，以及如何从日志验证实际的数据路径。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Pod 里没有 ib0，NCCL 怎么用 RDMA 传梯度？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/22/2026-12-22-nccl-rdma-without-ipoib/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="跟踪两个训练 Pod 之间的一次连接，看看 NCCL 怎样用 eth0 交换连接参数、用原生 InfiniBand 传输张量，以及如何从日志验证实际的数据路径。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-22T07:54:00.000Z">
+<meta property="article:modified_time" content="2026-12-22T07:54:48.805Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="NCCL">
+<meta property="article:tag" content="RDMA">
+<meta property="article:tag" content="Kubernetes">
+<meta property="article:tag" content="InfiniBand">
+<meta property="article:tag" content="IPoIB">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "Pod 里没有 ib0，NCCL 怎么用 RDMA 传梯度？",
+  "url": "https://roger-lv.github.io/2026/12/22/2026-12-22-nccl-rdma-without-ipoib/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-22T07:54:00.000Z",
+  "dateModified": "2026-12-22T07:54:48.805Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/22/2026-12-22-nccl-rdma-without-ipoib/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'Pod 里没有 ib0，NCCL 怎么用 RDMA 传梯度？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">404</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">545</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">Pod 里没有 ib0，NCCL 怎么用 RDMA 传梯度？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">Pod 里没有 ib0，NCCL 怎么用 RDMA 传梯度？</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-22T07:54:00.000Z" title="Published 2026-12-22 15:54:00">2026-12-22</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>在两个节点上各启动一个训练 Pod。进入容器，执行 <code>ip -br addr</code>，只看到回环接口和一张普通网卡。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">lo     UNKNOWN    127.0.0.1/8</span><br><span class="line">eth0   UP         10.244.1.11/24</span><br></pre></td></tr></table></figure>
+<p>再看 NCCL 日志，却发现同一行里出现了两张网卡的名字。下面是简化的示例。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">NET/IB : Using [0]mlx5_0:1/IB ... OOB eth0:10.244.1.11</span><br></pre></td></tr></table></figure>
+<p>梯度到底走哪张网卡？既然 Pod 连二网 IP 都没有，<code>mlx5_0</code> 又怎么知道该发给谁？</p>
+<p>答案藏在 <strong>OOB</strong> 这三个字母里。OOB 是 Out-of-Band，意为带外通信。NCCL 可以先通过 <code>eth0</code> 上的 TCP 连接，让对端进程告诉自己 IB 端口和队列的编号。两边把这些编号配置进网卡，后续就能通过 InfiniBand 传输张量。</p>
+<p>接下来，我们跟踪一次跨节点 AllReduce 中从 A 到 B 的一条连接。AllReduce 会把多个进程的张量按指定操作合并，并让每个进程得到相同结果。真实训练可能同时使用多个通道、网卡和队列，这里先看一条。</p>
+<blockquote>
+<p><strong>阅读范围</strong>　本文按 PyTorch v2.7.0 和 NCCL v2.26.2-1 的源码讲解，假设两端位于同一原生 InfiniBand 子网，使用 NCCL 内置 IB 后端和默认 Socket Bootstrap。地址、日志和队列编号均为示例。RoCE、第三方网络插件以及使用 IP 寻址的 RDMA CM 应用需要单独分析。</p>
+</blockquote>
+<h2 id="1-先分清两张网和两种接口">1. 先分清两张网和两种接口</h2>
+<p>训练集群常把管理、业务使用的网络叫作“一网”，把额外建设的高速计算网络叫作“二网”。这两个名称由集群运维团队约定。本文假设普通 Pod 网络由主 CNI 插件配置，底层走以太网，二网采用 InfiniBand（IB）。</p>
+<p>一张物理 IB 网卡也叫 HCA。Linux 提供两种常见方式使用它。</p>
+<table>
+<thead>
+<tr>
+<th>想做什么</th>
+<th>应用使用的接口</th>
+<th>常见名称</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>用 SSH、HTTP 或普通 TCP 访问 IB 上的 IP 地址</td>
+<td>IP over InfiniBand，简称 IPoIB</td>
+<td>Linux 网络接口 <code>ib0</code></td>
+</tr>
+<tr>
+<td>让网卡访问已注册的内存，执行远程直接内存访问（RDMA）</td>
+<td>用户态 Verbs API，由 <code>libibverbs</code> 提供</td>
+<td>RDMA 设备 <code>mlx5_0</code>，字符设备如 <code>/dev/infiniband/uverbs0</code></td>
+</tr>
+</tbody>
+</table>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TB
+    A[&quot;普通 TCP 应用&quot;] --&gt; B[&quot;Socket 和 TCP&#x2F;IP&quot;]
+    B --&gt; C[&quot;IPoIB 接口 ib0&quot;]
+    C --&gt; D[&quot;物理 IB 网卡&quot;]
+    E[&quot;NCCL 内置 IB 后端&quot;] --&gt; F[&quot;libibverbs&quot;]
+    F --&gt; G[&quot;RDMA 设备 mlx5_0&quot;]
+    G --&gt; D</pre></div>
+<p><code>ip addr</code> 列出当前网络命名空间里的 IP 接口。要看 Verbs 能用哪些设备，可以执行 <code>ibv_devices</code>。两条命令回答的问题不同。</p>
+<p>在 Linux RDMA 子系统使用 <code>shared</code> 模式时，多个网络命名空间可以看见同一个 RDMA 设备。管理员还需要通过设备插件等机制给容器分配相应的字符设备和访问权限，镜像里也要有匹配的用户态驱动。这样，即使宿主机的 <code>ib0</code> 留在宿主机网络命名空间，Pod 里的进程仍有机会打开 <code>mlx5_0</code>。</p>
+<p>参考 <a target="_blank" rel="noopener" href="https://docs.kernel.org/infiniband/ipoib.html">Linux IPoIB 驱动文档</a>、<a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man8/rdma-system.8.html">RDMA 网络命名空间手册</a>和 <a target="_blank" rel="noopener" href="https://github.com/Mellanox/k8s-rdma-shared-dev-plugin">RDMA Shared Device Plugin</a>。</p>
+<h2 id="2-用两个-Pod-看懂三种编号">2. 用两个 Pod 看懂三种编号</h2>
+<p>假设一个 Pod 运行一个训练进程。进程在通信组中的编号叫作 Rank。</p>
+<table>
+<thead>
+<tr>
+<th>信息</th>
+<th>Pod A</th>
+<th>Pod B</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Rank</td>
+<td>0</td>
+<td>1</td>
+</tr>
+<tr>
+<td>普通 Pod IP</td>
+<td>10.244.1.11</td>
+<td>10.244.2.12</td>
+</tr>
+<tr>
+<td>Pod 中的 IPoIB 接口</td>
+<td>无</td>
+<td>无</td>
+</tr>
+<tr>
+<td>本机 RDMA 设备及端口</td>
+<td>mlx5_0 端口 1</td>
+<td>mlx5_0 端口 1</td>
+</tr>
+<tr>
+<td>IB 端口的 LID</td>
+<td>11</td>
+<td>12</td>
+</tr>
+<tr>
+<td>本次连接创建的 QPN</td>
+<td>1001</td>
+<td>2001</td>
+</tr>
+</tbody>
+</table>
+<p>注意两边都叫 <code>mlx5_0</code>。这个名字只在本机有意义。真正跨机器使用的是后两行。</p>
+<ul>
+<li><strong>LID（Local Identifier）</strong> 由 IB 子网管理器分配。同一子网内，交换机根据目标 LID 将包转发到相应端口。</li>
+<li><strong>QP（Queue Pair）</strong> 是网卡上的通信端点，包含发送队列和接收队列。一张网卡可以有很多 QP。</li>
+<li><strong>QPN（Queue Pair Number）</strong> 标识一个 QP。数据到达目标网卡后，网卡根据目标 QPN 找到对应队列。</li>
+</ul>
+<p>可以暂时把 LID 和 QPN 类比为 IP 和端口号。这个类比只帮助理解寻址，QP 还保存了可靠传输所需的状态。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TB
+    subgraph A[&quot;节点 A&quot;]
+        PA[&quot;Rank 0&quot;] --&gt; EA[&quot;eth0 · 10.244.1.11&quot;]
+        PA --&gt; QA[&quot;QP 1001 · LID 11&quot;]
+    end
+    subgraph B[&quot;节点 B&quot;]
+        PB[&quot;Rank 1&quot;] --&gt; EB[&quot;eth0 · 10.244.2.12&quot;]
+        PB --&gt; QB[&quot;QP 2001 · LID 12&quot;]
+    end
+    EA &lt;--&gt;|TCP 交换连接参数| EB
+    QA --&gt;|IB 传输张量| QB</pre></div>
+<p>现在只剩一个关键问题。A 知道 B 的 Pod IP，凭什么知道 B 创建的是 QP 2001？<strong>这个编号由 B 创建 QP 后主动发给 A，无法根据 Pod IP 计算出来。</strong></p>
+<h2 id="3-源码追踪，从-Rank-1-到-QP-2001">3. 源码追踪，从 Rank 1 到 QP 2001</h2>
+<p>下面按信息传递的先后顺序阅读源码。图中省略了异步轮询、代理线程和多设备协商。代码块中的赋值摘自对应版本，标为伪代码的部分用于串联调用关系。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant A as Rank 0
+    participant S as PyTorch Store
+    participant B as Rank 1
+    A-&gt;&gt;S: 写入 ncclUniqueId
+    B-&gt;&gt;S: 读取 ncclUniqueId
+    A-&gt;&gt;B: Bootstrap 收集各 Rank 地址
+    B-&gt;&gt;B: IB 后端监听 TCP 端口
+    B-&gt;&gt;A: Bootstrap 传递监听地址
+    A-&gt;&gt;B: 连接 10.244.2.12 的握手端口
+    A-&gt;&gt;A: 创建 QP 1001
+    A-&gt;&gt;B: TCP 发送 LID 11 和 QPN 1001
+    B-&gt;&gt;B: 创建并配置 QP 2001
+    B-&gt;&gt;A: TCP 返回 LID 12 和 QPN 2001
+    A-&gt;&gt;A: 配置 QP 1001 并确认就绪
+    B-&gt;&gt;A: 通知可写入的接收缓冲区
+    A-&gt;&gt;B: 通过 IB 执行 RDMA Write</pre></div>
+<h3 id="3-1-PyTorch-先让进程加入同一个通信组">3.1 PyTorch 先让进程加入同一个通信组</h3>
+<p>在常见的单根初始化路径中，PyTorch 调用 <code>ncclGetUniqueId</code> 获取初始化标识，再通过 <code>broadcastUniqueNCCLID</code> 分发。使用 TCPStore 时，其他进程可以通过普通 Pod 网络读到这个值。</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 伪代码，合并了两个调用位置</span></span><br><span class="line"><span class="keyword">if</span> (rank == <span class="number">0</span>) &#123;</span><br><span class="line">    <span class="built_in">ncclGetUniqueId</span>(&amp;id);</span><br><span class="line">    store-&gt;<span class="built_in">set</span>(key, <span class="built_in">serialize</span>(id));</span><br><span class="line">&#125; <span class="keyword">else</span> &#123;</span><br><span class="line">    id = <span class="built_in">deserialize</span>(store-&gt;<span class="built_in">get</span>(key));</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>源码见 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.7.0/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp#L2814-L2819">PyTorch 创建 ID</a>和 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.7.0/torch/csrc/distributed/c10d/ProcessGroupNCCL.cpp#L2483-L2516">Store 的写入与读取</a>。</p>
+<p>接下来，NCCL 用这个 ID 启动 Bootstrap，也就是让各个 Rank 建立最初的联系。每个 Rank 创建监听 Socket，把自己的地址放入 <code>peerP2pAddresses[rank]</code>。随后 <code>ringAllInfo</code> 借助 <code>bootstrapAllGather</code> 收集所有 Rank 的地址。</p>
+<p>源码见 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/bootstrap.cc#L726-L751">bootstrap.cc 的监听与地址收集</a>和 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/bootstrap.cc#L862-L885">按 Rank 查找地址并连接</a>。</p>
+<p><strong>到这里，A 可以按 Rank 编号给 B 发控制消息。B 的 RDMA 队列号还没有传过来。</strong></p>
+<h3 id="3-2-NCCL-分开选择-IP-接口和-RDMA-设备">3.2 NCCL 分开选择 IP 接口和 RDMA 设备</h3>
+<p>打开 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/transport/net_ib.cc#L575-L620">net_ib.cc 的设备发现逻辑</a>，可以看到两组调用。</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 伪代码，略去错误处理和设备遍历</span></span><br><span class="line"><span class="built_in">ncclFindInterfaces</span>(ncclIbIfName, &amp;ncclIbIfAddr, MAX_IF_NAME_SIZE, <span class="number">1</span>);</span><br><span class="line"></span><br><span class="line"><span class="built_in">wrap_ibv_get_device_list</span>(&amp;devices, &amp;nIbDevs);</span><br><span class="line"><span class="comment">// 打开设备获得 context 后查询端口</span></span><br><span class="line"><span class="built_in">wrap_ibv_query_port</span>(context, port_num, &amp;portAttr);</span><br></pre></td></tr></table></figure>
+<p>第一组找能开 Socket 的 IP 接口。第二组通过 Verbs 枚举设备、查询端口。变量名 <code>ncclIbIfAddr</code> 容易让人误以为它必须是 IB 二网地址。顺着赋值往回看，它来自 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/misc/socket.cc#L353-L362">IP 接口选择函数</a>。</p>
+<p>因此，可以在两个 Pod 中分别设置同样的环境变量。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">export</span> NCCL_SOCKET_IFNAME=<span class="string">&#x27;=eth0&#x27;</span></span><br><span class="line"><span class="built_in">export</span> NCCL_IB_HCA=<span class="string">&#x27;=mlx5_0:1&#x27;</span></span><br></pre></td></tr></table></figure>
+<p>前者选择 Socket 接口，后者筛选 HCA 和端口。值开头的 <code>=</code> 表示精确匹配。这里限定一个端口是为了方便观察，多网卡生产任务照抄可能损失带宽。</p>
+<h3 id="3-3-第一轮交换，B-告诉-A-去哪里握手">3.3 第一轮交换，B 告诉 A 去哪里握手</h3>
+<p>接收端 B 调用 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/transport/net_ib.cc#L1171-L1185">ncclIbListen</a>。函数名里有 IB，内部却创建了 TCP 监听 Socket。</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 伪代码</span></span><br><span class="line"><span class="built_in">ncclSocketInit</span>(&amp;comm-&gt;sock, &amp;ncclIbIfAddr, ...);</span><br><span class="line"><span class="built_in">ncclSocketListen</span>(&amp;comm-&gt;sock);</span><br><span class="line"><span class="built_in">ncclSocketGetAddr</span>(&amp;comm-&gt;sock, &amp;handle-&gt;connectAddr);</span><br></pre></td></tr></table></figure>
+<p>假设 B 得到 <code>10.244.2.12:45678</code>。A 怎么知道这个临时端口？跟着 <code>handle</code> 看三个位置。</p>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/transport/net.cc#L675-L685">net.cc</a> 调用后端的 <code>listen</code>，把包含监听地址的句柄写入响应缓冲区。</li>
+<li><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/transport.cc#L147-L172">transport.cc</a> 用 <code>bootstrapSend</code> 和 <code>bootstrapRecv</code> 在对应的 Rank 之间交换连接信息。</li>
+<li>A 的 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/transport/net_ib.cc#L1215-L1225">ncclIbConnect</a> 读取 <code>handle-&gt;connectAddr</code> 并发起 TCP 连接。B 调用 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/transport/net_ib.cc#L1515-L1525">ncclSocketAccept</a> 接受连接。</li>
+</ol>
+<p>这解释了一个常见故障。<strong>能连通 TCPStore 的 29500 端口，只能说明 Store 可达。</strong> NCCL 还会使用其他监听端口，Pod 之间的网络策略也需要允许这些连接。</p>
+<h3 id="3-4-第二轮交换，B-告诉-A-自己的队列编号">3.4 第二轮交换，B 告诉 A 自己的队列编号</h3>
+<p>现在 A 和 B 已经有一条 TCP 连接。NCCL 创建可靠连接模式的 QP，类型为 <code>IBV_QPT_RC</code>。在 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/transport/net_ib.cc#L1281-L1308">net_ib.cc 构造连接元数据的代码</a>里，可以看到这些赋值。</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">meta.qpInfo[q].qpn = comm-&gt;base.qps[q].qp-&gt;qp_num;</span><br><span class="line">devInfo-&gt;mtu = ibDev-&gt;portAttr.active_mtu;</span><br><span class="line">devInfo-&gt;lid = ibDev-&gt;portAttr.lid;</span><br><span class="line">devInfo-&gt;fifoRkey = commDev-&gt;fifoMr-&gt;rkey;</span><br></pre></td></tr></table></figure>
+<p>第一行读取新建的 QP 编号，第三行读取 IB 端口的 LID。元数据还包含全局标识 GID、最大传输单元 MTU 和控制队列的内存访问信息。</p>
+<p>发送端把元数据放进缓冲区，再调用 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/transport/net_ib.cc#L1350-L1366">ncclSocketProgress</a> 推进发送和接收。接收端也会<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/transport/net_ib.cc#L1696-L1724">填入自己创建的 QPN 并发回元数据</a>。</p>
+<table>
+<thead>
+<tr>
+<th>A 在什么时刻</th>
+<th>A 已经知道什么</th>
+<th>下一步能做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Bootstrap 完成</td>
+<td>Rank 1 的控制通信地址</td>
+<td>向 Rank 1 交换连接句柄</td>
+</tr>
+<tr>
+<td>收到 B 的句柄</td>
+<td>B 正监听 <code>10.244.2.12:45678</code></td>
+<td>建立 TCP 握手连接</td>
+</tr>
+<tr>
+<td>收到 B 的 IB 元数据</td>
+<td>B 的 LID 为 12，QPN 为 2001</td>
+<td>配置本地 QP 的目标</td>
+</tr>
+</tbody>
+</table>
+<p>这就是两轮交换各自解决的问题。第一轮找到能接电话的人，第二轮由接电话的人给出具体的收货地址。</p>
+<h3 id="3-5-把远端地址写入本地-QP">3.5 把远端地址写入本地 QP</h3>
+<p>打开 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/transport/net_ib.cc#L1112-L1155">ncclIbRtrQp</a>。对于同一原生 IB 子网，关键赋值如下。</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line">qpAttr.qp_state = IBV_QPS_RTR;</span><br><span class="line">qpAttr.dest_qp_num = dest_qp_num;</span><br><span class="line"><span class="comment">// 同一 IB 子网分支</span></span><br><span class="line">qpAttr.ah_attr.is_global = <span class="number">0</span>;</span><br><span class="line">qpAttr.ah_attr.dlid = info-&gt;lid;</span><br></pre></td></tr></table></figure>
+<p>代入例子，A 把目标 QPN 设为 2001，把目标 LID 设为 12。NCCL 通过 Verbs 修改本地 QP 属性，并<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/transport/net_ib.cc#L1413-L1416">依次调用 ncclIbRtrQp 和 ncclIbRtsQp</a>。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>stateDiagram-v2
+    [*] --&gt; RESET
+    RESET --&gt; INIT: 配置本地端口与权限
+    INIT --&gt; RTR: 写入目标 LID 与 QPN
+    RTR --&gt; RTS: 配置发送与重试参数
+    RTS --&gt; ERROR: 传输异常
+    RTS --&gt; [*]: 销毁队列</pre></div>
+<p>RTR 是 Ready to Receive，RTS 是 Ready to Send。两边完成配置并确认就绪后，A 的 QP 1001 已经记住 B 的 QP 2001。此后每次发送都能复用这份连接状态。</p>
+<h3 id="3-6-梯度写到哪里？">3.6 梯度写到哪里？</h3>
+<p>定位到 B 的 QP，还得知道 B 准备用哪块内存接收张量。接收方先注册内存，获得远程访问键 <code>rkey</code>。发送方执行 RDMA Write 时，需要同时给出目标地址和对应的 <code>rkey</code>，网卡据此检查访问权限。</p><div class="article-path"><path-figure src="/figures/nccl-ib-write-target.json"><details><summary>一次写入，两个 rkey 各管什么？ · 分步图解</summary><ol><li><strong>B 准备接收缓冲区</strong>。B 确定这次接收要使用的已注册内存，拿到它的地址和 rkey。此时 A 知道对端 QP，还不知道要往哪块内存写。</li><li><strong>B 把写入位置通知 A</strong>。握手时，A 给过 B 访问控制队列的 fifoRkey。B 用它把接收地址和接收区的 rkey 填进 A 的控制队列。</li><li><strong>A 读取通知</strong>。A 读取队列中的地址和 rkey，准备本次写请求。写请求使用接收区的键，控制队列的键已经完成了通知任务。</li><li><strong>A 向 B 写入数据</strong>。A 从 QP 1001 发起写入。目标端口和队列已在连接时配置好，写请求里的远端地址和 rkey 对应 B 的接收区。</li></ol></details></path-figure></div>
+<p>这里有两类容易混淆的内存。握手时的 <code>fifoRkey</code> 用于访问 NCCL 内部的控制队列。具体接收缓冲区准备好后，B 再通过<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/transport/net_ib.cc#L2110-L2182">控制队列通知 A</a>本次可写入的地址和键。</p>
+<p>回到 A，查看<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nccl/blob/v2.26.2-1/src/transport/net_ib.cc#L1910-L2008">构造并提交写请求的代码</a>。以下是分散在该段中的关键语句。</p>
+<figure class="highlight cpp"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">wr-&gt;opcode = IBV_WR_RDMA_WRITE;</span><br><span class="line">wr-&gt;wr.rdma.remote_addr = slots[r].addr;</span><br><span class="line">comm-&gt;wrs[r].wr.rdma.rkey = slots[r].rkeys[qp-&gt;remDevIdx];</span><br><span class="line"><span class="built_in">NCCLCHECK</span>(<span class="built_in">wrap_ibv_post_send</span>(qp-&gt;qp, comm-&gt;wrs, &amp;bad_wr));</span><br></pre></td></tr></table></figure>
+<p>为什么最后一行看不到对端 IP，甚至连目标 LID 都没传？因为发送请求已经指定了本地 QP，而 RC QP 保存着目标端口和队列。写请求只需进一步描述本次传什么、往哪里写。NCCL 还会使用带立即数的写操作等机制通知对端。</p>
+<p>若硬件拓扑和驱动支持并启用了 GPUDirect RDMA，网卡可以直接访问 GPU 显存。否则数据可能经主机内存中转。<strong>确认使用 IB RDMA 和确认网卡直接读写显存，是两项不同的验证。</strong></p>
+<h2 id="4-在两个-Pod-里做一次验证">4. 在两个 Pod 里做一次验证</h2>
+<p>选择位于不同物理节点的两个测试 Pod。两边都应获准使用 RDMA 设备，并安装相应驱动、<code>rdma-core</code> 工具和 <code>perftest</code>。以下假定 B 的 Pod IP 为 <code>10.244.2.12</code>，实际操作时请替换为自己的地址。</p>
+<h3 id="第一步，确认能打开设备">第一步，确认能打开设备</h3>
+<p>在两个 Pod 中分别执行以下命令。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">ip -br addr</span><br><span class="line"><span class="built_in">ls</span> /dev/infiniband/</span><br><span class="line">ibv_devices</span><br><span class="line">ibv_devinfo -d mlx5_0 -i 1</span><br></pre></td></tr></table></figure>
+<p>重点看端口状态是否为 <code>PORT_ACTIVE</code>、链路层是否为 <code>InfiniBand</code>，以及 <code>port_lid</code>。若容器看不到设备，先核对 Pod 的设备资源申请、设备插件和用户态驱动。管理员还可在节点上用 <code>rdma system show</code> 查看命名空间模式。</p>
+<h3 id="第二步，用普通-Pod-IP-发起-RDMA-测试">第二步，用普通 Pod IP 发起 RDMA 测试</h3>
+<p>在 B 启动服务端。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">ib_write_bw -d mlx5_0 -i 1 --report_gbits</span><br></pre></td></tr></table></figure>
+<p>在 A 启动客户端。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">ib_write_bw -d mlx5_0 -i 1 --report_gbits 10.244.2.12</span><br></pre></td></tr></table></figure>
+<p>这里使用 <a target="_blank" rel="noopener" href="https://github.com/linux-rdma/perftest">perftest</a> 默认的 Socket 参数交换方式，不加 <code>-R</code> 或 <code>-z</code>。命令行中的 Pod IP 用于建立控制连接，带宽测试执行的是 RDMA Write。成功说明这对端口可以完成这类传输，仍需检查实际训练的后端选择。</p>
+<h3 id="第三步，检查训练任务实际走哪条路径">第三步，检查训练任务实际走哪条路径</h3>
+<p>在两个训练进程启动前设置环境变量，再运行原本的跨节点训练任务。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">export</span> NCCL_SOCKET_IFNAME=<span class="string">&#x27;=eth0&#x27;</span></span><br><span class="line"><span class="built_in">export</span> NCCL_IB_HCA=<span class="string">&#x27;=mlx5_0:1&#x27;</span></span><br><span class="line"><span class="built_in">export</span> NCCL_DEBUG=INFO</span><br><span class="line"><span class="built_in">export</span> NCCL_DEBUG_SUBSYS=INIT,NET,BOOTSTRAP</span><br></pre></td></tr></table></figure>
+<p>查看各个 Rank 的日志。下面的命令假设 Pod 名为 <code>train-pod-a</code>，训练容器名为 <code>trainer</code>。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">kubectl logs train-pod-a -c trainer | grep -E <span class="string">&#x27;Bootstrap|NET/IB|NET/Socket|Using network|via NET&#x27;</span></span><br></pre></td></tr></table></figure>
+<table>
+<thead>
+<tr>
+<th>观察结果</th>
+<th>如何解读</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Bootstrap : Using eth0</code></td>
+<td>初始化使用 eth0，尚不能判断张量传输路径</td>
+</tr>
+<tr>
+<td><code>NET/IB</code> 同时列出 HCA 和 <code>OOB eth0</code></td>
+<td>IB 后端发现了 HCA，并选用 eth0 交换控制信息</td>
+</tr>
+<tr>
+<td><code>Using network IB</code> 且跨节点通道显示 <code>via NET/IB</code></td>
+<td>相应跨节点通道选择了 IB 后端</td>
+</tr>
+<tr>
+<td>跨节点通道显示 <code>via NET/Socket</code></td>
+<td>该通道走 Socket，应检查后端选择、设备权限和前面的警告</td>
+</tr>
+</tbody>
+</table>
+<p>还可以对比训练前后的物理端口计数器。如果容器无法读取，可在对应节点执行。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">cat</span> /sys/class/infiniband/mlx5_0/ports/1/counters/port_xmit_data</span><br><span class="line"><span class="built_in">cat</span> /sys/class/infiniband/mlx5_0/ports/1/counters/port_rcv_data</span><br></pre></td></tr></table></figure>
+<p>共享端口的计数包含其他任务流量。排查时优先使用空闲节点，并结合通道日志判断。单看 <code>eth0</code> 流量很低，也无法证明 RDMA 正在工作。</p>
+<h2 id="5-既然这样，还需要-Multus-吗？">5. 既然这样，还需要 Multus 吗？</h2>
+<p>从训练平台的角度，可以先问一句，<strong>除了 NCCL 的 Verbs 通信，还有哪个应用需要直接用 IP 访问 IB 网络？</strong></p>
+<table>
+<thead>
+<tr>
+<th>方案</th>
+<th>Pod 的网络空间</th>
+<th>IB 网络上的 IP</th>
+<th>适合的需求</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hostNetwork</code> + RDMA</td>
+<td>与节点共享</td>
+<td>可使用节点已有的 IPoIB 地址</td>
+<td>整机独占，端口和节点网络访问易于管理</td>
+</tr>
+<tr>
+<td>普通 CNI + 共享 RDMA</td>
+<td>Pod 独立</td>
+<td>可省略</td>
+<td>需要独立端口空间，普通网络足以承担初始化，跨节点集合通信用原生 IB</td>
+</tr>
+<tr>
+<td>Multus + IPoIB + 共享 RDMA</td>
+<td>Pod 独立</td>
+<td>可为 Pod 单独分配</td>
+<td>除了 NCCL，还希望普通 TCP 应用通过 IB 网络通信</td>
+</tr>
+</tbody>
+</table>
+<p>例如，一台八卡机器同时运行两个四卡任务，两个主进程都想监听 <code>0.0.0.0:29500</code>。共享宿主机网络时可能冲突。普通 Pod 已拥有独立的端口空间，足以解决这个问题。</p>
+<p>如果两个任务还要通过 IPoIB 访问高速存储服务，就多了一个需求。此时可以用 Multus 调用 IPoIB CNI，为每个 Pod 添加辅助接口，再让应用选择正确的目标地址和路由。</p>
+<p>独立二网 IP 不会自动切分物理带宽。共享 HCA 的多个 Pod 仍可能争用同一条链路，需要硬件级设备隔离时，可以进一步评估 SR-IOV 和相应的网络策略。不同方案的训练吞吐应在相同 GPU、网卡拓扑与任务配置下实测。</p>
+<h2 id="6-回到开头那行日志">6. 回到开头那行日志</h2>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">NET/IB : Using [0]mlx5_0:1/IB ... OOB eth0:10.244.1.11</span><br></pre></td></tr></table></figure>
+<p>现在可以把它读成一句完整的话。NCCL 选中了 <code>mlx5_0</code> 的 1 号 IB 端口，并借用 <code>eth0</code> 的 IP 地址交换连接信息。</p>
+<p>再沿着 A 发往 B 的一次写操作回想一遍，<strong>Pod IP 找到对端进程，LID 找到 IB 端口，QPN 找到通信队列，远端地址和 rkey 指定可写入的内存。</strong> 这条路径里没有一步要求把 B 的 Pod IP 转换成二网 IP。这正是 Pod 里没有 <code>ib0</code>，NCCL 仍然可以使用原生 IB RDMA 的原因。</p>
+<script defer src="/js/path-figure.js"></script></article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/22/2026-12-22-nccl-rdma-without-ipoib/">https://roger-lv.github.io/2026/12/22/2026-12-22-nccl-rdma-without-ipoib/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/NCCL/">NCCL</a><a class="post-meta__tags" href="/tags/RDMA/">RDMA</a><a class="post-meta__tags" href="/tags/Kubernetes/">Kubernetes</a><a class="post-meta__tags" href="/tags/InfiniBand/">InfiniBand</a><a class="post-meta__tags" href="/tags/IPoIB/">IPoIB</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/22/2026-12-22-go-http-streaming-csv-export/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">HTTP 流式导出：对账单少了一笔，为什么下载仍然返回 200？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/11/24/2026-11-24-RDMA%E7%BD%91%E5%8D%A1%E5%A6%82%E4%BD%95%E5%8C%BA%E5%88%86%E4%B8%8D%E5%90%8C%E8%AE%AD%E7%BB%83%E4%BB%BB%E5%8A%A1/"><time class="post-index-label" datetime="2026-11-23T16:00:00.000Z">2026-11-24</time><span class="post-index-title">一张 RDMA 网卡怎么区分不同的训练任务：从 QP/PD/MR 到 Rail 感知调度</span></a></li><li><a class="post-index-row" href="/2026/10/09/2026-10-09-IPoIB%E4%B8%8Epkey%E5%AD%90%E6%8E%A5%E5%8F%A3InfiniBand%E4%B8%96%E7%95%8C%E9%87%8C%E7%9A%84IP%E7%BD%91%E5%8D%A1%E4%B8%8EVLAN/"><time class="post-index-label" datetime="2026-10-08T16:00:00.000Z">2026-10-09</time><span class="post-index-title">IPoIB 与 pkey 子接口:InfiniBand 世界里的&quot;IP 网卡 + VLAN&quot;</span></a></li><li><a class="post-index-row" href="/2026/09/11/2026-09-11-RDMA%E5%85%A8%E9%93%BE%E8%B7%AF%E6%8B%86%E8%A7%A3%E4%BB%8Everbs%E5%88%B0%E7%A1%AC%E4%BB%B6%E5%86%8D%E5%88%B0%E8%AE%AD%E7%BB%83%E5%B9%B3%E5%8F%B0%E8%90%BD%E7%82%B9/"><time class="post-index-label" datetime="2026-09-10T16:00:00.000Z">2026-09-11</time><span class="post-index-title">RDMA 全链路拆解:从 ibv_reg_mr 到硬件,再到 AI 训练平台的实战落点</span></a></li><li><a class="post-index-row" href="/2026/10/09/2026-10-09-Macvlan%E5%9C%A8%E5%A4%A7%E6%A8%A1%E5%9E%8B%E8%AE%AD%E7%BB%83%E4%B8%AD%E7%9A%84%E8%A7%92%E8%89%B2%E4%B8%BAPod%E6%8F%90%E4%BE%9B%E5%85%B1%E4%BA%ABRDMA%E9%80%9A%E9%81%93/"><time class="post-index-label" datetime="2026-10-08T16:00:00.000Z">2026-10-09</time><span class="post-index-title">Macvlan 在大模型训练中的角色:为 Pod 提供共享 RDMA 通道</span></a></li><li><a class="post-index-row" href="/2026/11/04/2026-11-04-K8s%E5%BE%88%E7%86%9F%E4%B8%BA%E4%BB%80%E4%B9%88%E6%9C%88%E8%96%AA%E5%8D%A1%E5%9C%A8%E4%B8%89%E4%B8%87%E4%BB%8E%E6%8E%A7%E5%88%B6%E9%9D%A2%E8%B5%B0%E5%90%91AI-Infra%E6%95%B0%E6%8D%AE%E9%9D%A2/"><time class="post-index-label" datetime="2026-11-03T16:00:00.000Z">2026-11-04</time><span class="post-index-title">K8s 很熟，为什么月薪卡在三万？从控制面走向 AI Infra 数据面</span></a></li><li><a class="post-index-row" href="/2026/11/05/2026-11-05-%E4%BB%8EK8s%E5%88%B0AI-Infra%E8%B7%A8%E8%B6%8A%E4%BA%94%E9%81%93%E6%8A%80%E6%9C%AF%E9%B8%BF%E6%B2%9F/"><time class="post-index-label" datetime="2026-11-04T16:00:00.000Z">2026-11-05</time><span class="post-index-title">从 K8s 到 AI Infra：跨越五道技术鸿沟</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E5%85%88%E5%88%86%E6%B8%85%E4%B8%A4%E5%BC%A0%E7%BD%91%E5%92%8C%E4%B8%A4%E7%A7%8D%E6%8E%A5%E5%8F%A3"><span class="toc-text">1. 先分清两张网和两种接口</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E7%94%A8%E4%B8%A4%E4%B8%AA-Pod-%E7%9C%8B%E6%87%82%E4%B8%89%E7%A7%8D%E7%BC%96%E5%8F%B7"><span class="toc-text">2. 用两个 Pod 看懂三种编号</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E6%BA%90%E7%A0%81%E8%BF%BD%E8%B8%AA%EF%BC%8C%E4%BB%8E-Rank-1-%E5%88%B0-QP-2001"><span class="toc-text">3. 源码追踪，从 Rank 1 到 QP 2001</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-PyTorch-%E5%85%88%E8%AE%A9%E8%BF%9B%E7%A8%8B%E5%8A%A0%E5%85%A5%E5%90%8C%E4%B8%80%E4%B8%AA%E9%80%9A%E4%BF%A1%E7%BB%84"><span class="toc-text">3.1 PyTorch 先让进程加入同一个通信组</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-NCCL-%E5%88%86%E5%BC%80%E9%80%89%E6%8B%A9-IP-%E6%8E%A5%E5%8F%A3%E5%92%8C-RDMA-%E8%AE%BE%E5%A4%87"><span class="toc-text">3.2 NCCL 分开选择 IP 接口和 RDMA 设备</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-3-%E7%AC%AC%E4%B8%80%E8%BD%AE%E4%BA%A4%E6%8D%A2%EF%BC%8CB-%E5%91%8A%E8%AF%89-A-%E5%8E%BB%E5%93%AA%E9%87%8C%E6%8F%A1%E6%89%8B"><span class="toc-text">3.3 第一轮交换，B 告诉 A 去哪里握手</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-4-%E7%AC%AC%E4%BA%8C%E8%BD%AE%E4%BA%A4%E6%8D%A2%EF%BC%8CB-%E5%91%8A%E8%AF%89-A-%E8%87%AA%E5%B7%B1%E7%9A%84%E9%98%9F%E5%88%97%E7%BC%96%E5%8F%B7"><span class="toc-text">3.4 第二轮交换，B 告诉 A 自己的队列编号</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-5-%E6%8A%8A%E8%BF%9C%E7%AB%AF%E5%9C%B0%E5%9D%80%E5%86%99%E5%85%A5%E6%9C%AC%E5%9C%B0-QP"><span class="toc-text">3.5 把远端地址写入本地 QP</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-6-%E6%A2%AF%E5%BA%A6%E5%86%99%E5%88%B0%E5%93%AA%E9%87%8C%EF%BC%9F"><span class="toc-text">3.6 梯度写到哪里？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E5%9C%A8%E4%B8%A4%E4%B8%AA-Pod-%E9%87%8C%E5%81%9A%E4%B8%80%E6%AC%A1%E9%AA%8C%E8%AF%81"><span class="toc-text">4. 在两个 Pod 里做一次验证</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%AC%AC%E4%B8%80%E6%AD%A5%EF%BC%8C%E7%A1%AE%E8%AE%A4%E8%83%BD%E6%89%93%E5%BC%80%E8%AE%BE%E5%A4%87"><span class="toc-text">第一步，确认能打开设备</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%AC%AC%E4%BA%8C%E6%AD%A5%EF%BC%8C%E7%94%A8%E6%99%AE%E9%80%9A-Pod-IP-%E5%8F%91%E8%B5%B7-RDMA-%E6%B5%8B%E8%AF%95"><span class="toc-text">第二步，用普通 Pod IP 发起 RDMA 测试</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%AC%AC%E4%B8%89%E6%AD%A5%EF%BC%8C%E6%A3%80%E6%9F%A5%E8%AE%AD%E7%BB%83%E4%BB%BB%E5%8A%A1%E5%AE%9E%E9%99%85%E8%B5%B0%E5%93%AA%E6%9D%A1%E8%B7%AF%E5%BE%84"><span class="toc-text">第三步，检查训练任务实际走哪条路径</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E6%97%A2%E7%84%B6%E8%BF%99%E6%A0%B7%EF%BC%8C%E8%BF%98%E9%9C%80%E8%A6%81-Multus-%E5%90%97%EF%BC%9F"><span class="toc-text">5. 既然这样，还需要 Multus 吗？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E5%9B%9E%E5%88%B0%E5%BC%80%E5%A4%B4%E9%82%A3%E8%A1%8C%E6%97%A5%E5%BF%97"><span class="toc-text">6. 回到开头那行日志</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>

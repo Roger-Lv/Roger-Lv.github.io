@@ -94,10 +94,10 @@
     }
     svg.style.removeProperty('max-width')
     viewport.replaceChildren(svg)
-    // Some Mermaid flowcharts keep the temporary measurement canvas in their viewBox.
+    // Some Mermaid flowcharts and state diagrams keep the temporary measurement canvas in their viewBox.
     // Only trim an oversized frame, after mounting the final nodes and edge labels.
     const box = svg.viewBox.baseVal
-    if (svg.classList.contains('flowchart')) {
+    if (svg.matches('.flowchart, [aria-roledescription="stateDiagram"]')) {
       const bounds = svg.getBBox()
       if (bounds.width > 0 && bounds.height > 0 &&
           (box.width > 1.5 * bounds.width || box.height > 1.5 * bounds.height)) {
