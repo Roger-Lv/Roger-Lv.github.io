@@ -1,0 +1,455 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>HTTP 流式导出：对账单少了一笔，为什么下载仍然返回 200？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="第三笔明细读取失败，客户端却成功下载了一份格式正确的 CSV。通过 Go 的七组 HTTP&#x2F;1.1 实验，理解响应提交、分块传输、失败中断和对账文件发布。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="HTTP 流式导出：对账单少了一笔，为什么下载仍然返回 200？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/22/2026-12-22-go-http-streaming-csv-export/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="第三笔明细读取失败，客户端却成功下载了一份格式正确的 CSV。通过 Go 的七组 HTTP&#x2F;1.1 实验，理解响应提交、分块传输、失败中断和对账文件发布。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-22T06:02:00.000Z">
+<meta property="article:modified_time" content="2026-12-22T06:06:18.530Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="http">
+<meta property="article:tag" content="Go">
+<meta property="article:tag" content="架构设计">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "HTTP 流式导出：对账单少了一笔，为什么下载仍然返回 200？",
+  "url": "https://roger-lv.github.io/2026/12/22/2026-12-22-go-http-streaming-csv-export/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-22T06:02:00.000Z",
+  "dateModified": "2026-12-22T06:06:18.530Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/22/2026-12-22-go-http-streaming-csv-export/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'HTTP 流式导出：对账单少了一笔，为什么下载仍然返回 200？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">403</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">545</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">HTTP 流式导出：对账单少了一笔，为什么下载仍然返回 200？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-subject">HTTP 流式导出<span class="title-stop">：</span></span><span class="title-deck">对账单少了一笔，为什么下载仍然返回 200？</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-22T06:02:00.000Z" title="Published 2026-12-22 14:02:00">2026-12-22</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%90%8E%E7%AB%AF/">Backend Engineering</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>从一次对账单下载出发，分析 Go 服务在发送部分数据后遇到查询错误时，客户端能观察到什么，以及如何避免发布一份不完整的文件。</p>
+</blockquote>
+<p>财务人员在后台查看昨天的收款记录。页面上有 3 笔，合计 80 元。</p>
+<p>点击「导出对账单」，浏览器提示下载完成。用表格软件打开文件，里面只有 2 笔，合计 64 元。</p>
+<p>负责导出接口的同事检查了访问日志，这次请求返回了 <code>200 OK</code>。负责下载程序的同事也确认，读取响应体和解析 CSV 都没有报错。</p>
+<p>少的 16 元去哪了？</p>
+<p>这笔钱仍然在账上。导出服务读到第三笔时出现了错误，记录日志后直接返回。前两笔已经发给客户端，HTTP 服务又按正常流程结束了响应。</p>
+<p><strong>客户端完整地接收了服务端发出的内容，但服务端没有生成完整的对账单。</strong></p>
+<span id="more"></span>
+<h2 id="1-一次对账单导出">1. 一次对账单导出</h2>
+<p>假设商户昨天有以下三笔收款。账期已经结束，明细不再变化，导出时按流水号排序。</p>
+<table>
+<thead>
+<tr>
+<th>流水号</th>
+<th style="text-align:right">金额（分）</th>
+<th style="text-align:right">金额（元）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>101</td>
+<td style="text-align:right">3900</td>
+<td style="text-align:right">39</td>
+</tr>
+<tr>
+<td>102</td>
+<td style="text-align:right">2500</td>
+<td style="text-align:right">25</td>
+</tr>
+<tr>
+<td>103</td>
+<td style="text-align:right">1600</td>
+<td style="text-align:right">16</td>
+</tr>
+</tbody>
+</table>
+<p>CSV 是一种用逗号分隔字段的文本格式。为了方便对照，文件只保留流水号和以分为单位的金额。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">id,cents</span><br><span class="line">101,3900</span><br><span class="line">102,2500</span><br><span class="line">103,1600</span><br></pre></td></tr></table></figure>
+<p>这份文件很小，一次查完就可以了。如果一个商户每天有上百万条流水，把所有记录都放在应用内存里，再生成一份同样大的文件，导出请求多了就容易占用大量内存。</p>
+<p>一种常见的做法是，<strong>每查到一批记录，就把这一批写入 HTTP 响应</strong>。客户端收到前一批数据时，服务端还可以继续查询。这就是流式导出。</p>
+<h3 id="1-1-先发送前两笔">1.1 先发送前两笔</h3>
+<p>为了观察两批数据之间发生了什么，把每批大小设为两笔。下面是第一批的 Go 代码，<code>w</code> 是当前请求的 <code>http.ResponseWriter</code>，服务端通过它向客户端写入响应。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br></pre></td><td class="code"><pre><span class="line">w.Header().Set(<span class="string">&quot;Content-Type&quot;</span>, <span class="string">&quot;text/csv&quot;</span>)</span><br><span class="line">out := csv.NewWriter(w)</span><br><span class="line"></span><br><span class="line">err := out.WriteAll([][]<span class="type">string</span>&#123;</span><br><span class="line">    &#123;<span class="string">&quot;id&quot;</span>, <span class="string">&quot;cents&quot;</span>&#125;,</span><br><span class="line">    &#123;<span class="string">&quot;101&quot;</span>, <span class="string">&quot;3900&quot;</span>&#125;,</span><br><span class="line">    &#123;<span class="string">&quot;102&quot;</span>, <span class="string">&quot;2500&quot;</span>&#125;,</span><br><span class="line">&#125;)</span><br><span class="line"><span class="keyword">if</span> err != <span class="literal">nil</span> &#123;</span><br><span class="line">    <span class="built_in">panic</span>(http.ErrAbortHandler)</span><br><span class="line">&#125;</span><br><span class="line"><span class="keyword">if</span> err := http.NewResponseController(w).Flush(); err != <span class="literal">nil</span> &#123;</span><br><span class="line">    <span class="built_in">panic</span>(http.ErrAbortHandler)</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>这里有两层缓冲。</p>
+<ul>
+<li><code>csv.Writer</code> 负责把字段编码成一行行文本。<code>WriteAll</code> 写完这批记录后，会把缓冲的数据交给底层的 <code>w</code>，并返回写入错误。</li>
+<li>HTTP 服务还可以暂存这些字节。调用 <code>Flush</code>，要求它把已缓冲的数据向客户端发送。实际经过代理时，代理仍可能缓冲响应。</li>
+</ul>
+<p>为了看清分界，后面的实验用 Go 客户端直接连接本机服务。第一批发出后，文件表头和前两笔各占 9 字节，每行末尾都有一个换行符 <code>\n</code>，共 27 字节。</p>
+<p><a target="_blank" rel="noopener" href="https://github.com/golang/go/blob/go1.23.1/src/encoding/csv/writer.go#L122-L146">Go 1.23.1 的 CSV 写入实现</a> · <a target="_blank" rel="noopener" href="https://pkg.go.dev/net/http@go1.23.1#Flusher">HTTP 刷新响应的接口</a></p>
+<h3 id="1-2-查询下一批时发生错误">1.2 查询下一批时发生错误</h3>
+<p>现在，服务端准备读取流水 103。假设此时查询出错，处理请求的函数执行下面的代码。</p><div class="article-path"><path-figure src="/figures/csv-first-flush.json"><details><summary>80 元的账单怎么变成了 64 元？ · 分步图解</summary><ol><li><strong>先取回两笔</strong>。服务读到 101 和 102。表头与这两行共 27 字节，账期的第三笔还没有取到。</li><li><strong>第一批数据发出</strong>。服务刷新缓冲区。客户端拿到了 200 和 27 字节正文，还在等待下一块。</li><li><strong>服务发现错误</strong>。取 103 时出错，数据库里的这笔明细仍然存在。服务记录错误，随后直接返回。</li><li><strong>文件少了 16 元</strong>。Go 按正常流程结束这条响应。客户端读完后保存文件，只得到两行明细，合计 64 元。</li></ol></details></path-figure></div>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">if</span> err != <span class="literal">nil</span> &#123;</span><br><span class="line">    log.Printf(<span class="string">&quot;read statement: %v&quot;</span>, err)</span><br><span class="line">    <span class="keyword">return</span></span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>从业务代码来看，发现错误、记录日志、结束处理，似乎没有遗漏。问题出在最后一个 <code>return</code>。</p>
+<p>Go 的 HTTP 处理函数通常写成 <code>func(w http.ResponseWriter, r *http.Request)</code>。这个函数没有返回值。HTTP 服务无法从一次普通的返回中得知查询失败。查询失败后直接返回，与所有记录写完后正常返回，在调用方看来是同一种退出方式。</p>
+<h2 id="2-为什么-HTTP-和-CSV-都没有报错？">2. 为什么 HTTP 和 CSV 都没有报错？</h2>
+<p>先看状态码，再看响应体，最后看文件内容。三者的判断依据各不相同。</p>
+<h3 id="2-1-第一批数据已经确定了状态码">2.1 第一批数据已经确定了状态码</h3>
+<p>Go 服务没有显式调用 <code>WriteHeader</code> 时，第一次向 <code>ResponseWriter</code> 写入正文，会隐式提交 <code>200 OK</code>。这里说的提交，是指本次响应的最终状态码已经确定。字节实际发到网络上还可能经过缓冲。</p>
+<p>当读取流水 103 失败时，这个决定早已做完。即使换成下面的代码，也无法把已经发出的 <code>200</code> 改成 <code>500</code>。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">if</span> err != <span class="literal">nil</span> &#123;</span><br><span class="line">    w.WriteHeader(http.StatusInternalServerError)</span><br><span class="line">    <span class="keyword">return</span></span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>在 Go 1.23.1 中，<a target="_blank" rel="noopener" href="https://github.com/golang/go/blob/go1.23.1/src/net/http/server.go#L1687-L1692">第一次写入会设置默认状态码</a>。<a target="_blank" rel="noopener" href="https://github.com/golang/go/blob/go1.23.1/src/net/http/server.go#L1193-L1204">重复提交最终状态码</a>时，标准库记录一条日志，随后忽略这次调用。</p>
+<p>这里还要注意一个区别。上面只调用了 <code>WriteHeader</code>。如果换成 <code>http.Error(w, &quot;export failed&quot;, 500)</code>，它还会<a target="_blank" rel="noopener" href="https://github.com/golang/go/blob/go1.23.1/src/net/http/server.go#L2235-L2252">向正文写入错误文本</a>。前面的 CSV 已经发出，这段文字可能被拼到文件末尾。</p>
+<h3 id="2-2-谁给这-27-字节补上了结尾？">2.2 谁给这 27 字节补上了结尾？</h3>
+<p>这次请求使用 HTTP/1.1。服务端事先没有声明正文长度，又在写完之前刷新了响应。实验中，Go 选择了分块传输，响应头中可以看到 <code>Transfer-Encoding: chunked</code>。</p>
+<p>分块传输允许服务端一边生成内容，一边告诉客户端接下来这一块有多长。每块数据前面写一个十六进制长度。最后发出一个长度为 0 的块，表示数据发完了。</p>
+<p>第一块有 27 字节，十六进制写成 <code>1b</code>。如果读取第三笔成功，还会有一个 9 字节的数据块。下面是本地实验取到的响应体，保留了分块标记，用转义字符显示换行。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">1b\r\nid,cents\n101,3900\n102,2500\n\r\n</span><br><span class="line">9\r\n103,1600\n\r\n</span><br><span class="line">0\r\n\r\n</span><br></pre></td></tr></table></figure>
+<p>前两行分别表示两个数据块。CSV 自己的换行是 <code>\n</code>，外层分块使用 <code>\r\n</code>。最后一行是本例中没有尾部字段时的结束标记。为方便阅读，每块单独排了一行。</p>
+<p>如果服务端读取第三笔失败，直接 <code>return</code>，客户端会收到什么？</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">1b\r\nid,cents\n101,3900\n102,2500\n\r\n</span><br><span class="line">0\r\n\r\n</span><br></pre></td></tr></table></figure>
+<p><strong>第二个数据块消失了，结束标记却还在。</strong></p>
+<p>沿着 Go 1.23.1 的 HTTP/1.1 源码，可以看到三个连续动作。</p>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://github.com/golang/go/blob/go1.23.1/src/net/http/server.go#L2091-L2098">请求处理函数正常返回</a>后，服务端调用 <code>finishRequest</code>。</li>
+<li><a target="_blank" rel="noopener" href="https://github.com/golang/go/blob/go1.23.1/src/net/http/server.go#L1708-L1718"><code>finishRequest</code> 刷新剩余数据</a>，并调用分块写入器的 <code>close</code> 方法。</li>
+<li><a target="_blank" rel="noopener" href="https://github.com/golang/go/blob/go1.23.1/src/net/http/server.go#L406-L421"><code>chunkWriter.close</code> 写入零长度块</a>，随后结束这条响应。</li>
+</ol>
+<p>对 HTTP 客户端来说，这是一条正常结束的消息。<a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc9112.html#section-7.1">HTTP/1.1 分块传输规范</a>规定了怎样识别数据块的结尾，并不知道商户当天有几笔收款。</p>
+<h3 id="2-3-只有两笔的对账单也符合-CSV-格式">2.3 只有两笔的对账单也符合 CSV 格式</h3>
+<p>客户端拿到的文件如下。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">id,cents</span><br><span class="line">101,3900</span><br><span class="line">102,2500</span><br></pre></td></tr></table></figure>
+<p>每行都有两个字段，金额可以正常解析，最后一行也完整结束了。如果这个商户当天本来就只有两笔收款，这份文件完全正确。</p>
+<p>这就带来了一个更具体的问题。<strong>只有这份文件，能否判断第三笔到底是不存在，还是没有导出来？</strong></p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>状态码是 200，响应体读完没有报错，CSV 也能解析出两笔。现在能确定什么？</legend><div class="quiz-option"><input type="radio" id="quiz-end-0" name="quiz-end"><label for="quiz-end-0">数据库查询一定正常结束了</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>服务端读第三笔出错后直接返回，也能得到同样的响应。协议没有传递查询结果集的结束原因。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-end-1" name="quiz-end"><label for="quiz-end-1">这条分块响应正常结束，收到的两笔符合 CSV 格式</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>这两项检查都成立。要判断是否漏单，还需核对本账期应当包含的明细。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-end-2" name="quiz-end"><label for="quiz-end-2">再下载一次，两份内容相同就能证明没有漏单</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>如果同一个故障稳定发生在第三笔，重试仍会得到前两笔。两次结果相同只说明它们彼此一致。</p></div></div></fieldset>
+<h2 id="3-已经发出-200，怎样让客户端发现失败？">3. 已经发出 200，怎样让客户端发现失败？</h2>
+<p>如果客户端一定要边生成边下载，第三笔出错时，我们仍然可以中断正在发送的响应，让客户端在读取正文时发现错误。</p>
+<p>对于 Go 标准库的 HTTP 服务，可以在当前请求的处理函数中使用 <code>http.ErrAbortHandler</code>。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 仅用于本例中已经发送了部分正文的错误分支。</span></span><br><span class="line"><span class="keyword">if</span> err != <span class="literal">nil</span> &#123;</span><br><span class="line">    log.Printf(<span class="string">&quot;statement=%s export failed: %v&quot;</span>, statementID, err)</span><br><span class="line">    <span class="built_in">panic</span>(http.ErrAbortHandler)</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>这里的 <code>panic</code> 有明确的处理方。Go 的 HTTP 服务会在请求处理函数外层捕获它。在本例的 HTTP/1.1 连接中，服务端关闭连接，跳过正常返回时写结束块的流程。使用这个特定的值，还可以避免标准库为这次主动中断打印调用栈，因此业务代码需要自己记录原因。</p>
+<p><img src="/figures/csv-chunked-end.svg" alt="同一笔导出在正常写完、出错后返回和主动中断时的分块差异。直接返回仍有结束块，主动中断没有。" loading="lazy"></p>
+<p>客户端已经收完第一块，接下来还要读下一块的长度。连接却在这时关闭了。Go 的<a target="_blank" rel="noopener" href="https://github.com/golang/go/blob/go1.23.1/src/net/http/internal/chunked.go#L155-L166">分块读取器</a>会把此处遇到的文件结束信号 <code>EOF</code> 转换为 <code>io.ErrUnexpectedEOF</code>，表示数据提前结束。</p>
+<p>这个做法有几个条件。</p>
+<ul>
+<li>服务使用 Go 的 <code>net/http</code>，中断发生在处理请求的同一个 goroutine 中。不要在另一个后台 goroutine 里照搬这行代码。</li>
+<li>如果框架的恢复中间件提前捕获了 <code>panic</code>，需要让 <code>http.ErrAbortHandler</code> 继续传到外层。吞掉它再正常返回，很可能重新写出结束块。</li>
+<li>图中画的是一次直接连接的 HTTP/1.1 分块响应。HTTP/2 对应的是重置流。经过网关时，需要另外验证网关和最终下载端如何处理上游中断。</li>
+</ul>
+<p><a target="_blank" rel="noopener" href="https://github.com/golang/go/blob/go1.23.1/src/net/http/server.go#L78-L89">Go HTTP Handler 的中断约定</a> · <a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc9112.html#section-8">RFC 9112 对不完整消息的处理</a></p>
+<h3 id="3-1-客户端要检查哪一个错误？">3.1 客户端要检查哪一个错误？</h3>
+<p>下面这段 Go 代码里，有两次容易混淆的错误检查。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br></pre></td><td class="code"><pre><span class="line">resp, err := client.Get(url)</span><br><span class="line"><span class="keyword">if</span> err != <span class="literal">nil</span> &#123;</span><br><span class="line">    <span class="keyword">return</span> err</span><br><span class="line">&#125;</span><br><span class="line"><span class="keyword">defer</span> resp.Body.Close()</span><br><span class="line"></span><br><span class="line"><span class="keyword">if</span> resp.StatusCode != http.StatusOK &#123;</span><br><span class="line">    <span class="keyword">return</span> fmt.Errorf(<span class="string">&quot;export: %s&quot;</span>, resp.Status)</span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line">n, err := io.Copy(tmp, resp.Body)</span><br><span class="line"><span class="keyword">if</span> err != <span class="literal">nil</span> &#123;</span><br><span class="line">    <span class="keyword">return</span> fmt.Errorf(<span class="string">&quot;downloaded %d bytes: %w&quot;</span>, n, err)</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p><code>client.Get</code> 拿到响应头后就可以返回。此时，即使 <code>err == nil</code>，正文也可能还没读完。对于上面的中断场景，真正报告错误的是后面的正文读取。</p>
+<p><code>tmp</code> 是一个新建的临时文件。即使 <code>io.Copy</code> 返回错误，前 27 字节也可能已经写了进去。调用方需要负责关闭和清理失败的临时文件。只有正文读取、文件关闭和业务校验都成功后，才把它放到正式位置。</p>
+<p>这与<a href="/2026/12/09/2026-12-09-go-http-graceful-shutdown/">上次讨论的 Go 服务停机问题</a>有一个区别。上次请求已经写入订单，客户端还没收到响应头。这次客户端已经拿到了 <code>200</code>，仍然需要判断后续数据有没有传完。</p>
+<p><a target="_blank" rel="noopener" href="https://github.com/golang/go/blob/go1.23.1/src/net/http/response.go#L30-L67">Go 客户端读取响应体的时机</a> · <a target="_blank" rel="noopener" href="https://pkg.go.dev/io@go1.23.1#Copy"><code>io.Copy</code> 的返回值</a></p>
+<h2 id="4-七组本地实验">4. 七组本地实验</h2>
+<p>为了验证前面的过程，我用 Go 1.23.1 在本机启动了一个 HTTP/1.1 服务。程序给客户端的 TCP 连接加了一层记录逻辑，在 HTTP 库去掉分块标记之前，先保留服务端实际发回的字节。</p>
+<p>下载 <a href="/examples/http-csv-export.go">完整的 Go 实验程序</a>，在文件所在目录执行以下命令。示例只依赖标准库。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">go run http-csv-export.go</span><br></pre></td></tr></table></figure>
+<p>明细及第三笔读取失败的条件由代码模拟。CSV 编码、HTTP 服务、回环连接、响应读取和文件内容解析均实际执行。最后两组先在内存中生成文件，下一节会说明这种做法。</p>
+<p>下表是本机连续运行 10 次得到的一致结果。字节数只计算去掉 HTTP 分块标记后的正文，笔数不含表头。为方便观察，实验会尝试解析读取出错时已经收到的字节，正式下载程序应当丢弃这份结果。</p>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th style="text-align:right">状态码</th>
+<th style="text-align:right">正文字节数</th>
+<th style="text-align:right">可解析笔数</th>
+<th>读取正文</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>three</code>，正常导出三笔</td>
+<td style="text-align:right">200</td>
+<td style="text-align:right">36</td>
+<td style="text-align:right">3</td>
+<td>正常</td>
+</tr>
+<tr>
+<td><code>two</code>，账期确实只有两笔</td>
+<td style="text-align:right">200</td>
+<td style="text-align:right">27</td>
+<td style="text-align:right">2</td>
+<td>正常</td>
+</tr>
+<tr>
+<td><code>return</code>，读第三笔失败后返回</td>
+<td style="text-align:right">200</td>
+<td style="text-align:right">27</td>
+<td style="text-align:right">2</td>
+<td>正常</td>
+</tr>
+<tr>
+<td><code>late500</code>，失败后再写 500</td>
+<td style="text-align:right">200</td>
+<td style="text-align:right">27</td>
+<td style="text-align:right">2</td>
+<td>正常</td>
+</tr>
+<tr>
+<td><code>abort</code>，失败后中断响应</td>
+<td style="text-align:right">200</td>
+<td style="text-align:right">27</td>
+<td style="text-align:right">2</td>
+<td><code>unexpected EOF</code></td>
+</tr>
+<tr>
+<td><code>prepare</code>，生成阶段失败</td>
+<td style="text-align:right">500</td>
+<td style="text-align:right">14</td>
+<td style="text-align:right">—</td>
+<td>正常读完错误信息</td>
+</tr>
+<tr>
+<td><code>retry</code>，重新生成成功</td>
+<td style="text-align:right">200</td>
+<td style="text-align:right">36</td>
+<td style="text-align:right">3</td>
+<td>正常</td>
+</tr>
+</tbody>
+</table>
+<p>最值得比较的是 <code>two</code> 和 <code>return</code>。两种情况下，客户端收到的 27 字节正文完全一样，连外层的分块长度和结束标记都一样。</p>
+<p>再看 <code>abort</code> 和 <code>prepare</code>。前者的状态码是 200，读正文时却报了错。后者状态码是 500，正文 <code>export failed\n</code> 共 14 字节，可以正常读完。</p>
+<p><strong>请求返回什么状态、HTTP 消息有没有传完、账单明细有没有导全，分别需要不同的证据。</strong></p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>客户端拿到 27 字节和 unexpected EOF，服务重试后提供了一份完整的 36 字节文件。应该怎样保存？</legend><div class="quiz-option"><input type="radio" id="quiz-retry-0" name="quiz-retry"><label for="quiz-retry-0">另写一份临时文件，完整接收并核对后再替换</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>第二次给出的是从头开始的整份文件。验证通过前，旧的正式文件仍应保持可用。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-retry-1" name="quiz-retry"><label for="quiz-retry-1">把 36 字节追加到原来的 27 字节后面</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>这样会得到 63 字节，把表头和前两笔各写两次。重试接口没有约定从中断位置续传。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-retry-2" name="quiz-retry"><label for="quiz-retry-2">先发布能解析的两笔，稍后再补一笔</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>使用方可能在补齐之前就拿这份文件入账。只允许下载已完成的账单，临时文件才不会被当成正式结果。</p></div></div></fieldset>
+<h2 id="5-什么时候可以安全地提供下载？">5. 什么时候可以安全地提供下载？</h2>
+<p>假设财务人员下载对账单后，会直接把文件交给另一个系统入账。这个系统未必会像我们自己的 Go 客户端一样检查每一次读取错误。对于这类业务，更稳妥的办法是把生成文件和提供下载分成两个步骤。</p>
+<h3 id="5-1-小文件先在内存中生成">5.1 小文件先在内存中生成</h3>
+<p>仍然使用刚才的三笔流水，只改变第一批数据写入的位置。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">var</span> tmp bytes.Buffer</span><br><span class="line"><span class="keyword">if</span> err := generate(&amp;tmp, <span class="literal">nil</span>, mode); err != <span class="literal">nil</span> &#123;</span><br><span class="line">    http.Error(w, <span class="string">&quot;export failed&quot;</span>, http.StatusInternalServerError)</span><br><span class="line">    <span class="keyword">return</span></span><br><span class="line">&#125;</span><br><span class="line"></span><br><span class="line">w.Header().Set(<span class="string">&quot;Content-Type&quot;</span>, <span class="string">&quot;text/csv&quot;</span>)</span><br><span class="line">w.Header().Set(<span class="string">&quot;Content-Length&quot;</span>, strconv.Itoa(tmp.Len()))</span><br><span class="line"><span class="keyword">if</span> _, err := tmp.WriteTo(w); err != <span class="literal">nil</span> &#123;</span><br><span class="line">    <span class="built_in">panic</span>(http.ErrAbortHandler)</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>这里沿用实验中的 <code>generate</code> 函数，第二个参数传 <code>nil</code>，表示生成过程中不刷新 HTTP 响应。<code>mode</code> 只负责选择实验场景。</p>
+<p>第三笔读取失败时，27 字节仍然只在服务端的内存里。此时还没有向 <code>w</code> 写入任何正文，可以返回一个完整的 500 响应。</p>
+<p>重新生成成功后，服务端知道本次文件有 36 字节，可以设置 <code>Content-Length: 36</code>。如果传输中途断开，客户端只收到 27 字节，就能根据声明的长度发现异常。</p>
+<p>这里有一个前提。生成函数要能识别数据源的错误。如果程序把查询中断当成正常结束，最终写入 <code>Content-Length: 27</code>，客户端仍然会接受这 27 字节。</p>
+<p>例如，使用 Go 的 <code>database/sql</code> 时，<code>rows.Next()</code> 返回 <code>false</code> 有两种原因。结果集读完了，或者准备下一行时出错了。需要在循环后调用 <code>rows.Err()</code> 区分两者。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">defer</span> rows.Close()</span><br><span class="line"><span class="keyword">for</span> rows.Next() &#123;</span><br><span class="line">    <span class="keyword">var</span> id, cents <span class="type">int64</span></span><br><span class="line">    <span class="keyword">if</span> err := rows.Scan(&amp;id, &amp;cents); err != <span class="literal">nil</span> &#123;</span><br><span class="line">        <span class="keyword">return</span> err</span><br><span class="line">    &#125;</span><br><span class="line">    record := []<span class="type">string</span>&#123;strconv.FormatInt(id, <span class="number">10</span>), strconv.FormatInt(cents, <span class="number">10</span>)&#125;</span><br><span class="line">    <span class="keyword">if</span> err := out.Write(record); err != <span class="literal">nil</span> &#123;</span><br><span class="line">        <span class="keyword">return</span> err</span><br><span class="line">    &#125;</span><br><span class="line">&#125;</span><br><span class="line"><span class="keyword">if</span> err := rows.Err(); err != <span class="literal">nil</span> &#123;</span><br><span class="line">    <span class="keyword">return</span> err</span><br><span class="line">&#125;</span><br><span class="line">out.Flush()</span><br><span class="line"><span class="keyword">return</span> out.Error()</span><br></pre></td></tr></table></figure>
+<p>这段代码展示单个查询结果集的处理方式。<code>rows.Err()</code> 检查读取明细时的错误，<code>out.Error()</code> 检查 CSV 写入时的错误。如果底层是文件或对象存储，还要检查关闭文件或完成上传时返回的错误。</p>
+<p><a target="_blank" rel="noopener" href="https://pkg.go.dev/database/sql@go1.23.1#Rows.Next"><code>Rows.Next</code> 与 <code>Rows.Err</code></a> · <a target="_blank" rel="noopener" href="https://pkg.go.dev/encoding/csv@go1.23.1#Writer.Flush"><code>csv.Writer.Flush</code> 与 <code>Error</code></a> · <a target="_blank" rel="noopener" href="https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3">HTTP/1.1 消息长度</a></p>
+<h3 id="5-2-大文件先写到私有位置">5.2 大文件先写到私有位置</h3>
+<p>如果文件有几个 GB，把全部内容留在内存里又回到了最初的问题。可以让后台进程分批查询、分批写入私有文件。文件生成期间，下载接口只返回任务状态。</p><div class="article-path"><path-figure src="/figures/csv-publish-retry.json"><details><summary>重试后，哪份文件可以下载？ · 分步图解</summary><ol><li><strong>尝试 A 失败</strong>。临时文件 A 只有前两笔。后台进程记录失败，任务没有可供下载的地址。</li><li><strong>重新生成一份文件</strong>。尝试 B 读取同一份已封账明细，写入独立的临时文件。即使 A 还没清理，B 也不会在 A 后面追加。</li><li><strong>核对封账记录</strong>。B 写入成功并关闭。后台进程用独立的封账汇总核对笔数和金额，确认三笔合计 80 元。</li><li><strong>只发布 B</strong>。在同一次数据库更新里写入就绪状态和文件 B 的地址。下载接口现在可以返回 B，残留的 A 交给清理任务。</li></ol></details></path-figure></div>
+<p>假设任务 701 对应一份已经封账的明细。封账时，结算系统独立记录了这个账期共有 3 笔收款，总金额为 8000 分。两次导出尝试使用不同的文件路径。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">statements/701/</span><br><span class="line">├── attempt-a/statement.csv    2 笔，生成失败</span><br><span class="line">└── attempt-b/statement.csv    3 笔，核对通过</span><br></pre></td></tr></table></figure>
+<p>后台进程完成写入、关闭文件并核对结果后，在同一次数据库更新中记录文件地址和就绪状态。下载接口只允许访问就绪记录指向的文件。即使第一次的临时文件还没有清理，用户也拿不到它。</p>
+<p>如果后台进程在文件写完后、更新任务之前退出，调度器可以在租约过期后重新分配任务。新进程重新生成一份文件，旧进程恢复后也不能覆盖新结果。有关如何在更新条件中校验领取版本，可以参考<a href="/2026/12/12/2026-12-12-postgresql-job-lease-generation/">之前的导出任务租约实验</a>。</p>
+<p>还要注意核对数据的来源。假设程序一边写 CSV，一边累加了两笔得到 6400 分，再拿这个数字与刚写出的文件比较，当然能对上。</p>
+<p>本例可以发现少了 1600 分，是因为我们还有一份<strong>同一商户、同一账期、同一统计口径下独立生成的封账汇总</strong>。笔数和总金额也有局限，两笔金额相同的流水发生一笔重复、一笔遗漏时，这两项仍然可能相等。要求逐笔一致时，还要按流水号核对明细及金额。</p>
+<h2 id="6-生产环境中怎样发现这类问题？">6. 生产环境中怎样发现这类问题？</h2>
+<p>访问日志里只统计 HTTP 500 的数量，会漏掉前面的 <code>return</code>、<code>late500</code> 和 <code>abort</code> 三种情况。可以用同一个导出任务 ID 关联以下记录。</p>
+<table>
+<thead>
+<tr>
+<th>观察位置</th>
+<th>建议记录的内容</th>
+<th>用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>数据源</td>
+<td>账期、预期笔数及金额、最后成功读取的流水号、查询错误</td>
+<td>判断从哪一笔开始缺失</td>
+</tr>
+<tr>
+<td>生成过程</td>
+<td>实际写入笔数及金额、文件关闭或上传结果</td>
+<td>判断文件是否生成成功</td>
+</tr>
+<tr>
+<td>HTTP 服务</td>
+<td>状态码、已写字节、提交响应后发生的错误</td>
+<td>找到返回 200 后仍失败的请求</td>
+</tr>
+<tr>
+<td>下载程序</td>
+<td>实收字节数、正文读取错误、临时文件是否转为正式文件</td>
+<td>确认失败的文件有没有流入下游</td>
+</tr>
+</tbody>
+</table>
+<p>上线前可以做一次故障测试。先让前两笔正常发出，再让第三笔查询失败。测试时经过实际使用的网关、恢复中间件和下载程序，最后检查正式目录里有没有多出一份只有 64 元的账单。</p>
+<p>接着恢复查询，重新导出同一个账期。正式文件里应当只有 101、102、103 三笔流水，每笔出现一次，金额分别为 3900、2500、1600 分。</p>
+<p>对于财务人员来说，导出成功有一个很具体的标准。<strong>后台能够查到的三笔收款，在下载的对账单里也能逐笔找到。</strong></p>
+<script defer src="/js/path-figure.js"></script></article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/22/2026-12-22-go-http-streaming-csv-export/">https://roger-lv.github.io/2026/12/22/2026-12-22-go-http-streaming-csv-export/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/http/">http</a><a class="post-meta__tags" href="/tags/Go/">Go</a><a class="post-meta__tags" href="/tags/%E6%9E%B6%E6%9E%84%E8%AE%BE%E8%AE%A1/">架构设计</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/22/2026-12-22-linux-script-permissions/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">为什么 python3 test.py 能跑，./test.py 却提示权限不足？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/09/2026-12-09-go-http-graceful-shutdown/"><time class="post-index-label" datetime="2026-12-09T06:00:00.000Z">2026-12-09</time><span class="post-index-title">订单已经写入，客户端为什么收到 EOF？Go HTTP 服务的优雅停机</span></a></li><li><a class="post-index-row" href="/2026/12/04/2026-12-04-backend-dto-domain-object-biz/"><time class="post-index-label" datetime="2026-12-04T05:58:00.000Z">2026-12-04</time><span class="post-index-title">DTO、DO 和 Biz 各管什么？跟一笔 39.80 元的订单走一遍</span></a></li><li><a class="post-index-row" href="/2026/12/07/2026-12-07-go-singleflight-cache-miss/"><time class="post-index-label" datetime="2026-12-07T06:04:00.000Z">2026-12-07</time><span class="post-index-title">热门商品缓存过期，数据库会被查几次？Go singleflight 的请求合并机制</span></a></li><li><a class="post-index-row" href="/2024/08/01/2024-08-01-RPC%E5%92%8CHttp%E8%AF%B7%E6%B1%82%E7%9A%84%E5%8C%BA%E5%88%AB/"><time class="post-index-label" datetime="2024-07-31T16:00:00.000Z">2024-08-01</time><span class="post-index-title">RPC和Http请求的区别</span></a></li><li><a class="post-index-row" href="/2026/07/22/2026-07-22-apis%E4%BB%93%E5%BA%93proto%E5%88%B0Go-gRPC%E7%94%9F%E6%88%90%E6%B5%81%E7%A8%8B/"><time class="post-index-label" datetime="2026-07-21T16:00:00.000Z">2026-07-22</time><span class="post-index-title">apis 仓库的 proto→Go gRPC 代码生成流程</span></a></li><li><a class="post-index-row" href="/2026/08/13/2026-08-13-MCP%E6%B2%99%E7%AE%B1%E8%B7%AF%E7%94%B1%E6%A1%86%E6%9E%B6%E5%88%86%E6%9E%90/"><time class="post-index-label" datetime="2026-08-12T16:00:00.000Z">2026-08-13</time><span class="post-index-title">一个 MCP 沙箱路由调度框架的架构分析</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%B8%80%E6%AC%A1%E5%AF%B9%E8%B4%A6%E5%8D%95%E5%AF%BC%E5%87%BA"><span class="toc-text">1. 一次对账单导出</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#1-1-%E5%85%88%E5%8F%91%E9%80%81%E5%89%8D%E4%B8%A4%E7%AC%94"><span class="toc-text">1.1 先发送前两笔</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#1-2-%E6%9F%A5%E8%AF%A2%E4%B8%8B%E4%B8%80%E6%89%B9%E6%97%B6%E5%8F%91%E7%94%9F%E9%94%99%E8%AF%AF"><span class="toc-text">1.2 查询下一批时发生错误</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E4%B8%BA%E4%BB%80%E4%B9%88-HTTP-%E5%92%8C-CSV-%E9%83%BD%E6%B2%A1%E6%9C%89%E6%8A%A5%E9%94%99%EF%BC%9F"><span class="toc-text">2. 为什么 HTTP 和 CSV 都没有报错？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E7%AC%AC%E4%B8%80%E6%89%B9%E6%95%B0%E6%8D%AE%E5%B7%B2%E7%BB%8F%E7%A1%AE%E5%AE%9A%E4%BA%86%E7%8A%B6%E6%80%81%E7%A0%81"><span class="toc-text">2.1 第一批数据已经确定了状态码</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E8%B0%81%E7%BB%99%E8%BF%99-27-%E5%AD%97%E8%8A%82%E8%A1%A5%E4%B8%8A%E4%BA%86%E7%BB%93%E5%B0%BE%EF%BC%9F"><span class="toc-text">2.2 谁给这 27 字节补上了结尾？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-3-%E5%8F%AA%E6%9C%89%E4%B8%A4%E7%AC%94%E7%9A%84%E5%AF%B9%E8%B4%A6%E5%8D%95%E4%B9%9F%E7%AC%A6%E5%90%88-CSV-%E6%A0%BC%E5%BC%8F"><span class="toc-text">2.3 只有两笔的对账单也符合 CSV 格式</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E5%B7%B2%E7%BB%8F%E5%8F%91%E5%87%BA-200%EF%BC%8C%E6%80%8E%E6%A0%B7%E8%AE%A9%E5%AE%A2%E6%88%B7%E7%AB%AF%E5%8F%91%E7%8E%B0%E5%A4%B1%E8%B4%A5%EF%BC%9F"><span class="toc-text">3. 已经发出 200，怎样让客户端发现失败？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E5%AE%A2%E6%88%B7%E7%AB%AF%E8%A6%81%E6%A3%80%E6%9F%A5%E5%93%AA%E4%B8%80%E4%B8%AA%E9%94%99%E8%AF%AF%EF%BC%9F"><span class="toc-text">3.1 客户端要检查哪一个错误？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E4%B8%83%E7%BB%84%E6%9C%AC%E5%9C%B0%E5%AE%9E%E9%AA%8C"><span class="toc-text">4. 七组本地实验</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E5%8F%AF%E4%BB%A5%E5%AE%89%E5%85%A8%E5%9C%B0%E6%8F%90%E4%BE%9B%E4%B8%8B%E8%BD%BD%EF%BC%9F"><span class="toc-text">5. 什么时候可以安全地提供下载？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E5%B0%8F%E6%96%87%E4%BB%B6%E5%85%88%E5%9C%A8%E5%86%85%E5%AD%98%E4%B8%AD%E7%94%9F%E6%88%90"><span class="toc-text">5.1 小文件先在内存中生成</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E5%A4%A7%E6%96%87%E4%BB%B6%E5%85%88%E5%86%99%E5%88%B0%E7%A7%81%E6%9C%89%E4%BD%8D%E7%BD%AE"><span class="toc-text">5.2 大文件先写到私有位置</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E7%94%9F%E4%BA%A7%E7%8E%AF%E5%A2%83%E4%B8%AD%E6%80%8E%E6%A0%B7%E5%8F%91%E7%8E%B0%E8%BF%99%E7%B1%BB%E9%97%AE%E9%A2%98%EF%BC%9F"><span class="toc-text">6. 生产环境中怎样发现这类问题？</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
