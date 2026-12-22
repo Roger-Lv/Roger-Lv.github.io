@@ -59,6 +59,14 @@ hexo.extend.filter.register('before_post_render', post => {
   }
   verbatimPaths.add(file)
 
+  // The 2024 POSIX edition moved section 2.5.1. Preserve the imported Markdown.
+  if (post.source === '_posts/2026-12-22-linux-fork-printf-buffer.md') {
+    post.content = post.content.replace(
+      'https://pubs.opengroup.org/onlinepubs/9799919799/functions/V2_chap02.html#tag_15_05_01',
+      'https://pubs.opengroup.org/onlinepubs/9799919799/functions/V2_chap02.html#tag_16_05_01',
+    )
+  }
+
   if (post.manuscript_reference_list) {
     post.content = require('../lib/manuscript-references')(post.content)
   }
@@ -88,6 +96,13 @@ hexo.extend.filter.register('before_post_render', post => {
     /^(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)\n\1[ \t]*$|^\\\[\n([\s\S]*?)\n\\\][ \t]*$|^\$\$\n([\s\S]*?)\n\$\$[ \t]*$/gm,
     (block, fence, language, code, formula, dollars) => {
       if (fence) {
+        // Stack the two independent FD diagrams. Visible edges still represent only file references.
+        if (post.source === '_posts/2026-12-22-linux-inode-fd-fork.md' &&
+            language.trim() === 'mermaid' && code.includes('先 fork，再各自 open 同一文件')) {
+          const layout = '%%{init: {"flowchart":{"wrappingWidth":270,"subGraphTitleMargin":{"top":4,"bottom":32}}}}%%'
+          const chart = code.replace('先 fork，再各自', '先 fork，<br/>再各自')
+          return [fence + language, layout, chart, '    I ~~~ P2', '    I ~~~ C2', fence].join('\n')
+        }
         if (language.trim() !== 'text') return block
         const diagram = highlight(code, { lang: 'plaintext', stripIndent: false, gutter: false })
         return '<hexoPostRenderCodeBlock>' + diagram + '</hexoPostRenderCodeBlock>'
