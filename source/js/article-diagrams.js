@@ -73,7 +73,8 @@
   function installDiagram (source, svg, bindFunctions) {
     const wrap = source.parentElement
     let viewport = wrap.querySelector('.diagram-scroll')
-    if (!viewport) {
+    const firstRender = !viewport
+    if (firstRender) {
       viewport = document.createElement('div')
       viewport.className = 'diagram-scroll'
       viewport.id = svg.id + '-viewport'
@@ -91,10 +92,23 @@
       wrap.append(viewport, button)
       resize.observe(viewport)
     }
-    const width = svg.viewBox.baseVal.width
-    if (width) viewport.style.setProperty('--diagram-width', width + 'px')
     svg.style.removeProperty('max-width')
     viewport.replaceChildren(svg)
+    // Some Mermaid flowcharts keep the temporary measurement canvas in their viewBox.
+    // Only trim an oversized frame, after mounting the final nodes and edge labels.
+    const box = svg.viewBox.baseVal
+    if (svg.classList.contains('flowchart')) {
+      const bounds = svg.getBBox()
+      if (bounds.width > 0 && bounds.height > 0 &&
+          (box.width > 1.5 * bounds.width || box.height > 1.5 * bounds.height)) {
+        const w = bounds.width + 20, h = bounds.height + 20
+        svg.setAttribute('viewBox', [bounds.x - 10, bounds.y - 10, w, h].join(' '))
+        svg.setAttribute('width', w)
+        svg.setAttribute('height', h)
+        if (firstRender) viewport.classList.add('fit')
+      }
+    }
+    if (box.width) viewport.style.setProperty('--diagram-width', box.width + 'px')
     if (bindFunctions) bindFunctions(viewport)
     source.hidden = true
     updateSize(viewport)

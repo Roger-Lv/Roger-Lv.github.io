@@ -71,8 +71,11 @@ hexo.extend.filter.register('before_post_render', post => {
     post.content = require('../lib/manuscript-tables')(post.content)
   }
 
-  const heading = '# ' + post.title + '\n'
-  if (post.content.startsWith(heading)) post.content = post.content.slice(heading.length)
+  // Page titles are plain text, while the manuscript can mark commands as inline code.
+  const heading = post.content.match(/^# (.*)\n/)
+  if (heading && (heading[1] === post.title || heading[1].replace(/`([^`]+)`/g, '$1') === post.title)) {
+    post.content = post.content.slice(heading[0].length)
+  }
 
   // Chapter-based manuscripts use their own H1s below the page title.
   if (post.manuscript_chapters) {
