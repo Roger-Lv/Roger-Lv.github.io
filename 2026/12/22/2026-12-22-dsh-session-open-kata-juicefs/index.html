@@ -1,0 +1,643 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>DSH 恢复会话时，谁来解析指向虚拟机内存的软链接？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="沙箱重建后，为什么看得见 profiles 软链接，新进程却找不到插件？沿两层链接和两段 FUSE 追踪 DSH 如何从 JuiceFS 恢复归档、在 Guest 的 tmpfs 加载代码。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="DSH 恢复会话时，谁来解析指向虚拟机内存的软链接？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/22/2026-12-22-dsh-session-open-kata-juicefs/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="沙箱重建后，为什么看得见 profiles 软链接，新进程却找不到插件？沿两层链接和两段 FUSE 追踪 DSH 如何从 JuiceFS 恢复归档、在 Guest 的 tmpfs 加载代码。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-22T09:08:00.000Z">
+<meta property="article:modified_time" content="2026-12-22T09:08:43.317Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Linux">
+<meta property="article:tag" content="Kata">
+<meta property="article:tag" content="JuiceFS">
+<meta property="article:tag" content="Agent沙盒">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "DSH 恢复会话时，谁来解析指向虚拟机内存的软链接？",
+  "url": "https://roger-lv.github.io/2026/12/22/2026-12-22-dsh-session-open-kata-juicefs/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-22T09:08:00.000Z",
+  "dateModified": "2026-12-22T09:08:43.317Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/22/2026-12-22-dsh-session-open-kata-juicefs/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'DSH 恢复会话时，谁来解析指向虚拟机内存的软链接？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">405</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">545</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">DSH 恢复会话时，谁来解析指向虚拟机内存的软链接？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">DSH 恢复会话时，谁来解析指向虚拟机内存的软链接？</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-22T09:08:00.000Z" title="Published 2026-12-22 17:08:00">2026-12-22</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/Agent/">AI Agents</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>设想一次常驻沙箱重建。原来的 Session 还在，配置版本没变，持久卷里也有 ModSearch 的压缩包。进入容器执行 <code>ls -l</code>，甚至能看见 <code>profiles</code> 链接。此时启动一个新的 DSH 进程，它一定能找到插件吗？</p>
+<p>还缺两个条件。Session 必须能找到自己的 Profile，Profile 也必须能找到这一版插件的运行目录。前一条链接存放在 PVC 上，后一条链接存放在 <code>/tmp</code> 下，最终的 JavaScript 文件却在虚拟机里的 tmpfs 上。任意一段失效，最后的包名解析都可能失败。</p>
+<p><a href="https://roger-lv.github.io/2026/12/21/2026-12-21-dsh-plugin-cache-performance/">前篇《一个 621 KiB 的插件，为什么让 Agent 多等了 25 秒？》</a>解释了为何要把文件树移出持久卷。这篇从恢复后的第一次访问讲起，追踪两个动作。Harness 如何打开持久卷里的归档？Node.js 又如何沿着两层软链接找到虚拟机里的代码？</p>
+<blockquote>
+<p><strong>阅读范围</strong>　AICP 部分依据 <code>aicp-agent-platform</code> 的 <code>feature/dsh-harness-plugins</code> 分支摘录和默认路径。底层以 Linux 6.6、QEMU 7.2.0 的 C 版 virtiofsd 和 JuiceFS 1.3.0 为例，假定宿主机以 FUSE 方式挂载 JuiceFS。下文是对照公开源码推演的路径，现场版本、缓存选项和逐请求跟踪数据尚未确认。开头的故障是用于分析的假设场景。</p>
+</blockquote>
+<h2 id="1-先把四个标识分开">1. 先把四个标识分开</h2>
+<p>排查时最容易犯的错，是拿一次配置的版本号去找一份插件，或者拿插件摘要去找一个 Session。它们各有用途。</p>
+<table>
+<thead>
+<tr>
+<th>标识</th>
+<th>如何产生</th>
+<th>能从它找到什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>revision</code></td>
+<td>控制面生成的配置版本</td>
+<td>本次交付的配置、清单和可能存在的包文件</td>
+</tr>
+<tr>
+<td><code>agent_id / session_id</code></td>
+<td>业务会话身份</td>
+<td>保存在持久卷上的会话入口</td>
+</tr>
+<tr>
+<td><code>identity</code></td>
+<td>对该 Session 的 DSH Home 路径计算 SHA-256</td>
+<td><code>/tmp</code> 中对应的 Profile 缓存</td>
+</tr>
+<tr>
+<td><code>sha256</code></td>
+<td>对插件归档的字节计算 SHA-256</td>
+<td>PVC 中的原包与 tmpfs 中的展开目录</td>
+</tr>
+</tbody>
+</table>
+<p>两个 Session 可以有不同的 <code>identity</code>，同时指向相同的 <code>sha256</code>。反过来，Session 升级插件时，Home 路径可以保持不变，插件链接的目标却必须切换。<strong>仅凭 Session 目录存在，无法判断它加载了哪一版插件。</strong></p>
+<p>以下用 <code>R</code> 表示 revision，<code>I</code> 表示 identity，<code>H</code> 表示完整的插件归档摘要。三个字母都是占位符。</p>
+<table>
+<thead>
+<tr>
+<th>位置</th>
+<th>默认路径</th>
+<th>恢复时的作用</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>临时交付区</td>
+<td><code>/aicp/inbox/R/extensions/dsh-plugins/H.tgz</code></td>
+<td>本次交付的输入，位于普通 emptyDir</td>
+</tr>
+<tr>
+<td>归档缓存</td>
+<td><code>/var/lib/aicp/dsh-plugins/H.tgz</code></td>
+<td>复用原 PVC 时，可从这里重新读取已保存的原包</td>
+</tr>
+<tr>
+<td>运行目录</td>
+<td><code>/run/aicp/runtime/dsh-plugins/H/node_modules/</code></td>
+<td>内存型 emptyDir，存放插件和依赖</td>
+</tr>
+<tr>
+<td>Profile 缓存</td>
+<td><code>/tmp/aicp-dsh-cache/I/profiles/headless/</code></td>
+<td>保存某个会话的包声明及插件链接</td>
+</tr>
+</tbody>
+</table>
+<p>前三行描述插件如何交付和保存，最后一行决定会话从哪里找它。前篇现场的 <code>/tmp</code> 显示为 <code>virtiofs</code>。这个结果只能说明 Guest 通过共享文件系统访问它，推不出它与 PVC 在宿主机上共用 JuiceFS。</p>
+<h3 id="为什么归档有时会出现两份？">为什么归档有时会出现两份？</h3>
+<p>以控制面直接交付为例，<code>package_parts()</code> 生成相对路径。包不超过 8 MiB 时直接交付，超过时按 4 MiB 拆为 <code>.tgz.part0</code>、<code>.tgz.part1</code> 等。控制面的 <code>_inbox_file()</code> 把文件编码进 <code>stage</code> 请求。Sandbox Agent 根据 <code>area=inbox</code> 选择根目录，落盘后得到本次配置的输入文件。</p>
+<p><strong>首次交付时</strong>，Harness 可以直接用 Inbox 读出的字节在 tmpfs 展开。验签、包摘要及文件树等检查通过后，才把原始归档写入 PVC，再发布运行目录。无需把刚写入 PVC 的归档再读一遍。</p>
+<p><strong>恢复时</strong>，如果运行目录缺失且 PVC 上的归档有效，Harness 才从 PVC 读取原包，重建 tmpfs。只命中已有归档时，无须再写一份相同归档。若运行目录仍然可用，复核后可以跳过解压。</p>
+<p>这里也解释了一个看起来矛盾的现场现象。Inbox 和 PVC 中出现同名的 <code>.tgz</code>，可能只是交付文件尚未清理。判断有没有重复传输要看 <code>stage</code> 请求记录。判断能否离线恢复则要检查可信版本记录、PVC 归档及运行环境。两件事要分开取证。</p>
+<h2 id="2-一个包名如何沿两层链接找到代码">2. 一个包名如何沿两层链接找到代码</h2>
+<p>假设会话的 <code>package.json</code> 在 <code>dsh.profile.bundles</code> 中声明了 <code>@liustack/modsearch</code>。这份声明告诉 DSH 要加载哪个包。文件系统还需要提供一条从 Profile 到代码的可解析路径。</p>
+<p>为便于读图，将 <code>/var/lib/aicp/dsh/&lt;agent_id&gt;/platform-sessions/&lt;session_id&gt;</code> 记为 <code>S</code>。图中实线表示在目录内继续查找，虚线箭头表示跟随软链接。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;Session A 的 S&#x2F;profiles&quot;] -.-&gt;|&quot;第一层&quot;| B[&quot;&#x2F;tmp 下的 Profile A&quot;]
+    C[&quot;Session B 的 S&#x2F;profiles&quot;] -.-&gt;|&quot;第一层&quot;| D[&quot;&#x2F;tmp 下的 Profile B&quot;]
+    B --&gt; E[&quot;A 的 node_modules 中的 modsearch&quot;]
+    D --&gt; F[&quot;B 的 node_modules 中的 modsearch&quot;]
+    E -.-&gt;|&quot;第二层&quot;| G[&quot;tmpfs 中摘要 H 对应的插件目录&quot;]
+    F -.-&gt;|&quot;第二层&quot;| G
+    G --&gt; J[&quot;包入口及其依赖&quot;]</pre></div>
+<p><code>dsh_runner.py</code> 的 <code>prepare_cache_links()</code> 建立第一层。装配器 <code>plugins.py</code> 的 <code>install()</code> 根据包名和摘要建立第二层。将两次替换写成路径，能看出每次究竟保留了哪一段。</p>
+<table>
+<thead>
+<tr>
+<th>路径解析到了哪里</th>
+<th>该链接保存的目标字符串</th>
+<th>还要继续查找的部分</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>S/profiles</code></td>
+<td><code>/tmp/aicp-dsh-cache/I/profiles</code></td>
+<td><code>headless/node_modules/@liustack/modsearch</code> 及包内路径</td>
+</tr>
+<tr>
+<td>Profile 中的 <code>node_modules/@liustack/modsearch</code></td>
+<td><code>/run/aicp/runtime/dsh-plugins/H/node_modules/@liustack/modsearch</code></td>
+<td>包内入口文件或资源路径</td>
+</tr>
+</tbody>
+</table>
+<p>这是一条从 Session 入口出发的<strong>逻辑路径</strong>。Node.js 也可能先解析目录的真实路径，再根据 <code>package.json</code> 的入口规则发起多次文件访问。不能据此假定每次加载都只有一次 <code>open()</code>，或者真实入口一定叫 <code>index.js</code>。</p>
+<h3 id="为什么宿主机不需要挂载-Guest-的-tmpfs？">为什么宿主机不需要挂载 Guest 的 tmpfs？</h3>
+<p>答案藏在 Linux <a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/namei.c#L1795-L1820"><code>pick_link()</code></a> 的两个动作里。下面是对应控制流的简写。</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 省略缓存、权限、RCU 重试和错误处理</span></span><br><span class="line">target = inode-&gt;i_op-&gt;get_link(dentry, inode, done);</span><br><span class="line"><span class="keyword">if</span> (target[<span class="number">0</span>] == <span class="string">&#x27;/&#x27;</span>)</span><br><span class="line">    nd_jump_root(nd);</span><br></pre></td></tr></table></figure>
+<p>先取得链接中保存的文字，再由正在解析这条路径的内核决定从哪里继续。对这里的普通绝对软链接，Guest 从调用进程可见的根目录重新查找目标，然后接着处理剩余路径。相对软链接则从链接所在目录继续。详见 <a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man7/path_resolution.7.html">Linux 路径解析规则</a>。</p>
+<p>以 PVC 上的第一层链接为例，如果链接内容没有被缓存，各层可能执行以下操作。</p>
+<table>
+<thead>
+<tr>
+<th>层级</th>
+<th>对照源码</th>
+<th>这一步返回什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Guest Linux</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/fuse/dir.c#L1559-L1620"><code>fuse_get_link()</code> 与 <code>fuse_readlink_page()</code></a></td>
+<td>通过 <code>FUSE_READLINK</code> 获取链接内容</td>
+</tr>
+<tr>
+<td>Host 的 virtiofsd</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/qemu/qemu/blob/v7.2.0/tools/virtiofsd/passthrough_ll.c#L1798-L1814"><code>lo_readlink()</code></a></td>
+<td>用 <code>readlinkat</code> 读取宿主机文件对象中的路径文本</td>
+</tr>
+<tr>
+<td>Host 上的 JuiceFS Client</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/juicedata/juicefs/blob/v1.3.0/pkg/fuse/fuse.go#L187-L195"><code>fileSystem.Readlink()</code></a></td>
+<td>根据该链接的节点标识取得目标路径并返回</td>
+</tr>
+</tbody>
+</table>
+<p>例如，服务端返回 <code>/tmp/aicp-dsh-cache/I/profiles</code>，工作就完成了。接下来由 Guest 解析这里的 <code>/tmp</code>。同理，第二层链接中出现的 <code>/run/aicp/runtime</code> 也可以落到 Guest 自己的 tmpfs。</p>
+<p>这带来一个直接的排障结论。<strong>站在节点上沿 PVC 里的绝对软链接执行 <code>realpath</code>，可能得到与容器内完全不同的结果。</strong> 要验证 DSH 能否加载插件，应在同一容器、相同挂载视图和相同运行用户下检查。</p>
+<h2 id="3-看得见链接，为什么打不开文件？">3. 看得见链接，为什么打不开文件？</h2>
+<p>沿着 <code>profiles</code> 做三个观察，分别对应三个不同的问题。</p><div class="article-path"><path-figure src="/figures/dsh-guest-readlink.json"><details><summary>同一条链接，三种观察结果 · 分步图解</summary><ol><li><strong>lstat 看到了什么？</strong>。对 S&#x2F;profiles 调用 lstat，查到的是末级软链接自己的属性。即使 &#x2F;tmp 里的 Profile 已经消失，这一步也能成功。</li><li><strong>readlink 取回目标路径</strong>。链接里保存着 &#x2F;tmp&#x2F;aicp-dsh-cache&#x2F;I&#x2F;profiles。Guest 读到这串文字就可以交给调用者，宿主机无须打开目标目录。</li><li><strong>stat 继续查找目录</strong>。这次需要跟随链接。目标以斜杠开头，Guest 从进程可见的根目录出发，查找 &#x2F;tmp 下的 Profile。目录存在且可访问，stat 就能返回它的属性。</li><li><strong>只移走 Profile，再试一次</strong>。保留 PVC 上的链接，只移走 &#x2F;tmp 下的目标目录。lstat 和 readlink 仍然成功，stat 却返回 ENOENT。此时先检查会话的 Profile 是否已经重建。</li></ol></details></path-figure></div>
+<table>
+<thead>
+<tr>
+<th>观察方式</th>
+<th>Linux 要找的对象</th>
+<th>能证明什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>lstat(&quot;profiles&quot;)</code></td>
+<td>链接自己的 inode</td>
+<td>最后一个名字确实对应一个软链接</td>
+</tr>
+<tr>
+<td><code>readlink(&quot;profiles&quot;)</code></td>
+<td>该软链接保存的文本</td>
+<td>安装时写入了哪个目标路径</td>
+</tr>
+<tr>
+<td><code>stat(&quot;profiles&quot;)</code></td>
+<td>跟随链接后的目标 inode</td>
+<td>当前调用者能解析到目标并读取属性</td>
+</tr>
+</tbody>
+</table>
+<p>理解其中的区别，只需跟着内核维护的几条引用走一遍。</p>
+<ul>
+<li><strong>目录项 dentry</strong> 记录当前名字、父目录项以及关联的 inode。Linux 可以缓存“这个名字不存在”的结果，此时负目录项没有关联 inode。悬空软链接的情况不同，链接本身仍有 inode，查找失败发生在目标路径上。</li>
+<li><strong>inode</strong> 表示文件、目录或软链接对象。两个硬链接可以通过不同的 dentry 引用同一个 inode。两条指向同一目录的软链接则各自有自己的 inode。持久层的目录记录和 Guest 内核中的 dentry 是不同层的数据。</li>
+<li><strong>挂载对象和 superblock</strong> 让内核知道当前经过哪个挂载、由哪个文件系统实例提供操作。<a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/include/linux/path.h#L8-L11">指出一个路径位置的 <code>struct path</code></a> 同时持有挂载对象和 dentry。因此跟随第二层绝对链接时，可以从共享文件系统切换到 tmpfs。</li>
+<li><strong>打开文件对象 <code>struct file</code></strong> 保存本次打开的偏移、标志、操作方法和文件系统私有状态。进程的 <strong>fd</strong> 是描述符表中的索引。独立两次打开同一个文件通常有各自的偏移，<code>dup()</code> 得到的两个 fd 则共享一次打开状态。</li>
+</ul>
+<p><a target="_blank" rel="noopener" href="https://docs.kernel.org/filesystems/vfs.html">内核 VFS 对象说明</a>与 <a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man2/open.2.html">open(2)</a> 给出了这些对象的完整语义。由此还能推导出一个容易漏掉的情况。即使路径已经被替换，原先打开的 fd 仍可能指向旧对象。后面会用一个独立实验展示 Node.js 进程里相似的现象。</p>
+<h2 id="4-恢复归档时，一次-open-如何经过两段-FUSE">4. 恢复归档时，一次 open 如何经过两段 FUSE</h2>
+<p>现在让运行目录暂时缺失。Harness 需要读取 <code>/var/lib/aicp/dsh-plugins/H.tgz</code>。这条路径直接访问归档，<strong>不经过上一节的两层 Profile 链接</strong>。前面的路径负责选择并加载插件，这条路径负责重建可供加载的文件树。</p>
+<p>先假定父目录已经找到，最后一级归档名在 Guest 和 Host 上都需要查找，文件已存在，两个连接都使用正常的 <code>OPEN</code> 请求。为突出调用关系，下图省略属性复核和错误分支。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant P as Harness
+    participant G as Guest 内核
+    participant V as virtiofsd
+    participant K as Host 内核
+    participant J as JuiceFS Client
+    P-&gt;&gt;G: openat 只读打开归档
+    G-&gt;&gt;V: LOOKUP 父目录和文件名
+    V-&gt;&gt;K: openat 使用 O_PATH
+    K-&gt;&gt;J: LOOKUP 宿主机侧父目录和文件名
+    J--&gt;&gt;K: 节点标识与属性
+    K--&gt;&gt;V: 路径 fd
+    V--&gt;&gt;G: Guest 侧节点标识与属性
+    G-&gt;&gt;V: OPEN 节点标识与标志
+    V-&gt;&gt;K: 重新以只读方式打开
+    K-&gt;&gt;J: OPEN 宿主机侧节点标识
+    J--&gt;&gt;K: JuiceFS 文件句柄
+    K--&gt;&gt;V: 可读的 Host fd
+    V--&gt;&gt;G: virtiofs 文件句柄
+    G--&gt;&gt;P: 可读的 Guest fd</pre></div>
+<h3 id="4-1-第一次过边界，谁决定把请求交给-virtiofsd？">4.1 第一次过边界，谁决定把请求交给 virtiofsd？</h3>
+<p>Guest 内核在 <a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/open.c#L1406-L1432"><code>do_sys_openat2()</code></a> 中先预留一个 fd，再执行 <code>do_filp_open()</code>。只有打开成功，才通过 <code>fd_install()</code> 把这个 fd 和打开文件对象关联起来。</p>
+<p><a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/namei.c#L3777-L3802"><code>path_openat()</code></a> 将父路径和最后一个名字分开处理。若需要查询归档名，<a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/fuse/dir.c#L171-L184"><code>fuse_lookup_init()</code></a> 把父目录的节点标识写入 <code>nodeid</code>，把 <code>H.tgz</code> 单独作为参数。此时服务端只需回答“这个目录中的这个名字对应谁”。</p>
+<p>FUSE 公共代码把请求放进等待队列后，执行一行间接调用。</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">fiq-&gt;ops-&gt;wake_pending_and_unlock(fiq);</span><br></pre></td></tr></table></figure>
+<p>看 <a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/fuse/dev.c#L210-L234"><code>queue_request_and_unlock()</code></a> 的调用现场还不知道请求会去哪里。继续查看连接初始化时装进去的函数表，可以看到两种实现。</p>
+<table>
+<thead>
+<tr>
+<th>哪一段</th>
+<th>绑定的队列实现</th>
+<th>请求交给谁</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Guest 访问宿主机导出的目录</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/fuse/virtio_fs.c#L1224-L1280"><code>virtio_fs_fiq_ops</code></a></td>
+<td>把 FUSE 请求放入 virtqueue，由 Host 的 virtiofsd 处理</td>
+</tr>
+<tr>
+<td>Host 访问 JuiceFS 挂载点</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/fuse/dev.c#L210-L223"><code>fuse_dev_fiq_ops</code></a></td>
+<td>唤醒等待设备请求的线程，由 JuiceFS Client 通过 <code>/dev/fuse</code> 取走</td>
+</tr>
+</tbody>
+</table>
+<p><strong>FUSE 规定请求表达什么，virtiofs 在第一段用 VirtIO 传递它。</strong> 第二段的出现取决于宿主机导出目录的后端。如果导出的是 ext4 目录，第一段照常存在，Host VFS 会进入 ext4，第二段 FUSE 就消失了。这个对照也解释了为何只看 Guest 里的 <code>df -T</code> 无法断定后端是 JuiceFS。参见 <a target="_blank" rel="noopener" href="https://docs.kernel.org/filesystems/virtiofs.html#internals">Linux virtiofs 内部机制</a>。</p>
+<h3 id="4-2-为什么只打开一次，宿主机却可能调用两次-openat？">4.2 为什么只打开一次，宿主机却可能调用两次 openat？</h3>
+<p>QEMU 这个版本在 <a target="_blank" rel="noopener" href="https://github.com/qemu/qemu/blob/v7.2.0/tools/virtiofsd/passthrough_ll.c#L1116-L1170"><code>lo_do_lookup()</code></a> 里先执行下面的调用。</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">newfd = openat(dir-&gt;fd, name, O_PATH | O_NOFOLLOW);</span><br></pre></td></tr></table></figure>
+<p><code>dir-&gt;fd</code> 已经指向宿主机上的父目录。<code>O_PATH</code> 让 virtiofsd 持有目标对象的引用，<code>O_NOFOLLOW</code> 让它可以保留最后一级软链接本身。此时不能直接用这个 fd 读取压缩包。Linux <a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/open.c#L886-L890"><code>do_dentry_open()</code> 的 O_PATH 分支</a> 设好路径状态就提前返回，不执行普通文件打开回调。</p>
+<p>之后，Guest 按返回的节点标识发起 <a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/fuse/file.c#L128-L166"><code>FUSE_OPEN</code></a>。对于这里的普通归档文件，virtiofsd 的 <a target="_blank" rel="noopener" href="https://github.com/qemu/qemu/blob/v7.2.0/tools/virtiofsd/passthrough_ll.c#L694-L715"><code>lo_inode_open()</code></a> 通过已有的路径 fd 重新打开目标，逻辑上相当于只读打开 <code>/proc/self/fd/43</code>。这次得到能够读取内容的 Host fd，随后 <a target="_blank" rel="noopener" href="https://github.com/qemu/qemu/blob/v7.2.0/tools/virtiofsd/passthrough_ll.c#L2142-L2150"><code>lo_add_fd_mapping()</code></a> 为它分配返回给 Guest 的句柄。</p>
+<p>这两次调用解决不同问题。第一次固定“刚刚查到的那个文件”，第二次为“这次读取”建立状态。假如两步之间同名路径被替换，重新按文件名查找就可能拿到不同对象。</p>
+<h3 id="4-3-第二次过边界，JuiceFS-收到的是哪个编号？">4.3 第二次过边界，JuiceFS 收到的是哪个编号？</h3>
+<p>Host 上的 <code>openat()</code> 进入另一套 Linux VFS。挂载点由 JuiceFS 提供时，go-fuse 在 <a target="_blank" rel="noopener" href="https://github.com/juicedata/go-fuse/blob/58f40c5d2ed9/fuse/server.go#L391-L420"><code>readRequest()</code></a> 中读取连接 fd，再按 <a target="_blank" rel="noopener" href="https://github.com/juicedata/go-fuse/blob/58f40c5d2ed9/fuse/opcode.go#L750-L775">opcode</a> 分发。跟踪以下三个入口，比背整条调用栈更有用。</p>
+<table>
+<thead>
+<tr>
+<th>阶段</th>
+<th>JuiceFS 源码入口</th>
+<th>输入与结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>查名字</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/juicedata/juicefs/blob/v1.3.0/pkg/fuse/fuse.go#L73-L98"><code>fileSystem.Lookup</code></a></td>
+<td>父目录节点标识和名字，返回文件 inode 标识及属性</td>
+</tr>
+<tr>
+<td>打开对象</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/juicedata/juicefs/blob/v1.3.0/pkg/vfs/vfs.go#L541-L586"><code>VFS.Open</code></a></td>
+<td>根据 inode 和 flags 调用 <code>Meta.Open</code>，成功后分配文件句柄 <code>fh</code></td>
+</tr>
+<tr>
+<td>读取数据</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/juicedata/juicefs/blob/v1.3.0/pkg/fuse/fuse.go#L257-L265"><code>fileSystem.Read</code></a></td>
+<td>使用节点标识、<code>fh</code>、偏移及缓冲区取得内容</td>
+</tr>
+</tbody>
+</table>
+<p>JuiceFS 在 <code>replyEntry</code> 里用自己的 inode 编号填充 Host 这一段的 <code>NodeId</code>。virtiofsd 另有一张节点映射表。<strong>Guest 的 nodeid、Host 的 fd、JuiceFS 的 fh 各有作用域。</strong> 即使日志里碰巧出现同一个数字，也不能拿它直接关联两个连接上的请求。</p>
+<p>若元数据后端是 Redis，<a target="_blank" rel="noopener" href="https://github.com/juicedata/juicefs/blob/v1.3.0/pkg/meta/redis.go#L874-L906">JuiceFS 的 <code>doLookup()</code></a> 有一条回退路径，先按父目录和文件名从哈希表取出目录记录，再按解析出的 inode 号获取属性。它恰好展示了“名字”和“文件对象”为什么分开存储。具体环境可能走 Lua、缓存或其他引擎，无法由此推算每次打开必然产生多少次 RPC。</p>
+<p>至此，Harness 拿到的仍然只是 Guest fd。等到读取内容时，若需要发出 <a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/fuse/file.c#L608-L627"><code>FUSE_READ</code></a>，内核会从 <code>file-&gt;private_data</code> 取回先前保存的句柄，再附加偏移和长度。命中数据缓存时，这条路径可以缩短。一次成功的 <code>open</code> 不能证明对象存储已经返回了归档字节。</p>
+<h3 id="4-4-解压时为什么走另一条路？">4.4 解压时为什么走另一条路？</h3>
+<p>归档的输入 fd 和解压目标的输出 fd 分属两个独立的打开操作。输入从 PVC 打开，不会让输出继承 PVC 的文件系统。创建输出文件时，VFS 再次从目标路径决定调用哪个实现。</p>
+<p>如果在 FUSE 挂载上以 <code>xb</code> 创建新文件，支持相应操作时，<a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/fuse/dir.c#L719-L754"><code>fuse_atomic_open()</code></a> 可发出 <code>FUSE_CREATE</code>，创建成功后通过 <a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/fuse/dir.c#L679-L701"><code>d_instantiate(entry, inode)</code></a> 把名字与新对象关联。实际恢复方案把普通解压文件写到 Guest 的 tmpfs，创建这些文件时由 Guest 本地文件系统完成相应工作。读取归档、解析指向外部的链接和访问其他挂载点，仍可能需要宿主机参与。</p>
+<h2 id="5-做个实验，为什么老进程看起来还正常？">5. 做个实验，为什么老进程看起来还正常？</h2>
+<p>考虑一种容易误判的验收方式。A 会话里的工具还在响应，于是认定 B 会话重启也能使用同一插件。这个推论漏掉了进程已经持有的状态。</p><div class="article-path"><path-figure src="/figures/dsh-process-reload.json"><details><summary>旧进程能读到 42，新进程呢？ · 分步图解</summary><ol><li><strong>两个入口拿到同一份对象</strong>。实验的两个 Profile 都指向同一份 index.js。在同一个 Node.js 进程中，两次 require 得到相同的导出对象，变量 old 保留了它的引用。</li><li><strong>移走目录，旧变量依然可读</strong>。把 digest-A 改名为 away。旧进程访问 old.value 直接读取已有对象，这一步没有重新查找包目录。</li><li><strong>新进程从链接重新查找</strong>。新进程没有旧变量可用。第二层链接仍指向原位置，沿链接找不到包，require 抛出 MODULE_NOT_FOUND。</li><li><strong>恢复原路径，不改链接</strong>。把 away 改回 digest-A，再启动一个新进程。同一条链接又能找到包，新进程读到了 42。整个过程都保留了两层软链接。</li></ol></details></path-figure></div>
+<p>下面构造两个独立 Profile，指向同一个临时 CommonJS 包。先让一个 Node.js 进程从两个入口加载它，再将共享目录暂时改名，分别检查链接本身、旧对象和新进程。最后把目录移回原处，保留原来两层链接不动。</p>
+<p>实验需要 Linux、Python 3 和 Node.js。所有操作都在自动清理的临时目录中进行，无须安装 npm 包。用目录改名模拟原路径消失，只验证路径和模块加载语义，未模拟真实挂载、插件签名或 DSH 生命周期。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br><span class="line">23</span><br><span class="line">24</span><br><span class="line">25</span><br><span class="line">26</span><br><span class="line">27</span><br><span class="line">28</span><br><span class="line">29</span><br><span class="line">30</span><br><span class="line">31</span><br><span class="line">32</span><br><span class="line">33</span><br><span class="line">34</span><br><span class="line">35</span><br><span class="line">36</span><br><span class="line">37</span><br><span class="line">38</span><br><span class="line">39</span><br><span class="line">40</span><br><span class="line">41</span><br><span class="line">42</span><br><span class="line">43</span><br><span class="line">44</span><br><span class="line">45</span><br><span class="line">46</span><br><span class="line">47</span><br><span class="line">48</span><br><span class="line">49</span><br></pre></td><td class="code"><pre><span class="line">python3 - &lt;&lt;<span class="string">&#x27;PY&#x27;</span></span><br><span class="line">import os, subprocess, tempfile</span><br><span class="line">from pathlib import Path</span><br><span class="line"></span><br><span class="line">with tempfile.TemporaryDirectory() as work:</span><br><span class="line">    root = Path(work)</span><br><span class="line">    tree = root / <span class="string">&quot;runtime&quot;</span> / <span class="string">&quot;digest-A&quot;</span></span><br><span class="line">    pkg = tree / <span class="string">&quot;node_modules&quot;</span> / <span class="string">&quot;@lab&quot;</span> / <span class="string">&quot;restore-demo&quot;</span></span><br><span class="line">    pkg.mkdir(parents=True)</span><br><span class="line">    (pkg / <span class="string">&quot;index.js&quot;</span>).write_text(<span class="string">&quot;module.exports = &#123; value: 42 &#125;&quot;</span>)</span><br><span class="line">    <span class="keyword">for</span> sid <span class="keyword">in</span> (<span class="string">&quot;A&quot;</span>, <span class="string">&quot;B&quot;</span>):</span><br><span class="line">        session = root / <span class="string">&quot;state&quot;</span> / sid</span><br><span class="line">        cache = root / <span class="string">&quot;cache&quot;</span> / sid / <span class="string">&quot;profiles&quot;</span></span><br><span class="line">        scope = cache / <span class="string">&quot;headless&quot;</span> / <span class="string">&quot;node_modules&quot;</span> / <span class="string">&quot;@lab&quot;</span></span><br><span class="line">        session.mkdir(parents=True)</span><br><span class="line">        scope.mkdir(parents=True)</span><br><span class="line">        (session / <span class="string">&quot;profiles&quot;</span>).symlink_to(cache)</span><br><span class="line">        (scope / <span class="string">&quot;restore-demo&quot;</span>).symlink_to(pkg)</span><br><span class="line"></span><br><span class="line">    <span class="comment"># 子进程只操作这个实验的临时目录。</span></span><br><span class="line">    <span class="built_in">env</span> = dict(os.environ)</span><br><span class="line">    env.pop(<span class="string">&quot;NODE_OPTIONS&quot;</span>, None)</span><br><span class="line">    env.pop(<span class="string">&quot;NODE_PATH&quot;</span>, None)</span><br><span class="line">    subprocess.run([<span class="string">&quot;node&quot;</span>, <span class="string">&quot;-&quot;</span>], cwd=root, <span class="built_in">env</span>=<span class="built_in">env</span>, check=True, text=True, input=r<span class="string">&quot;&quot;</span><span class="string">&quot;</span></span><br><span class="line"><span class="string">const fs = require(&#x27;node:fs&#x27;)</span></span><br><span class="line"><span class="string">const &#123; createRequire &#125; = require(&#x27;node:module&#x27;)</span></span><br><span class="line"><span class="string">const &#123; execFileSync &#125; = require(&#x27;node:child_process&#x27;)</span></span><br><span class="line"><span class="string">const path = require(&#x27;node:path&#x27;)</span></span><br><span class="line"><span class="string">const name = &#x27;@lab/restore-demo&#x27;</span></span><br><span class="line"><span class="string">const anchor = id =&gt; path.resolve(&#x27;state&#x27;, id, &#x27;profiles/headless/check.cjs&#x27;)</span></span><br><span class="line"><span class="string">const a = createRequire(anchor(&#x27;A&#x27;)), b = createRequire(anchor(&#x27;B&#x27;))</span></span><br><span class="line"><span class="string">const link = path.join(path.dirname(anchor(&#x27;A&#x27;)), &#x27;node_modules&#x27;, name)</span></span><br><span class="line"><span class="string">const fresh = () =&gt; execFileSync(process.execPath, [&#x27;-e&#x27;, `</span></span><br><span class="line"><span class="string">  const req = require(&#x27;node:module&#x27;).createRequire(process.argv[1])</span></span><br><span class="line"><span class="string">  try &#123; console.log(req(process.argv[2]).value) &#125;</span></span><br><span class="line"><span class="string">  catch (e) &#123; console.log(e.code) &#125;</span></span><br><span class="line"><span class="string">`, anchor(&#x27;A&#x27;), name], &#123; encoding: &#x27;utf8&#x27; &#125;).trim()</span></span><br><span class="line"><span class="string"></span></span><br><span class="line"><span class="string">const old = a(name)</span></span><br><span class="line"><span class="string">console.log(&#x27;same export&#x27;, old === b(name))</span></span><br><span class="line"><span class="string">fs.renameSync(&#x27;runtime/digest-A&#x27;, &#x27;runtime/away&#x27;)</span></span><br><span class="line"><span class="string">console.log(&#x27;link exists&#x27;, fs.lstatSync(link).isSymbolicLink())</span></span><br><span class="line"><span class="string">console.log(&#x27;target exists&#x27;, fs.existsSync(link))</span></span><br><span class="line"><span class="string">console.log(&#x27;old reference&#x27;, old.value)</span></span><br><span class="line"><span class="string">console.log(&#x27;fresh process&#x27;, fresh())</span></span><br><span class="line"><span class="string">fs.renameSync(&#x27;runtime/away&#x27;, &#x27;runtime/digest-A&#x27;)</span></span><br><span class="line"><span class="string">console.log(&#x27;after restore&#x27;, fresh())</span></span><br><span class="line"><span class="string">&quot;</span><span class="string">&quot;&quot;</span>)</span><br><span class="line">PY</span><br></pre></td></tr></table></figure>
+<p>在 Linux 和 Node.js v24.24.0 上运行，得到以下结果。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">same export true</span><br><span class="line">link exists true</span><br><span class="line">target exists false</span><br><span class="line">old reference 42</span><br><span class="line">fresh process MODULE_NOT_FOUND</span><br><span class="line">after restore 42</span><br></pre></td></tr></table></figure>
+<p>第一行说明，在这个采用默认解析行为的 CommonJS 进程中，A、B 最后解析到了相同的文件名，并拿到了同一份导出对象。第三行和第四行放在一起看更有意思。此时文件系统已经无法沿链接抵达包目录，旧变量仍能访问先前加载的值。恢复目标路径以后，新进程也能重新加载，无需改写原有链接。</p>
+<p>这个结果有两个边界。不同 Node.js 进程各自维护模块状态。即便在同一进程中，ESM、加载器、软链接相关启动参数和延迟加载的其他资源也会影响结果。旧引用还能返回一个数字，不代表原插件还能完成一次需要重新打开文件的调用。详见 <a target="_blank" rel="noopener" href="https://nodejs.org/api/modules.html#caching">Node.js CommonJS 模块缓存</a> 和 <a target="_blank" rel="noopener" href="https://nodejs.org/api/module.html#modulecreaterequirefilename"><code>createRequire()</code></a>。</p>
+<p><strong>验收恢复时应让新进程重新定位插件，并实际调用一个依赖当前输入的工具。</strong> 例如准备本轮唯一标记，检查工具输出中是否出现该标记，同时确认模型请求中的工具清单与 Session 的启用配置一致。仅观察旧进程、目录大小或配置版本都不能替代这一步。</p>
+<h2 id="6-在常驻沙箱里定位第一处失败">6. 在常驻沙箱里定位第一处失败</h2>
+<p>下面的命令只读取挂载和路径信息。请在常驻沙箱的 DSH 容器里使用 Bash，将实际 Agent ID、Session ID 和来自可信版本记录的完整归档摘要分别设为 <code>AGENT_ID</code>、<code>SESSION_ID</code>、<code>PLUGIN_SHA256</code>。使用默认目录时可以直接运行。如果部署覆盖了根目录，命令会优先采用进程环境中的设置。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br><span class="line">23</span><br><span class="line">24</span><br><span class="line">25</span><br><span class="line">26</span><br><span class="line">27</span><br><span class="line">28</span><br><span class="line">29</span><br></pre></td><td class="code"><pre><span class="line">state=<span class="string">&quot;<span class="variable">$&#123;AICP_STATE_DIR:-/var/lib/aicp&#125;</span>&quot;</span></span><br><span class="line">runtime=<span class="string">&quot;<span class="variable">$&#123;AICP_RUNTIME_DIR:-/run/aicp/runtime&#125;</span>&quot;</span></span><br><span class="line">inbox=<span class="string">&quot;<span class="variable">$&#123;AICP_INBOX_DIR:-/aicp/inbox&#125;</span>&quot;</span></span><br><span class="line">home=<span class="string">&quot;<span class="variable">$state</span>/dsh/<span class="variable">$&#123;AGENT_ID:?&#125;</span>/platform-sessions/<span class="variable">$&#123;SESSION_ID:?&#125;</span>&quot;</span></span><br><span class="line">profiles=<span class="string">&quot;<span class="variable">$home</span>/profiles&quot;</span></span><br><span class="line">profile=<span class="string">&quot;<span class="variable">$profiles</span>/headless&quot;</span></span><br><span class="line">plugin=<span class="string">&quot;<span class="variable">$profile</span>/node_modules/@liustack/modsearch&quot;</span></span><br><span class="line">expected=<span class="string">&quot;<span class="variable">$runtime</span>/dsh-plugins/<span class="variable">$&#123;PLUGIN_SHA256:?&#125;</span>/node_modules/@liustack/modsearch&quot;</span></span><br><span class="line">archive=<span class="string">&quot;<span class="variable">$state</span>/dsh-plugins/<span class="variable">$PLUGIN_SHA256</span>.tgz&quot;</span></span><br><span class="line"></span><br><span class="line"><span class="keyword">for</span> <span class="built_in">dir</span> <span class="keyword">in</span> <span class="string">&quot;<span class="variable">$inbox</span>&quot;</span> <span class="string">&quot;<span class="variable">$state</span>&quot;</span> /tmp <span class="string">&quot;<span class="variable">$runtime</span>&quot;</span>; <span class="keyword">do</span></span><br><span class="line">    findmnt -T <span class="string">&quot;<span class="variable">$dir</span>&quot;</span> -n -o TARGET,FSTYPE,SOURCE</span><br><span class="line"><span class="keyword">done</span></span><br><span class="line"></span><br><span class="line"><span class="comment"># 按路径顺序分别观察链接和它的目标。需要 GNU stat 与 readlink。</span></span><br><span class="line"><span class="keyword">for</span> <span class="built_in">link</span> <span class="keyword">in</span> <span class="string">&quot;<span class="variable">$profiles</span>&quot;</span> <span class="string">&quot;<span class="variable">$plugin</span>&quot;</span>; <span class="keyword">do</span></span><br><span class="line">    <span class="built_in">printf</span> <span class="string">&#x27;\n%s\n&#x27;</span> <span class="string">&quot;<span class="variable">$link</span>&quot;</span></span><br><span class="line">    <span class="built_in">stat</span> -c <span class="string">&#x27;self   dev=%d ino=%i type=%F&#x27;</span> -- <span class="string">&quot;<span class="variable">$link</span>&quot;</span></span><br><span class="line">    <span class="built_in">readlink</span> -- <span class="string">&quot;<span class="variable">$link</span>&quot;</span></span><br><span class="line">    <span class="built_in">stat</span> -Lc <span class="string">&#x27;target dev=%d ino=%i type=%F&#x27;</span> -- <span class="string">&quot;<span class="variable">$link</span>&quot;</span></span><br><span class="line"><span class="keyword">done</span></span><br><span class="line"></span><br><span class="line">namei -l <span class="string">&quot;<span class="variable">$plugin</span>&quot;</span></span><br><span class="line"><span class="keyword">if</span> [[ -d <span class="string">&quot;<span class="variable">$plugin</span>&quot;</span> &amp;&amp; -d <span class="string">&quot;<span class="variable">$expected</span>&quot;</span> &amp;&amp; <span class="string">&quot;<span class="variable">$plugin</span>&quot;</span> -ef <span class="string">&quot;<span class="variable">$expected</span>&quot;</span> ]]; <span class="keyword">then</span></span><br><span class="line">    <span class="built_in">printf</span> <span class="string">&#x27;Plugin directory matches the selected digest\n&#x27;</span></span><br><span class="line"><span class="keyword">else</span></span><br><span class="line">    <span class="built_in">printf</span> <span class="string">&#x27;Check the first missing, inaccessible or unexpected path\n&#x27;</span></span><br><span class="line"><span class="keyword">fi</span></span><br><span class="line"><span class="built_in">stat</span> -c <span class="string">&#x27;archive type=%F bytes=%s&#x27;</span> -- <span class="string">&quot;<span class="variable">$archive</span>&quot;</span></span><br></pre></td></tr></table></figure>
+<p>这里的 <code>stat</code> 对应 GNU 命令行工具，默认查看末级链接本身，<code>-L</code> 才跟随末级链接。前面路径分量里的链接仍会被解析。如果第一层已经断开，第二次 <code>stat</code> 失败并不能说明第二层链接本身被删了。此时先检查 <code>readlink &quot;$profiles&quot;</code> 打印的目标。</p>
+<p><code>-ef</code> 比较当前两条路径是否指向相同的设备和 inode。它能发现“目录可访问，却链接到另一版插件”的情况。它不能验证目录内容、签名或依赖完整性。如果需要确认每个路径分量都存在，可以使用 GNU <a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man1/readlink.1.html"><code>readlink -e</code></a>，不要单凭能打印出规范化路径就判断成功。</p>
+<h3 id="6-1-每个结果能缩小到哪一层？">6.1 每个结果能缩小到哪一层？</h3>
+<table>
+<thead>
+<tr>
+<th>首个异常</th>
+<th>优先检查</th>
+<th>先别做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>profiles</code> 是链接，但 <code>stat -L</code> 报 <code>ENOENT</code></td>
+<td>第一层的目标目录、Home 对应的 identity、Profile 是否重建</td>
+<td>不必立即重传插件</td>
+</tr>
+<tr>
+<td>第一层正常，Profile 缺少插件链接</td>
+<td>对照 <code>package.json</code> 中的 bundles、当前勾选及 <code>install()</code> 结果</td>
+<td>不凭归档存在就认定已启用</td>
+</tr>
+<tr>
+<td>第二层链接存在，目标消失</td>
+<td>比较链接目标与期望摘要，检查 tmpfs 的运行目录</td>
+<td>不先删除仍在使用的旧版本</td>
+</tr>
+<tr>
+<td>两条链接有效，但 <code>-ef</code> 不匹配</td>
+<td>核对会话实际选择的摘要、配置提交结果和链接指向</td>
+<td>不仅比较包名和版本号</td>
+</tr>
+<tr>
+<td>路径均正常，新进程报模块找不到</td>
+<td>看错误中缺失的是插件本体还是其依赖，检查入口、依赖布局与加载参数</td>
+<td>不假定所有模块解析错误都来自 PVC</td>
+</tr>
+<tr>
+<td>任一层返回 <code>EACCES</code></td>
+<td>用 DSH 实际运行身份检查逐级目录搜索权限与挂载策略</td>
+<td>不把权限拒绝归类为缓存未命中</td>
+</tr>
+</tbody>
+</table>
+<h3 id="6-2-恢复顺序怎样安排？">6.2 恢复顺序怎样安排？</h3>
+<p>先从已确认配置取得本次会话的启用集合和可信摘要，再分别检查共享插件和会话目录。两者必须都满足要求，才能复用旧 Profile。以下是根据依赖关系整理的排查流程，具体实现可在一次加锁或一次配置操作里合并多个步骤。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;读取已确认的启用集合&quot;] --&gt; B{&quot;运行目录检查结果&quot;}
+    B --&gt;|&quot;有效&quot;| F{&quot;Profile 和两层链接正确吗&quot;}
+    B --&gt;|&quot;缺失&quot;| C[&quot;取得恢复锁后重新检查&quot;]
+    C --&gt;|&quot;其他会话已恢复&quot;| F
+    C --&gt;|&quot;仍缺失&quot;| D{&quot;原包检查结果&quot;}
+    D --&gt;|&quot;有效&quot;| E[&quot;在 tmpfs 重建并校验后发布&quot;]
+    E --&gt; F
+    D --&gt;|&quot;缺失&quot;| M[&quot;报告缺包并请求重新交付&quot;]
+    D --&gt;|&quot;校验失败&quot;| X[&quot;拒绝候选配置并保留已确认版本&quot;]
+    B --&gt;|&quot;校验失败&quot;| X
+    F --&gt;|&quot;否&quot;| G[&quot;修复 Profile 与链接注册&quot;]
+    F --&gt;|&quot;是&quot;| H[&quot;新进程验证工具调用&quot;]
+    G --&gt; H</pre></div>
+<p>如果运行目录和原包均不存在，恢复会话需要重新交付。若处于配置阶段，临时交付区里已经存在本轮原包，可以按正常交付流程继续。只读探测与实际使用之间可能发生变化，不能根据先前一次命中跳过配置阶段的校验。</p>
+<p>在标准 Kubernetes 语义下，同一 Pod 的容器崩溃不会移除其 emptyDir，Pod 被移除后则会丢失该卷。普通 emptyDir 与内存型 emptyDir 都遵循这个生命周期。至于 <code>/tmp</code>，需要单独确认挂载和清理策略。<a target="_blank" rel="noopener" href="https://kubernetes.io/docs/reference/storage/volume-types/#emptydir">Kubernetes emptyDir 文档</a></p>
+<h2 id="7-如何证明-Inbox-可以安全回收？">7. 如何证明 Inbox 可以安全回收？</h2>
+<p>从提供的实现摘录看，首次安装成功后，交付区原包可能与 PVC 归档同时存在。清理可以作为后续改进。先验证一个条件。<strong>即使本次交付文件不再可用，系统也能通过已确认状态独立恢复。</strong></p>
+<p>建议在隔离测试环境做以下四组试验。每次只改变表中的条件，保存配置回执、是否重新传包、新进程工具列表和实际调用结果。</p>
+<table>
+<thead>
+<tr>
+<th>试验</th>
+<th>改变的条件</th>
+<th>通过标准</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>切断交付区依赖</td>
+<td>复用 PVC，使用空 Inbox、空运行卷和新进程</td>
+<td>原会话从可信记录与归档恢复，未重新交付插件</td>
+</tr>
+<tr>
+<td>仅丢失 Profile</td>
+<td>保留共享运行目录，移走测试会话的 Profile 缓存</td>
+<td>修复该会话的入口与注册，不重复展开插件</td>
+</tr>
+<tr>
+<td>两个会话同时恢复</td>
+<td>A、B 共用同一摘要，运行目录初始缺失</td>
+<td>锁内复查避免重复重建，两个新进程都能调用工具</td>
+</tr>
+<tr>
+<td>单会话取消启用</td>
+<td>A 取消，B 继续启用同一摘要</td>
+<td>A 的新请求不再携带该工具，B 仍能正常调用</td>
+</tr>
+</tbody>
+</table>
+<p>建议让交付侧在归档发布、配置提交和重试状态均确认后，仅回收相应 revision 中已消费的包或分片，保留仍需使用的配置与签名清单。失败中的交付、其他并发 revision 和未确认的归档需要单独处理。这个建议不代表当前分支已经实现自动回收。</p>
+<p>最终，判断一次恢复是否完成，可以把结果写成一句可验证的话。<strong>一个新进程从指定 Session 的入口出发，沿正确的两层链接找到了选定摘要的插件，并成功处理了这一次的新输入。</strong> 有了这条验收标准，就能区分哪些故障需要重建共享文件，哪些只需修复会话入口。</p>
+<hr>
+<h3 id="AICP-源码定位">AICP 源码定位</h3>
+<p>以下路径均相对 <code>aicp-agent-platform</code> 仓库根目录。分支行号随提交变化，优先按函数名搜索。</p>
+<table>
+<thead>
+<tr>
+<th>要确认的行为</th>
+<th>文件与入口</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>归档命名、分片</td>
+<td><code>services/agent-control-plane/src/aicp_dsh_plugins/__init__.py</code> 中的 <code>package_parts</code></td>
+</tr>
+<tr>
+<td>交付请求编码</td>
+<td><code>services/agent-control-plane/src/agent_platform/resident_transport.py</code> 中的 <code>_inbox_file</code></td>
+</tr>
+<tr>
+<td>请求区域与落盘路径</td>
+<td><code>backend/internal/sandboxagent/resident_runtime.go</code> 中的 <code>inbox</code> 映射</td>
+</tr>
+<tr>
+<td>PVC、Inbox 和运行卷的创建</td>
+<td><code>backend/internal/sandboxagent/residents.go</code> 中的 <code>agent-inbox</code>、<code>agent-runtime</code> 与 <code>persistentVolumeName</code></td>
+</tr>
+<tr>
+<td>根目录默认值</td>
+<td><code>services/agent-control-plane/deploy/dsh-runtime/aicp_runtime/store.py</code> 中的 <code>state_root</code>、<code>runtime_root</code>、<code>inbox_root</code></td>
+</tr>
+<tr>
+<td>Session 到 Profile 的链接</td>
+<td><code>services/agent-control-plane/deploy/dsh-runtime/aicp_runtime/dsh_runner.py</code> 中的 <code>prepare_cache_links</code></td>
+</tr>
+<tr>
+<td>归档与运行目录、插件链接和包声明</td>
+<td><code>services/agent-control-plane/deploy/dsh-runtime/aicp_runtime/plugins.py</code> 中的 <code>archive_root</code>、<code>cache_root</code>、<code>install</code></td>
+</tr>
+</tbody>
+</table>
+<script defer src="/js/path-figure.js"></script></article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/22/2026-12-22-dsh-session-open-kata-juicefs/">https://roger-lv.github.io/2026/12/22/2026-12-22-dsh-session-open-kata-juicefs/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Linux/">Linux</a><a class="post-meta__tags" href="/tags/Kata/">Kata</a><a class="post-meta__tags" href="/tags/JuiceFS/">JuiceFS</a><a class="post-meta__tags" href="/tags/Agent%E6%B2%99%E7%9B%92/">Agent沙盒</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/22/2026-12-22-nccl-rdma-without-ipoib/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">Pod 里没有 ib0，NCCL 怎么用 RDMA 传梯度？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/21/2026-12-21-dsh-plugin-cache-performance/"><time class="post-index-label" datetime="2026-12-21T06:19:00.000Z">2026-12-21</time><span class="post-index-title">一个 621 KiB 的插件，为什么让 Agent 多等了 25 秒？</span></a></li><li><a class="post-index-row" href="/2024/07/19/2024-07-19-Linux%E7%B3%BB%E7%BB%9F%E4%B8%AD%E5%8D%B8%E8%BD%BDanaconda/"><time class="post-index-label" datetime="2024-07-18T16:00:00.000Z">2024-07-19</time><span class="post-index-title">Linux系统中卸载anaconda</span></a></li><li><a class="post-index-row" href="/2025/09/01/2025-09-01-Linux-%E4%BA%91%E6%9C%8D%E5%8A%A1%E5%99%A8%E6%A0%B9%E5%88%86%E5%8C%BA%E6%89%A9%E5%AE%B9%E6%B5%81%E7%A8%8B(ext4-%E7%A4%BA%E4%BE%8B)/"><time class="post-index-label" datetime="2025-08-31T16:00:00.000Z">2025-09-01</time><span class="post-index-title">Linux 云服务器根分区扩容流程(ext4 示例)</span></a></li><li><a class="post-index-row" href="/2025/09/15/2025-09-15-k8s-informer%E9%80%9A%E4%BF%97%E6%98%93%E6%87%82%E8%AF%A6%E8%A7%A3/"><time class="post-index-label" datetime="2025-09-14T16:00:00.000Z">2025-09-15</time><span class="post-index-title">k8s informer通俗易懂详解</span></a></li><li><a class="post-index-row" href="/2025/09/15/2025-09-15-%E5%A6%82%E4%BD%95%E9%80%9A%E8%BF%87Pod%E8%BF%9B%E5%85%A5%E5%88%B0%E5%AE%BF%E4%B8%BB%E6%9C%BA%EF%BC%9F/"><time class="post-index-label" datetime="2025-09-14T16:00:00.000Z">2025-09-15</time><span class="post-index-title">如何通过Pod进入到宿主机?</span></a></li><li><a class="post-index-row" href="/2025/09/16/2025-09-16-sandbox%E5%92%8Ccontainer%E5%AF%B9%E6%AF%94/"><time class="post-index-label" datetime="2025-09-15T16:00:00.000Z">2025-09-16</time><span class="post-index-title">sandbox和container对比</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E5%85%88%E6%8A%8A%E5%9B%9B%E4%B8%AA%E6%A0%87%E8%AF%86%E5%88%86%E5%BC%80"><span class="toc-text">1. 先把四个标识分开</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%B8%BA%E4%BB%80%E4%B9%88%E5%BD%92%E6%A1%A3%E6%9C%89%E6%97%B6%E4%BC%9A%E5%87%BA%E7%8E%B0%E4%B8%A4%E4%BB%BD%EF%BC%9F"><span class="toc-text">为什么归档有时会出现两份？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E4%B8%80%E4%B8%AA%E5%8C%85%E5%90%8D%E5%A6%82%E4%BD%95%E6%B2%BF%E4%B8%A4%E5%B1%82%E9%93%BE%E6%8E%A5%E6%89%BE%E5%88%B0%E4%BB%A3%E7%A0%81"><span class="toc-text">2. 一个包名如何沿两层链接找到代码</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%B8%BA%E4%BB%80%E4%B9%88%E5%AE%BF%E4%B8%BB%E6%9C%BA%E4%B8%8D%E9%9C%80%E8%A6%81%E6%8C%82%E8%BD%BD-Guest-%E7%9A%84-tmpfs%EF%BC%9F"><span class="toc-text">为什么宿主机不需要挂载 Guest 的 tmpfs？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E7%9C%8B%E5%BE%97%E8%A7%81%E9%93%BE%E6%8E%A5%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E6%89%93%E4%B8%8D%E5%BC%80%E6%96%87%E4%BB%B6%EF%BC%9F"><span class="toc-text">3. 看得见链接，为什么打不开文件？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E6%81%A2%E5%A4%8D%E5%BD%92%E6%A1%A3%E6%97%B6%EF%BC%8C%E4%B8%80%E6%AC%A1-open-%E5%A6%82%E4%BD%95%E7%BB%8F%E8%BF%87%E4%B8%A4%E6%AE%B5-FUSE"><span class="toc-text">4. 恢复归档时，一次 open 如何经过两段 FUSE</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E7%AC%AC%E4%B8%80%E6%AC%A1%E8%BF%87%E8%BE%B9%E7%95%8C%EF%BC%8C%E8%B0%81%E5%86%B3%E5%AE%9A%E6%8A%8A%E8%AF%B7%E6%B1%82%E4%BA%A4%E7%BB%99-virtiofsd%EF%BC%9F"><span class="toc-text">4.1 第一次过边界，谁决定把请求交给 virtiofsd？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%8F%AA%E6%89%93%E5%BC%80%E4%B8%80%E6%AC%A1%EF%BC%8C%E5%AE%BF%E4%B8%BB%E6%9C%BA%E5%8D%B4%E5%8F%AF%E8%83%BD%E8%B0%83%E7%94%A8%E4%B8%A4%E6%AC%A1-openat%EF%BC%9F"><span class="toc-text">4.2 为什么只打开一次，宿主机却可能调用两次 openat？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-3-%E7%AC%AC%E4%BA%8C%E6%AC%A1%E8%BF%87%E8%BE%B9%E7%95%8C%EF%BC%8CJuiceFS-%E6%94%B6%E5%88%B0%E7%9A%84%E6%98%AF%E5%93%AA%E4%B8%AA%E7%BC%96%E5%8F%B7%EF%BC%9F"><span class="toc-text">4.3 第二次过边界，JuiceFS 收到的是哪个编号？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-4-%E8%A7%A3%E5%8E%8B%E6%97%B6%E4%B8%BA%E4%BB%80%E4%B9%88%E8%B5%B0%E5%8F%A6%E4%B8%80%E6%9D%A1%E8%B7%AF%EF%BC%9F"><span class="toc-text">4.4 解压时为什么走另一条路？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E5%81%9A%E4%B8%AA%E5%AE%9E%E9%AA%8C%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E8%80%81%E8%BF%9B%E7%A8%8B%E7%9C%8B%E8%B5%B7%E6%9D%A5%E8%BF%98%E6%AD%A3%E5%B8%B8%EF%BC%9F"><span class="toc-text">5. 做个实验，为什么老进程看起来还正常？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E5%9C%A8%E5%B8%B8%E9%A9%BB%E6%B2%99%E7%AE%B1%E9%87%8C%E5%AE%9A%E4%BD%8D%E7%AC%AC%E4%B8%80%E5%A4%84%E5%A4%B1%E8%B4%A5"><span class="toc-text">6. 在常驻沙箱里定位第一处失败</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-%E6%AF%8F%E4%B8%AA%E7%BB%93%E6%9E%9C%E8%83%BD%E7%BC%A9%E5%B0%8F%E5%88%B0%E5%93%AA%E4%B8%80%E5%B1%82%EF%BC%9F"><span class="toc-text">6.1 每个结果能缩小到哪一层？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-%E6%81%A2%E5%A4%8D%E9%A1%BA%E5%BA%8F%E6%80%8E%E6%A0%B7%E5%AE%89%E6%8E%92%EF%BC%9F"><span class="toc-text">6.2 恢复顺序怎样安排？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E5%A6%82%E4%BD%95%E8%AF%81%E6%98%8E-Inbox-%E5%8F%AF%E4%BB%A5%E5%AE%89%E5%85%A8%E5%9B%9E%E6%94%B6%EF%BC%9F"><span class="toc-text">7. 如何证明 Inbox 可以安全回收？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#AICP-%E6%BA%90%E7%A0%81%E5%AE%9A%E4%BD%8D"><span class="toc-text">AICP 源码定位</span></a></li></ol></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
