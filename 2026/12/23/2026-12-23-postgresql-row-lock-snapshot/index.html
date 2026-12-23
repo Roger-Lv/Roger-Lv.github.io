@@ -1,0 +1,542 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>拿到了 PostgreSQL 行锁，为什么还会删掉最后一位管理员？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="两个人同时取消自己的管理员权限。把加锁和计数合并成一条 SQL 后，第二个请求明明等到了锁，却仍然数出两个人。用 PostgreSQL 18.3 的七组实验追踪行锁与快照的生效时间。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="拿到了 PostgreSQL 行锁，为什么还会删掉最后一位管理员？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/23/2026-12-23-postgresql-row-lock-snapshot/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="两个人同时取消自己的管理员权限。把加锁和计数合并成一条 SQL 后，第二个请求明明等到了锁，却仍然数出两个人。用 PostgreSQL 18.3 的七组实验追踪行锁与快照的生效时间。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-23T06:05:50.000Z">
+<meta property="article:modified_time" content="2026-12-23T06:07:17.811Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="事务">
+<meta property="article:tag" content="并发">
+<meta property="article:tag" content="数据库">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "拿到了 PostgreSQL 行锁，为什么还会删掉最后一位管理员？",
+  "url": "https://roger-lv.github.io/2026/12/23/2026-12-23-postgresql-row-lock-snapshot/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-23T06:05:50.000Z",
+  "dateModified": "2026-12-23T06:07:17.811Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/23/2026-12-23-postgresql-row-lock-snapshot/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '拿到了 PostgreSQL 行锁，为什么还会删掉最后一位管理员？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">411</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">550</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">拿到了 PostgreSQL 行锁，为什么还会删掉最后一位管理员？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">拿到了 PostgreSQL 行锁，为什么还会删掉最后一位管理员？</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-23T06:05:50.000Z" title="Published 2026-12-23 14:05:50">2026-12-23</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%90%8E%E7%AB%AF/">Backend Engineering</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>从一次团队权限变更出发，分析 PostgreSQL 的写偏差、行锁与事务快照，以及并发请求应该如何检查同一条业务规则。</p>
+</blockquote>
+<h2 id="1-取消管理员权限">1. 取消管理员权限</h2>
+<p>假设我们正在开发一个团队协作平台。</p>
+<p>用户可以在成员管理页面取消自己的管理员权限，继续以普通成员的身份使用这个团队。</p>
+<p>平台要求<strong>每个团队至少保留一位管理员</strong>。</p>
+<p>目前，团队 7 有两位管理员，用户 ID 分别是 101 和 102。</p>
+<table>
+<thead>
+<tr>
+<th>team_id</th>
+<th>user_id</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>7</td>
+<td>101</td>
+</tr>
+<tr>
+<td>7</td>
+<td>102</td>
+</tr>
+</tbody>
+</table>
+<p>我们用 <code>team_admins</code> 表保存这份名单。一条记录代表一个用户在这个团队拥有管理员权限。取消权限时，删除对应的记录即可。</p>
+<p>最直观的实现分为三步。</p>
+<ol>
+<li>查询这个团队有多少位管理员。</li>
+<li>如果只剩一位，提示用户先指定其他管理员。</li>
+<li>如果还有其他管理员，删除当前用户的记录。</li>
+</ol>
+<p>以 101 的请求为例，服务在一个事务里执行下面的操作。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">BEGIN</span>;</span><br><span class="line"></span><br><span class="line"><span class="keyword">SELECT</span> <span class="built_in">count</span>(<span class="operator">*</span>) <span class="keyword">FROM</span> team_admins <span class="keyword">WHERE</span> team_id <span class="operator">=</span> <span class="number">7</span>;</span><br><span class="line"></span><br><span class="line"><span class="comment">-- 应用查到 2 人，允许继续</span></span><br><span class="line"><span class="keyword">DELETE</span> <span class="keyword">FROM</span> team_admins</span><br><span class="line"><span class="keyword">WHERE</span> team_id <span class="operator">=</span> <span class="number">7</span> <span class="keyword">AND</span> user_id <span class="operator">=</span> <span class="number">101</span>;</span><br><span class="line"></span><br><span class="line"><span class="keyword">COMMIT</span>;</span><br></pre></td></tr></table></figure>
+<p>如果 101 操作完成后，102 再申请取消权限，第二次查询只能查到 1 人，服务会拒绝这次操作。</p>
+<p>现在让两个人同时点击按钮。两个请求都返回成功，团队的管理员名单却空了。</p>
+<p>给团队加锁能解决这个问题吗？实验中，第二个请求确实等到了第一个请求提交，却依然查到了 2 人。</p>
+<p><strong>行锁决定第二个请求什么时候能继续执行，快照决定它能看到哪一份管理员名单。</strong> 如果查询在等锁之前就取得了快照，拿到锁以后仍然可能读到旧名单。</p>
+<span id="more"></span>
+<h3 id="1-1-两个请求都查到了-2-人">1.1 两个请求都查到了 2 人</h3>
+<p>请求 A 来自 101，请求 B 来自 102。我们从最初没有显式加锁的实现看起。使用 PostgreSQL 默认的读已提交（Read Committed）隔离级别，让 A 执行完删除，暂时不提交。</p><div class="article-path"><path-figure src="/figures/team-admin-skew.json"><details><summary>两个请求，分别删除一行 · 分步图解</summary><ol><li><strong>A 查到两人</strong>。A 读到 101 和 102。即使自己退出，名单里也还有 102，所以服务允许 A 继续。</li><li><strong>A 删除自己，暂不提交</strong>。在 A 的事务里，只剩 102。对其他连接来说，101 的删除还没有生效。</li><li><strong>B 仍然查到两人</strong>。B 发起普通查询。它能读取 101 删除前的版本，也能读取 102，于是判断自己可以退出。</li><li><strong>B 删除自己，双方提交</strong>。B 删除 102。A 和 B 修改的是不同的行。A 先提交，B 再提交，团队 7 的管理员名单变为空。</li></ol></details></path-figure></div>
+<p>此时，A 在自己的事务里再查一次，只能查到 102。与此同时，B 执行普通的 <code>SELECT count(*)</code>，仍然能查到 101 和 102。</p>
+<p>因为 A 还没有提交，B 看不到这次删除。</p>
+<p>接下来，B 根据查询结果删除 102。两次删除各自修改一行，都可以执行成功。等两个事务都提交后，团队里就没有管理员了。</p>
+<h3 id="1-2-什么是写偏差？">1.2 什么是写偏差？</h3>
+<p>如果 A 先完成，B 就应该被拒绝。如果 B 先完成，A 就应该被拒绝。</p>
+<p>无论谁先执行，按顺序处理这两个请求，最后都应该还剩一位管理员。</p>
+<p>并发执行却得到了 0 人。</p>
+<p>这种现象称为 <strong>写偏差（Write Skew）</strong>。两个事务读取了一组相关的数据，各自根据读取结果修改其中一部分。一个事务所做的修改，恰好影响了另一个事务做决定的依据。</p>
+<p><a href="/2026/12/06/2026-12-06-http-if-match-postgres-conditional-write/">在之前的商品改价案例中</a>，两个请求都想修改商品 42 的价格。给这行记录加一个版本号，就能判断价格是否被其他人改过。</p>
+<p>这里即使给 102 的记录加上版本号，A 删除 101 时，102 的版本号也不会发生变化。<strong>B 真正依赖的是 101 仍然拥有管理员权限。</strong></p>
+<h2 id="2-为同一个团队加锁">2. 为同一个团队加锁</h2>
+<p>既然两次操作都依赖团队 7 的管理员名单，可以让它们先锁住同一条记录。</p>
+<p><code>teams</code> 表中每个团队都有一行数据。无论 101 还是 102 取消权限，都先执行下面的语句。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> id <span class="keyword">FROM</span> teams <span class="keyword">WHERE</span> id <span class="operator">=</span> <span class="number">7</span> <span class="keyword">FOR</span> <span class="keyword">UPDATE</span>;</span><br></pre></td></tr></table></figure>
+<p><code>FOR UPDATE</code> 会锁住查询返回的行。A 持有团队 7 的行锁时，B 再对这行执行相同的加锁查询，就要等待 A 的事务结束。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/explicit-locking.html#LOCKING-ROWS">PostgreSQL 行级锁</a></p>
+<h3 id="2-1-先加锁，再单独查询">2.1 先加锁，再单独查询</h3>
+<p>下面是 A 成功取消权限的执行过程。这些操作都在同一个数据库连接上完成，取得锁后一直持有到事务结束。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">BEGIN</span> ISOLATION LEVEL READ COMMITTED;</span><br><span class="line"></span><br><span class="line"><span class="comment">-- 第一次查询取得团队 7 的行锁</span></span><br><span class="line"><span class="keyword">SELECT</span> id <span class="keyword">FROM</span> teams <span class="keyword">WHERE</span> id <span class="operator">=</span> <span class="number">7</span> <span class="keyword">FOR</span> <span class="keyword">UPDATE</span>;</span><br><span class="line"></span><br><span class="line"><span class="comment">-- 加锁成功后，发起第二次查询</span></span><br><span class="line"><span class="keyword">SELECT</span> <span class="built_in">count</span>(<span class="operator">*</span>) <span class="keyword">FROM</span> team_admins <span class="keyword">WHERE</span> team_id <span class="operator">=</span> <span class="number">7</span>;</span><br><span class="line"></span><br><span class="line"><span class="comment">-- 服务检查人数，大于 1 才执行删除</span></span><br><span class="line"><span class="keyword">DELETE</span> <span class="keyword">FROM</span> team_admins</span><br><span class="line"><span class="keyword">WHERE</span> team_id <span class="operator">=</span> <span class="number">7</span> <span class="keyword">AND</span> user_id <span class="operator">=</span> <span class="number">101</span>;</span><br><span class="line"></span><br><span class="line"><span class="keyword">COMMIT</span>;</span><br></pre></td></tr></table></figure>
+<p>B 按照完全相同的步骤处理 102 的请求。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant A as 请求 A
+    participant T as 团队 7 的行
+    participant B as 请求 B
+    A-&gt;&gt;T: 取得行锁
+    Note over A: 查到 2 人，删除 101
+    B-&gt;&gt;T: 申请同一把锁
+    Note over B: 等待
+    A-&gt;&gt;T: 提交，释放锁
+    T--&gt;&gt;B: 加锁查询返回
+    Note over B: 另发查询，查到 1 人
+    B-&gt;&gt;T: 保留 102，结束事务</pre></div>
+<p>为什么 B 这一次能查到 1 人？</p>
+<p>数据库执行查询时，需要确定哪些事务的修改对本次查询可见。用来做这项判断的信息称为<strong>快照（Snapshot）</strong>。</p>
+<p>在读已提交级别下，B 的两条查询分别取得快照。</p>
+<ul>
+<li>加锁查询开始时，A 还没有提交。B 在这条语句里等锁。</li>
+<li>计数查询开始时，A 已经提交。B 取得新的快照，能看到 101 已经被删除。</li>
+</ul>
+<p>因此，B 查到 1 人，保留 102 的权限，结束事务。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/transaction-iso.html#XACT-READ-COMMITTED">PostgreSQL 读已提交</a></p>
+<h3 id="2-2-锁住团队行，能自动保护管理员名单吗？">2.2 锁住团队行，能自动保护管理员名单吗？</h3>
+<p><code>teams</code> 和 <code>team_admins</code> 是两张表。锁住 <code>teams</code> 中的一行，其他事务仍然可以直接删除 <code>team_admins</code> 中的记录。</p>
+<p>这套方案有一个前提。<strong>所有可能减少管理员人数的操作，都要先锁住同一个团队，再检查变更后的名单。</strong></p>
+<p>例如，管理员主动降级、后台移除成员、账号注销时清理权限，都可能减少管理员人数。只要有一条路径绕过这项检查，其他请求排队执行也无法保证名单始终非空。</p>
+<p>另外，批量移除两个人时，需要计算整批操作完成后还剩几个人。前面的 <code>count &gt; 1</code> 只适用于每次移除一位现有管理员的场景。</p>
+<h2 id="3-把两次查询合并成一条-SQL">3. 把两次查询合并成一条 SQL</h2>
+<p>上面的接口需要先查团队，再查人数。为了少一次数据库往返，有人可能会把加锁查询写进子查询。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> <span class="built_in">count</span>(<span class="operator">*</span>)</span><br><span class="line"><span class="keyword">FROM</span> team_admins</span><br><span class="line"><span class="keyword">WHERE</span> team_id <span class="operator">=</span> (</span><br><span class="line">    <span class="keyword">SELECT</span> id <span class="keyword">FROM</span> teams</span><br><span class="line">    <span class="keyword">WHERE</span> id <span class="operator">=</span> <span class="number">7</span></span><br><span class="line">    <span class="keyword">FOR</span> <span class="keyword">UPDATE</span></span><br><span class="line">);</span><br></pre></td></tr></table></figure>
+<p>加锁的对象仍然是团队 7。隔离级别仍然是读已提交。外层查询需要拿到团队 ID 才能确定应该统计哪个团队的管理员。</p>
+<p>让 A 删除 101，保持事务打开。B 发出这条 SQL，在团队行上等待。确认 B 已经被阻塞后，让 A 提交。</p>
+<p>这一次，B 的查询返回了 <strong>2</strong>。</p>
+<p>在 B 的连接里，紧接着再单独执行一次 <code>SELECT count(*) FROM team_admins WHERE team_id = 7</code>，结果是 <strong>1</strong>。</p>
+<p>两次返回之间，没人再修改过管理员名单。</p>
+<h3 id="3-1-为什么先返回-2，紧接着又返回-1？">3.1 为什么先返回 2，紧接着又返回 1？</h3>
+<p>把 B 的两次查询放到时间线上，问题就很清楚了。</p><div class="article-path"><path-figure src="/figures/team-admin-snapshot.json"><details><summary>请求 B 的两份快照 · 分步图解</summary><ol><li><strong>合并查询先取得快照</strong>。B 启动包含加锁子查询的计数语句。此时 A 仍在事务中。B 已取得快照，接下来要等团队行锁。</li><li><strong>A 提交，释放行锁</strong>。101 的删除已经提交。现在新发起的普通查询只能读到 102，B 正在执行的语句却开始得更早。</li><li><strong>B 拿到锁，读到旧名单</strong>。B 继续执行合并查询。它按快照 1 统计管理员，101 和 102 都可见，返回 2。</li><li><strong>B 另发一条查询</strong>。没有人再修改名单。B 在同一事务里单独执行一次计数，取得快照 2，只能读到 102。</li></ol></details></path-figure></div>
+<table>
+<thead>
+<tr>
+<th>时刻</th>
+<th>发生的操作</th>
+<th>B 用来统计人数的快照</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>T1</td>
+<td>A 删除 101，尚未提交</td>
+<td>—</td>
+</tr>
+<tr>
+<td>T2</td>
+<td>B 开始执行合并查询，随后等锁</td>
+<td>此时 101 和 102 都可见</td>
+</tr>
+<tr>
+<td>T3</td>
+<td>A 提交，B 取得团队行锁</td>
+<td>仍沿用 T2 的快照</td>
+</tr>
+<tr>
+<td>T4</td>
+<td>B 的合并查询返回</td>
+<td>2 人</td>
+</tr>
+<tr>
+<td>T5</td>
+<td>B 另发一条普通计数查询</td>
+<td>新快照中只剩 102</td>
+</tr>
+</tbody>
+</table>
+<p>子查询和外层查询属于同一条 SQL。子查询结束时，外层对管理员表的普通读取仍然使用这条语句开始时取得的快照。</p>
+<p>A 在 <code>teams</code> 表上只加了锁，实际删除的是 <code>team_admins</code> 中的记录。即使加锁查询要等待，<strong>等锁结束后，外层查询仍然按原来的快照读取管理员名单</strong>。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/applevel-consistency.html">PostgreSQL 关于显式锁与一致性检查的说明</a></p>
+<p>如果服务像原来一样，拿第一次返回的 2 做判断，B 就会继续删除 102。最后两位管理员都被移除了。实验里额外执行的第二次计数，只用来观察这次差异。</p>
+<h2 id="4-改用可重复读会怎样？">4. 改用可重复读会怎样？</h2>
+<p>我们恢复第 2 节的写法，把加锁和计数拆成两条 SQL。这一次只修改事务的隔离级别。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">BEGIN</span> ISOLATION LEVEL REPEATABLE READ;</span><br><span class="line"></span><br><span class="line"><span class="keyword">SELECT</span> id <span class="keyword">FROM</span> teams <span class="keyword">WHERE</span> id <span class="operator">=</span> <span class="number">7</span> <span class="keyword">FOR</span> <span class="keyword">UPDATE</span>;</span><br><span class="line"><span class="keyword">SELECT</span> <span class="built_in">count</span>(<span class="operator">*</span>) <span class="keyword">FROM</span> team_admins <span class="keyword">WHERE</span> team_id <span class="operator">=</span> <span class="number">7</span>;</span><br></pre></td></tr></table></figure>
+<p>可重复读（Repeatable Read）允许同一事务中的多次查询使用同一份快照。在这个例子中，B 执行第一条 <code>SELECT ... FOR UPDATE</code> 时就取得了事务快照。那时 A 尚未提交。</p>
+<p>等到 B 获得锁，再单独发起计数查询，仍然能查到 2 人。</p>
+<p>这里可能会有一个疑问。在可重复读下，如果另一笔事务已经修改了要锁的记录，PostgreSQL 有时会报并发更新错误。为什么这里没有报错？</p>
+<p>再看一下 A 实际执行的操作。</p>
+<table>
+<thead>
+<tr>
+<th>记录</th>
+<th>A 做了什么</th>
+<th>B 随后做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>团队 7</td>
+<td>加锁，未修改团队数据</td>
+<td>锁住同一行</td>
+</tr>
+<tr>
+<td>管理员 101</td>
+<td>删除</td>
+<td>通过旧快照读到这行</td>
+</tr>
+<tr>
+<td>管理员 102</td>
+<td>读取</td>
+<td>删除</td>
+</tr>
+</tbody>
+</table>
+<p>A 没有更新或删除团队行，B 可以在 A 提交后正常取得这把锁。两个人又分别删除了不同的管理员记录，因此这组操作没有触发同一行的并发更新错误。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/transaction-iso.html#XACT-REPEATABLE-READ">PostgreSQL 可重复读</a></p>
+<p>对于这个接口，读已提交的两条语句恰好满足业务需要。第一条让请求排队，第二条在轮到自己时重新查看名单。</p>
+<h2 id="5-如何验证-B-真的等过锁？">5. 如何验证 B 真的等过锁？</h2>
+<p>只看两条请求日志，很难确定 B 是在 A 提交之前还是之后开始执行查询的。</p>
+<p>我们可以再开一个数据库连接，专门观察这两个事务。下面的实验使用本地 PostgreSQL 18.3 和 Psycopg 3.3.10。Psycopg 是 Python 连接 PostgreSQL 的驱动程序。</p>
+<h3 id="5-1-先确认阻塞关系">5.1 先确认阻塞关系</h3>
+<p>实验脚本从客户端连接中取得 A 和 B 对应的数据库进程 ID。观察连接调用 <code>pg_blocking_pids</code>，查询正在阻塞 B 的进程。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line">blockers = obs.execute(</span><br><span class="line">    <span class="string">&quot;SELECT pg_blocking_pids(%s)&quot;</span>,</span><br><span class="line">    (pid_b,),</span><br><span class="line">).fetchone()[<span class="number">0</span>]</span><br><span class="line"></span><br><span class="line"><span class="keyword">if</span> pid_a <span class="keyword">in</span> blockers:</span><br><span class="line">    <span class="keyword">return</span></span><br></pre></td></tr></table></figure>
+<p>对于需要等待的实验，脚本会反复检查这个条件。只有确认 A 正在阻塞 B，才让 A 提交或回滚。如果在限定时间内没有观察到阻塞，实验就报错退出。</p>
+<p>这样即使两台机器执行脚本的速度不同，也不用靠预估的休眠时间来安排两个请求的先后顺序。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/functions-info.html#FUNCTIONS-INFO-SESSION">PostgreSQL 会话信息函数</a></p>
+<h3 id="5-2-再确认计数使用了哪份快照">5.2 再确认计数使用了哪份快照</h3>
+<p>A 删除 101 后，在提交之前调用 <code>pg_current_xact_id()</code> 取得当前事务的编号。脚本把这个编号交给 B，让 B 在统计人数的同时多返回一列。</p>
+<p>下面是 B 的合并查询在实验中的写法。<code>%s</code> 是驱动程序绑定参数的位置。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> <span class="built_in">count</span>(<span class="operator">*</span>),</span><br><span class="line">       pg_visible_in_snapshot(</span><br><span class="line">           <span class="operator">%</span>s::xid8, pg_current_snapshot()</span><br><span class="line">       ) <span class="keyword">AS</span> a_finished</span><br><span class="line"><span class="keyword">FROM</span> team_admins</span><br><span class="line"><span class="keyword">WHERE</span> team_id <span class="operator">=</span> (</span><br><span class="line">    <span class="keyword">SELECT</span> id <span class="keyword">FROM</span> teams</span><br><span class="line">    <span class="keyword">WHERE</span> id <span class="operator">=</span> <span class="number">7</span></span><br><span class="line">    <span class="keyword">FOR</span> <span class="keyword">UPDATE</span></span><br><span class="line">);</span><br></pre></td></tr></table></figure>
+<p><code>pg_current_snapshot()</code> 取得当前查询使用的快照。对于本例的顶层事务，<code>pg_visible_in_snapshot</code> 可以判断取得快照时，A 是否已经结束。</p>
+<p>为什么放到同一条查询里？如果等计数返回后再查，读已提交下取得的可能已经是下一份快照了。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/functions-info.html#FUNCTIONS-PG-SNAPSHOT">PostgreSQL 事务与快照信息函数</a></p>
+<h3 id="5-3-七组实验结果">5.3 七组实验结果</h3>
+<p>每组实验都从 101、102 两位管理员开始。A 先删除 101，暂时不提交。B 用第一次计数决定是否删除 102。观察用的第二次计数始终在 B 尝试删除之前执行。</p>
+<p>下表是本机实测结果。「等锁」表示观察连接确认过 B 在等待 A。「A 已结束」按 B 首次计数的快照判断。「人数」一列依次列出首次计数和第二次计数，最后一列是留在名单里的用户 ID。</p>
+<table>
+<thead>
+<tr>
+<th>实验</th>
+<th><span style="white-space:nowrap">等锁</span></th>
+<th>A 已<span style="white-space:nowrap">结束</span></th>
+<th><span style="white-space:nowrap">人数</span></th>
+<th><span style="white-space:nowrap">留任</span></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>读已提交，<span style="white-space:nowrap">不加锁</span></td>
+<td>否</td>
+<td>否</td>
+<td>2→2</td>
+<td>无</td>
+</tr>
+<tr>
+<td>可重复读，<span style="white-space:nowrap">不加锁</span></td>
+<td>否</td>
+<td>否</td>
+<td>2→2</td>
+<td>无</td>
+</tr>
+<tr>
+<td>读已提交，<span style="white-space:nowrap">分开查</span></td>
+<td>是</td>
+<td>是</td>
+<td>1→1</td>
+<td>102</td>
+</tr>
+<tr>
+<td>可重复读，<span style="white-space:nowrap">分开查</span></td>
+<td>是</td>
+<td>否</td>
+<td>2→2</td>
+<td>无</td>
+</tr>
+<tr>
+<td>读已提交，<span style="white-space:nowrap">合并查</span></td>
+<td>是</td>
+<td>否</td>
+<td><strong>2→1</strong></td>
+<td>无</td>
+</tr>
+<tr>
+<td>读已提交，<span style="white-space:nowrap">分开查</span><br/>A 回滚</td>
+<td>是</td>
+<td>是</td>
+<td>2→2</td>
+<td>101</td>
+</tr>
+<tr>
+<td>可串行化，<span style="white-space:nowrap">不加锁</span></td>
+<td>否</td>
+<td>否</td>
+<td>2→2</td>
+<td>102</td>
+</tr>
+</tbody>
+</table>
+<p>表中的「不加锁」指没有显式锁住团队行。对于这三组实验，A 等到 B 执行删除后才提交。最后一行的两次计数都发生在 B 第一次提交之前，最终名单则记录了 B 重试后的结果。</p>
+<p>注意第六行。A 回滚和 A 提交都会让 B 取得行锁，<code>a_finished</code> 也都会返回真。<strong>这个值能告诉我们 A 是否已经结束。要知道删除有没有生效，还得看实际查到的记录。</strong></p>
+<p><a href="/examples/postgres-admin-snapshot.py">下载完整实验脚本 postgres-admin-snapshot.py</a></p>
+<p>在安装了 PostgreSQL 18 的 macOS 或 Linux 上，确认普通用户可以运行 <code>initdb</code> 和 <code>pg_ctl</code>。将脚本下载到当前目录后执行下面的命令。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">python3 -m venv .venv</span><br><span class="line">.venv/bin/python -m pip install <span class="string">&quot;psycopg[binary]==3.3.10&quot;</span></span><br><span class="line">.venv/bin/python postgres-admin-snapshot.py</span><br></pre></td></tr></table></figure>
+<p>脚本在临时目录初始化独立的数据库实例，关闭 TCP 监听，通过私有目录下的 Unix 套接字连接。运行完成后关闭实例并清理临时目录。</p>
+<p>运行后，先比较下面两行输出。<code>count</code> 是 B 用来做决定的人数，<code>probe</code> 是额外查询的人数，<code>final</code> 是两个事务结束后的管理员 ID 列表。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">split-rc     waited=1 count=1 visible=True  probe=1 final=[102] B=kept</span><br><span class="line">combined-rc  waited=1 count=2 visible=False probe=1 final=[] B=removed</span><br></pre></td></tr></table></figure>
+<p>两组的 <code>waited</code> 都是 1。只查锁等待日志，很容易漏掉这个差异。</p>
+<h2 id="6-使用可串行化事务">6. 使用可串行化事务</h2>
+<p>如果业务规则涉及多张表，所有操作都需要精心安排加锁顺序，维护起来可能比较复杂。PostgreSQL 还提供了另一种方案，使用可串行化（Serializable）隔离级别。</p>
+<p>可串行化要求，成功提交的事务放在一起，其执行结果应当能够用某一种串行顺序解释。</p>
+<p>回到最初的实现。去掉对团队行的显式加锁，让两个请求都在可串行化事务里查询人数，判断是否允许取消权限，然后执行删除。</p>
+<h3 id="6-1-为什么有一个事务无法提交？">6.1 为什么有一个事务无法提交？</h3>
+<p>A 读到了 102 的记录，随后 B 删除了 102。要解释 A 的读取结果，A 就应该排在 B 前面。</p>
+<p>B 同样读到了 101 的记录。要解释 B 的读取结果，B 又应该排在 A 前面。</p>
+<p>两个顺序要求互相矛盾。PostgreSQL 会跟踪并发事务之间的读写依赖。当检测到可能破坏可串行化的依赖关系时，数据库可以中止其中一个事务，返回 SQLSTATE <code>40001</code>，即序列化失败。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/transaction-iso.html#XACT-SERIALIZABLE">PostgreSQL 可串行化隔离级别</a></p>
+<p>在这次实验中，两条 <code>DELETE</code> 都返回了影响 1 行。A 先提交成功，B 在执行 <code>COMMIT</code> 时收到 <code>40001</code>，之前删除 102 的操作被回滚。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">serial       waited=0 count=2 visible=False probe=2 final=[102] B=40001 at COMMIT, retry count=1, kept</span><br></pre></td></tr></table></figure>
+<p>换一个执行顺序，失败的事务和报错的位置都可能变化。应用需要检查整个事务执行过程中的错误，包括最后的提交。</p>
+<h3 id="6-2-重试时为什么要重新统计人数？">6.2 重试时为什么要重新统计人数？</h3>
+<p>假设服务收到 <code>40001</code> 后，新开一个事务，只重试之前的删除操作。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">DELETE</span> <span class="keyword">FROM</span> team_admins</span><br><span class="line"><span class="keyword">WHERE</span> team_id <span class="operator">=</span> <span class="number">7</span> <span class="keyword">AND</span> user_id <span class="operator">=</span> <span class="number">102</span>;</span><br></pre></td></tr></table></figure>
+<p>这时 101 已经被删除。直接执行这条语句，数据库完全可以允许它成功。因为这次请求没有再检查团队里还剩多少位管理员。</p>
+<p>正确的重试范围应当包含查询、业务判断和写入。</p>
+<p>第一次，B 查到 2 人，尝试删除 102，提交失败。第二次，B 在新事务里查到 1 人，服务应该提示用户先指定其他管理员。</p>
+<p><strong>数据库重试成功，接口最终仍然可以返回业务拒绝。</strong></p>
+<p>生产环境中应该限制重试次数，结合请求剩余时间做退避。依赖这项保证的读写路径都需要采用相应的可串行化事务，并且各条路径单独执行时就应该遵守业务规则。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/mvcc-serialization-failure-handling.html">PostgreSQL 序列化失败处理</a></p>
+<p>如果取消权限后还要通知用户，可以把待发送的通知和权限变更写入同一笔事务，再由后台任务发送。这样，失败那一轮写入的通知也会一起回滚。具体实现可以参考 <a href="/2026/12/04/2026-12-04-transactional-outbox/">Transactional Outbox</a>。</p>
+<h2 id="7-生产环境中的检查与恢复">7. 生产环境中的检查与恢复</h2>
+<p>对于这个团队管理接口，如果权限变更的入口比较集中，可以使用读已提交，在同一事务中先锁团队行，再单独读取管理员名单。代码评审时，尤其要留意有人把两次查询合并成一次，或者把第二次查询交给只读副本。</p>
+<p>如果采用可串行化事务，建议在监控里区分第一次尝试、事务重试和最终业务结果。一次正常的业务拒绝与一次重试耗尽，需要不同的处理方式。</p>
+<table>
+<thead>
+<tr>
+<th>观察项</th>
+<th>出现异常后优先检查</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>团队行的锁等待时间</td>
+<td>是否有批处理长时间占锁，事务中是否包含外部请求</td>
+</tr>
+<tr>
+<td><code>40001</code> 次数和重试耗尽次数</td>
+<td>哪类权限变更同时发生，失败后是否重新执行了检查</td>
+</tr>
+<tr>
+<td>取消最后一位管理员的拒绝次数</td>
+<td>是否有批量操作在反复提交相同请求</td>
+</tr>
+<tr>
+<td>没有管理员的有效团队数</td>
+<td>是否存在绕过检查的脚本、注销流程或历史数据</td>
+</tr>
+</tbody>
+</table>
+<p>如果线上已经出现了没有管理员的团队，修复接口以后，旧数据仍然需要处理。</p>
+<p>在本文的简化模型里，可以从团队表出发，查找没有任何管理员记录的团队。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> t.id</span><br><span class="line"><span class="keyword">FROM</span> teams <span class="keyword">AS</span> t</span><br><span class="line"><span class="keyword">WHERE</span> <span class="keyword">NOT</span> <span class="keyword">EXISTS</span> (</span><br><span class="line">    <span class="keyword">SELECT</span> <span class="number">1</span></span><br><span class="line">    <span class="keyword">FROM</span> team_admins <span class="keyword">AS</span> a</span><br><span class="line">    <span class="keyword">WHERE</span> a.team_id <span class="operator">=</span> t.id</span><br><span class="line">);</span><br></pre></td></tr></table></figure>
+<p>从 <code>team_admins</code> 表直接按团队分组会漏掉最需要找的那批数据。管理员人数为 0 的团队，在这张表里连一行记录都没有。</p>
+<p>实际排查时还要排除已经解散或尚未完成初始化的团队。由平台运维人员结合变更审计和团队归属确认恢复对象，再通过经过授权的恢复流程补回管理员，最后重新执行查询核对结果。</p>
+<h2 id="8-自测">8. 自测</h2>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>两个请求都用读已提交，先锁团队行，再单独统计人数。A 删除 101 后回滚，B 等到锁。此时 B 能取消 102 的权限吗？</legend><div class="quiz-option"><input type="radio" id="quiz-rollback-0" name="quiz-rollback"><label for="quiz-rollback-0">不能，A 执行过删除，B 只能查到 102</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>A 已经回滚，101 的管理员身份仍然有效。B 的计数语句能看到 101 和 102。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-rollback-1" name="quiz-rollback"><label for="quiz-rollback-1">可以，B 查到 2 人，操作后还剩 101</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>B 等到的是 A 的事务结束。提交和回滚都会释放这把锁，实际人数需要重新查询。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-rollback-2" name="quiz-rollback"><label for="quiz-rollback-2">不能，等待行锁一定会收到 40001</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>这个例子中 A 在团队表上只加了行锁，最后又回滚了事务。B 可以正常继续。</p></div></div></fieldset>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>可串行化实验中，A 提交，B 在提交时收到 40001。B 应该从哪里重新开始？</legend><div class="quiz-option"><input type="radio" id="quiz-retry-0" name="quiz-retry"><label for="quiz-retry-0">再发一次 COMMIT</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>原事务的删除已经回滚。再发送提交命令无法恢复那次操作。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-retry-1" name="quiz-retry"><label for="quiz-retry-1">新开事务，直接删除 102</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>上一轮读到的 2 人已经过时。直接删除 102 会让团队失去最后一位管理员。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-retry-2" name="quiz-retry"><label for="quiz-retry-2">新开事务，重新查询并判断是否允许删除</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>这一轮只有 102 还在名单中，服务应拒绝本次操作。重试事务也可能得到正常的业务拒绝。</p></div></div></fieldset>
+<p>回到最初的问题。排查这类并发故障时，可以把两个时刻分别标出来。<strong>请求在什么时候拿到了锁？决定能否删除的那条查询，又在什么时候取得了快照？</strong> 这两个时刻之间，可能正好发生了另一个事务的提交。</p>
+<h2 id="参考资料">参考资料</h2>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/transaction-iso.html">PostgreSQL 18 · 事务隔离与快照</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/explicit-locking.html">PostgreSQL 18 · 显式锁与行锁冲突</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/applevel-consistency.html">PostgreSQL 18 · 应用层一致性检查</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/functions-info.html">PostgreSQL 18 · 事务 ID 与快照信息函数</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/mvcc-serialization-failure-handling.html">PostgreSQL 18 · 序列化失败与事务重试</a></li>
+</ol>
+<script defer src="/js/path-figure.js"></script></article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/23/2026-12-23-postgresql-row-lock-snapshot/">https://roger-lv.github.io/2026/12/23/2026-12-23-postgresql-row-lock-snapshot/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/%E4%BA%8B%E5%8A%A1/">事务</a><a class="post-meta__tags" href="/tags/%E5%B9%B6%E5%8F%91/">并发</a><a class="post-meta__tags" href="/tags/%E6%95%B0%E6%8D%AE%E5%BA%93/">数据库</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/23/2026-12-23-linux-kubernetes-cluster-ops/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">Linux 与 Kubernetes 集群运维入门</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/10/2026-12-10-sqlite-wal-long-reader/"><time class="post-index-label" datetime="2026-12-10T06:15:00.000Z">2026-12-10</time><span class="post-index-title">订单仍在提交，SQLite 的 WAL 文件为什么一直涨？</span></a></li><li><a class="post-index-row" href="/2026/12/16/2026-12-16-go-sql-transaction-connection-pool/"><time class="post-index-label" datetime="2026-12-16T06:03:00.000Z">2026-12-16</time><span class="post-index-title">Go 连接池：支付回执查询超时，为什么多开一条连接又读到了旧状态？</span></a></li><li><a class="post-index-row" href="/2024/07/31/2024-07-31-SpringBoot-Transactional%E5%92%8C@Transaction/"><time class="post-index-label" datetime="2024-07-30T16:00:00.000Z">2024-07-31</time><span class="post-index-title">SpringBoot Transactional和@Transaction</span></a></li><li><a class="post-index-row" href="/2024/08/08/2024-08-08-%E5%B9%B6%E5%8F%91%EF%BC%9AJava%E7%9A%84Future%E5%92%8CFutureTask/"><time class="post-index-label" datetime="2024-08-07T16:00:00.000Z">2024-08-08</time><span class="post-index-title">并发：Java的Future和FutureTask</span></a></li><li><a class="post-index-row" href="/2026/08/24/2026-08-24-%E6%B7%B1%E5%85%A5%E7%90%86%E8%A7%A3GoChannel%E9%98%BB%E5%A1%9E%E4%B8%8EPanic/"><time class="post-index-label" datetime="2026-08-23T16:00:00.000Z">2026-08-24</time><span class="post-index-title">深入理解 Go Channel:何时阻塞?何时引发 Panic?</span></a></li><li><a class="post-index-row" href="/2026/12/07/2026-12-07-go-singleflight-cache-miss/"><time class="post-index-label" datetime="2026-12-07T06:04:00.000Z">2026-12-07</time><span class="post-index-title">热门商品缓存过期，数据库会被查几次？Go singleflight 的请求合并机制</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E5%8F%96%E6%B6%88%E7%AE%A1%E7%90%86%E5%91%98%E6%9D%83%E9%99%90"><span class="toc-text">1. 取消管理员权限</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#1-1-%E4%B8%A4%E4%B8%AA%E8%AF%B7%E6%B1%82%E9%83%BD%E6%9F%A5%E5%88%B0%E4%BA%86-2-%E4%BA%BA"><span class="toc-text">1.1 两个请求都查到了 2 人</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#1-2-%E4%BB%80%E4%B9%88%E6%98%AF%E5%86%99%E5%81%8F%E5%B7%AE%EF%BC%9F"><span class="toc-text">1.2 什么是写偏差？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E4%B8%BA%E5%90%8C%E4%B8%80%E4%B8%AA%E5%9B%A2%E9%98%9F%E5%8A%A0%E9%94%81"><span class="toc-text">2. 为同一个团队加锁</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E5%85%88%E5%8A%A0%E9%94%81%EF%BC%8C%E5%86%8D%E5%8D%95%E7%8B%AC%E6%9F%A5%E8%AF%A2"><span class="toc-text">2.1 先加锁，再单独查询</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E9%94%81%E4%BD%8F%E5%9B%A2%E9%98%9F%E8%A1%8C%EF%BC%8C%E8%83%BD%E8%87%AA%E5%8A%A8%E4%BF%9D%E6%8A%A4%E7%AE%A1%E7%90%86%E5%91%98%E5%90%8D%E5%8D%95%E5%90%97%EF%BC%9F"><span class="toc-text">2.2 锁住团队行，能自动保护管理员名单吗？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E6%8A%8A%E4%B8%A4%E6%AC%A1%E6%9F%A5%E8%AF%A2%E5%90%88%E5%B9%B6%E6%88%90%E4%B8%80%E6%9D%A1-SQL"><span class="toc-text">3. 把两次查询合并成一条 SQL</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%85%88%E8%BF%94%E5%9B%9E-2%EF%BC%8C%E7%B4%A7%E6%8E%A5%E7%9D%80%E5%8F%88%E8%BF%94%E5%9B%9E-1%EF%BC%9F"><span class="toc-text">3.1 为什么先返回 2，紧接着又返回 1？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E6%94%B9%E7%94%A8%E5%8F%AF%E9%87%8D%E5%A4%8D%E8%AF%BB%E4%BC%9A%E6%80%8E%E6%A0%B7%EF%BC%9F"><span class="toc-text">4. 改用可重复读会怎样？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E5%A6%82%E4%BD%95%E9%AA%8C%E8%AF%81-B-%E7%9C%9F%E7%9A%84%E7%AD%89%E8%BF%87%E9%94%81%EF%BC%9F"><span class="toc-text">5. 如何验证 B 真的等过锁？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E5%85%88%E7%A1%AE%E8%AE%A4%E9%98%BB%E5%A1%9E%E5%85%B3%E7%B3%BB"><span class="toc-text">5.1 先确认阻塞关系</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E5%86%8D%E7%A1%AE%E8%AE%A4%E8%AE%A1%E6%95%B0%E4%BD%BF%E7%94%A8%E4%BA%86%E5%93%AA%E4%BB%BD%E5%BF%AB%E7%85%A7"><span class="toc-text">5.2 再确认计数使用了哪份快照</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-3-%E4%B8%83%E7%BB%84%E5%AE%9E%E9%AA%8C%E7%BB%93%E6%9E%9C"><span class="toc-text">5.3 七组实验结果</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E4%BD%BF%E7%94%A8%E5%8F%AF%E4%B8%B2%E8%A1%8C%E5%8C%96%E4%BA%8B%E5%8A%A1"><span class="toc-text">6. 使用可串行化事务</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-%E4%B8%BA%E4%BB%80%E4%B9%88%E6%9C%89%E4%B8%80%E4%B8%AA%E4%BA%8B%E5%8A%A1%E6%97%A0%E6%B3%95%E6%8F%90%E4%BA%A4%EF%BC%9F"><span class="toc-text">6.1 为什么有一个事务无法提交？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-%E9%87%8D%E8%AF%95%E6%97%B6%E4%B8%BA%E4%BB%80%E4%B9%88%E8%A6%81%E9%87%8D%E6%96%B0%E7%BB%9F%E8%AE%A1%E4%BA%BA%E6%95%B0%EF%BC%9F"><span class="toc-text">6.2 重试时为什么要重新统计人数？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E7%94%9F%E4%BA%A7%E7%8E%AF%E5%A2%83%E4%B8%AD%E7%9A%84%E6%A3%80%E6%9F%A5%E4%B8%8E%E6%81%A2%E5%A4%8D"><span class="toc-text">7. 生产环境中的检查与恢复</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-%E8%87%AA%E6%B5%8B"><span class="toc-text">8. 自测</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8F%82%E8%80%83%E8%B5%84%E6%96%99"><span class="toc-text">参考资料</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
