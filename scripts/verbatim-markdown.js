@@ -74,6 +74,14 @@ hexo.extend.filter.register('before_post_render', post => {
       .replace('docker/container/exec/#set-environment-variables-for-the-exec-process---env--e)', 'docker/container/exec/#env)')
   }
 
+  // The v1.13.1 template ends on the service account line. Keep the source manuscript intact.
+  if (post.source === '_posts/2026-12-23-longhorn-manager-daemonset-or-deployment.md') {
+    post.content = post.content.replace(
+      'deployment-global-manager.yaml#L101-L106)',
+      'deployment-global-manager.yaml#L105)',
+    )
+  }
+
   if (post.manuscript_reference_list) {
     post.content = require('../lib/manuscript-references')(post.content)
   }
