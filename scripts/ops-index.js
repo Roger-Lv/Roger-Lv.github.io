@@ -9,11 +9,11 @@ hexo.extend.filter.register('after_post_render', post => {
   }
   post.content = post.content.replace(/<table>([\s\S]*?)<\/table>/, (table, rows) => {
     if (!rows.includes('<th>章节</th>')) return table
-    const body = rows.replace(/<td>(\d+)<\/td>(?=\s*<\/tr>)/g, (cell, number) => {
+    const body = rows.replace(/<td>(\d+(?:、\d+)*)<\/td>(?=\s*<\/tr>)/g, cell => cell.replace(/\d+/g, number => {
       const id = targets.get(number)
-      if (!id) return cell
-      return '<td><a aria-label="跳到第 ' + number + ' 章" href="#' + id + '">' + number + '</a></td>'
-    })
+      if (!id) return number
+      return '<a aria-label="跳到第 ' + number + ' 章" href="#' + id + '">' + number + '</a>'
+    }))
     return '<table class="ops-index">' + body + '</table>'
   })
 }, 30)

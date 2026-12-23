@@ -67,6 +67,13 @@ hexo.extend.filter.register('before_post_render', post => {
     )
   }
 
+  // Resolve the companion article and Docker's renamed anchor only in the rendered copy.
+  if (post.source === '_posts/2026-12-23-nvidia-driver-capabilities-from-oci-to-mount.md') {
+    post.content = post.content
+      .replace('上一篇从“CUDA 能用', '[上一篇](/2026/12/23/2026-12-23-gpu-container-driver-mounts-and-debugging/)从“CUDA 能用')
+      .replace('docker/container/exec/#set-environment-variables-for-the-exec-process---env--e)', 'docker/container/exec/#env)')
+  }
+
   if (post.manuscript_reference_list) {
     post.content = require('../lib/manuscript-references')(post.content)
   }
@@ -80,7 +87,7 @@ hexo.extend.filter.register('before_post_render', post => {
   }
 
   // Page titles are plain text, while the manuscript can mark commands as inline code.
-  const heading = post.content.match(/^# (.*)\n/)
+  const heading = post.content.match(/^\s*# (.*)\n/)
   if (heading && (heading[1] === post.title || heading[1].replace(/`([^`]+)`/g, '$1') === post.title)) {
     post.content = post.content.slice(heading[0].length)
   }
