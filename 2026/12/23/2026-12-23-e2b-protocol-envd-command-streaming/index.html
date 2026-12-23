@@ -1,0 +1,711 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>一条命令如何在沙箱里运行？从 E2B 协议读到 envd 源码 | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="跟着一条 commands.run() 请求，从控制面创建沙箱，到 envd 启动进程、读取两条 Linux 管道，再到 Python 回调收到实时输出。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="一条命令如何在沙箱里运行？从 E2B 协议读到 envd 源码">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/23/2026-12-23-e2b-protocol-envd-command-streaming/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="跟着一条 commands.run() 请求，从控制面创建沙箱，到 envd 启动进程、读取两条 Linux 管道，再到 Python 回调收到实时输出。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-23T09:09:00.000Z">
+<meta property="article:modified_time" content="2026-12-23T09:09:18.950Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Linux">
+<meta property="article:tag" content="Agent">
+<meta property="article:tag" content="Go">
+<meta property="article:tag" content="Sandbox">
+<meta property="article:tag" content="E2B">
+<meta property="article:tag" content="Connect RPC">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "一条命令如何在沙箱里运行？从 E2B 协议读到 envd 源码",
+  "url": "https://roger-lv.github.io/2026/12/23/2026-12-23-e2b-protocol-envd-command-streaming/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-23T09:09:00.000Z",
+  "dateModified": "2026-12-23T09:09:18.950Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/23/2026-12-23-e2b-protocol-envd-command-streaming/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '一条命令如何在沙箱里运行？从 E2B 协议读到 envd 源码',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">415</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">554</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">一条命令如何在沙箱里运行？从 E2B 协议读到 envd 源码</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-phrase" style="font-size:min(1em,max(1.25rem,6.62vw))">一条命令如何在沙箱里运行？</span><span class="title-phrase" style="font-size:min(1em,max(1.25rem,6.62vw))">从 E2B 协议读到 envd 源码</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-23T09:09:00.000Z" title="Published 2026-12-23 17:09:00">2026-12-23</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>一个编程 Agent 把脚本放到远程沙箱里，调用 <code>sandbox.commands.run()</code>。脚本要运行两秒，函数也要两秒后才返回，可是第一行日志几乎立刻就出现在了界面上。</p>
+<p><strong>既然函数还没返回，这行日志是怎么到达客户端的？</strong></p>
+<p>答案藏在两次不同的“返回”里。远端进程每写出一段数据，沙箱里的守护进程 <code>envd</code> 就有机会把它发给客户端。Python SDK 在等待命令结束的过程中，一边读这些消息，一边调用你的回调。直到收齐退出信息、流正常结束，<code>run()</code> 才把最终结果交给调用者。</p>
+<p>下面用一个会跳过坏数据的小程序，跟踪一行日志从 Linux 文件描述符到 Python 回调的全过程。</p>
+<blockquote>
+<p>本文分析 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/E2B/blob/3740c6686fa2710fba329972d697659077358537/packages/python-sdk/pyproject.toml">Python SDK 2.68.0</a> 和 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/pkg/version.go">envd 0.14.0</a> 两份源码快照。主线是普通 Shell 命令，未启用伪终端（PTY）。链接固定到具体提交，便于对照。云上模板实际携带的 <code>envd</code> 版本可能不同。</p>
+</blockquote>
+<h2 id="1-先跑一条能看见时间差的命令">1. 先跑一条能看见时间差的命令</h2>
+<p>假设要把 <code>18</code>、<code>bad</code>、<code>24</code> 三行数据相加。脚本会跳过无效值，把提示写进标准错误，把结果 <code>42</code> 写进文件。中间的两次 <code>sleep</code> 让我们有时间观察输出。</p>
+<p>本机需要 Python 3.11 或更高版本。安装 SDK，并在运行环境中按<a target="_blank" rel="noopener" href="https://docs.e2b.dev/api-key">官方说明</a>设置 <code>E2B_API_KEY</code>。下面的示例会创建真实云沙箱，运行时可能产生费用。沙箱模板需要提供 Bash 和 <code>python3</code>。只想在本机观察缓冲现象，可以直接看第 7 节。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">python3 -m pip install <span class="string">&quot;e2b==2.68.0&quot;</span></span><br></pre></td></tr></table></figure>
+<p>把下面的代码保存为 <code>demo.py</code>。外层 Python 在本机运行，字符串 <code>job</code> 里的 Python 在沙箱运行。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br><span class="line">23</span><br><span class="line">24</span><br><span class="line">25</span><br><span class="line">26</span><br><span class="line">27</span><br><span class="line">28</span><br><span class="line">29</span><br><span class="line">30</span><br><span class="line">31</span><br><span class="line">32</span><br><span class="line">33</span><br><span class="line">34</span><br><span class="line">35</span><br><span class="line">36</span><br><span class="line">37</span><br><span class="line">38</span><br><span class="line">39</span><br><span class="line">40</span><br><span class="line">41</span><br><span class="line">42</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">from</span> time <span class="keyword">import</span> monotonic</span><br><span class="line"><span class="keyword">from</span> e2b <span class="keyword">import</span> CommandExitException, Sandbox</span><br><span class="line"></span><br><span class="line">job = <span class="string">&quot;&quot;&quot;\</span></span><br><span class="line"><span class="string">import sys</span></span><br><span class="line"><span class="string">import time</span></span><br><span class="line"><span class="string">from pathlib import Path</span></span><br><span class="line"><span class="string"></span></span><br><span class="line"><span class="string">print(&quot;start&quot;)</span></span><br><span class="line"><span class="string">time.sleep(1)</span></span><br><span class="line"><span class="string">total = 0</span></span><br><span class="line"><span class="string">for row in [&quot;18&quot;, &quot;bad&quot;, &quot;24&quot;]:</span></span><br><span class="line"><span class="string">    try:</span></span><br><span class="line"><span class="string">        total += int(row)</span></span><br><span class="line"><span class="string">    except ValueError:</span></span><br><span class="line"><span class="string">        print(f&quot;skip: &#123;row&#125;&quot;, file=sys.stderr)</span></span><br><span class="line"><span class="string">time.sleep(1)</span></span><br><span class="line"><span class="string">Path(__file__).with_name(&quot;result.txt&quot;).write_text(str(total))</span></span><br><span class="line"><span class="string">print(f&quot;sum=&#123;total&#125;&quot;)</span></span><br><span class="line"><span class="string">&quot;&quot;&quot;</span></span><br><span class="line"></span><br><span class="line">sbx = Sandbox.create(template=<span class="string">&quot;base&quot;</span>, timeout=<span class="number">300</span>)</span><br><span class="line"><span class="keyword">try</span>:</span><br><span class="line">    sbx.files.write(<span class="string">&quot;/tmp/job.py&quot;</span>, job)</span><br><span class="line">    t0 = monotonic()</span><br><span class="line"></span><br><span class="line">    <span class="keyword">def</span> <span class="title function_">show</span>(<span class="params">channel, chunk</span>):</span><br><span class="line">        <span class="built_in">print</span>(<span class="string">f&quot;<span class="subst">&#123;monotonic() - t0:<span class="number">5.2</span>f&#125;</span>s <span class="subst">&#123;channel&#125;</span> <span class="subst">&#123;chunk!r&#125;</span>&quot;</span>, flush=<span class="literal">True</span>)</span><br><span class="line"></span><br><span class="line">    result = sbx.commands.run(</span><br><span class="line">        <span class="string">&quot;python3 -u /tmp/job.py&quot;</span>,</span><br><span class="line">        timeout=<span class="number">15</span>,</span><br><span class="line">        on_stdout=<span class="keyword">lambda</span> chunk: show(<span class="string">&quot;stdout&quot;</span>, chunk),</span><br><span class="line">        on_stderr=<span class="keyword">lambda</span> chunk: show(<span class="string">&quot;stderr&quot;</span>, chunk),</span><br><span class="line">    )</span><br><span class="line">    <span class="built_in">print</span>(<span class="string">&quot;exit_code =&quot;</span>, result.exit_code)</span><br><span class="line">    <span class="built_in">print</span>(<span class="string">&quot;file =&quot;</span>, sbx.files.read(<span class="string">&quot;/tmp/result.txt&quot;</span>))</span><br><span class="line"><span class="keyword">except</span> CommandExitException <span class="keyword">as</span> exc:</span><br><span class="line">    <span class="built_in">print</span>(<span class="string">&quot;命令失败&quot;</span>, exc.exit_code, <span class="built_in">repr</span>(exc.stderr))</span><br><span class="line">    <span class="keyword">raise</span></span><br><span class="line"><span class="keyword">finally</span>:</span><br><span class="line">    sbx.kill()</span><br></pre></td></tr></table></figure>
+<p>运行 <code>python3 demo.py</code>。把相邻且属于同一行的片段合并后，一次典型的输出可能如下。时间只用于展示先后关系。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line"> 0.10s stdout &#x27;start\n&#x27;</span><br><span class="line"> 1.10s stderr &#x27;skip: bad\n&#x27;</span><br><span class="line"> 2.10s stdout &#x27;sum=42\n&#x27;</span><br><span class="line">exit_code = 0</span><br><span class="line">file = 42</span><br></pre></td></tr></table></figure>
+<p>这里有三个容易忽略的细节。</p>
+<ul>
+<li><code>-u</code> 作用在远端 Python 上，尽快把输出写入管道。外层 <code>flush=True</code> 作用在本机，尽快把回调收到的内容显示出来。</li>
+<li><code>stderr</code> 里有一条警告，退出码依然为 <code>0</code>。程序自己决定跳过坏行后能否继续，不应仅凭 <code>stderr</code> 是否为空判断成败。</li>
+<li><code>result.stdout</code> 默认还会保留 <code>&quot;start\nsum=42\n&quot;</code>。示例只打印退出码和结果文件，避免把回调已显示的内容再打印一遍。</li>
+</ul>
+<h2 id="2-同一个-Sandbox-对象，背后有两条请求路径">2. 同一个 Sandbox 对象，背后有两条请求路径</h2>
+<p>通常说的 <strong>E2B 协议</strong>，指 E2B SDK 与沙箱平台约定的一组接口和行为。生命周期管理用 HTTP 和 JSON，文件内容有专门的 HTTP 接口，命令执行则使用支持流式响应的 Connect RPC。兼容平台可以选用不同的隔离技术。</p>
+<p>如果模型提出“执行这个脚本”，通常由 Agent 程序里的工具函数调用 SDK。SDK 先向平台申请一个环境，再把脚本和命令送到这个环境。按这两类操作划分，就得到了控制面和数据面。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;Agent 的工具函数&quot;] --&gt; S[&quot;E2B SDK&quot;]
+    S --&gt;|&quot;创建、连接、销毁&quot;| C[&quot;控制面 API&quot;]
+    S --&gt;|&quot;文件、命令、终端&quot;| P[&quot;数据面入口 client-proxy&quot;]
+    C --&gt; O[&quot;节点上的 Orchestrator&quot;]
+    P --&gt; G[&quot;节点上的沙箱代理&quot;]
+    subgraph VM[&quot;目标沙箱&quot;]
+        E[&quot;envd · 默认端口 49983&quot;]
+        E --&gt; F[&quot;文件系统&quot;]
+        E --&gt; R[&quot;用户进程&quot;]
+    end
+    O -.-&gt;|&quot;准备环境并初始化&quot;| E
+    G --&gt;|&quot;转发请求和响应流&quot;| E</pre></div>
+<p>两条路径在图中都通向 <code>envd</code>。创建时，节点上的 Orchestrator 要确认它能工作。执行命令时，代理把请求转发给它。两者目的不同，日常输出无须逐条交给生命周期 API 处理。</p>
+<table>
+<thead>
+<tr>
+<th>示例里的调用</th>
+<th>去哪里</th>
+<th>关键接口</th>
+<th>完成时拿到了什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Sandbox.create()</code></td>
+<td>控制面</td>
+<td><code>POST /v2/sandboxes</code></td>
+<td>沙箱 ID、域名和访问凭证等</td>
+</tr>
+<tr>
+<td><code>sbx.files.write()</code></td>
+<td>数据面</td>
+<td><code>POST /files</code></td>
+<td>远端文件写入结果</td>
+</tr>
+<tr>
+<td><code>sbx.commands.run()</code></td>
+<td>数据面</td>
+<td><code>POST /process.Process/Start</code></td>
+<td>启动、输出和退出事件组成的流</td>
+</tr>
+<tr>
+<td><code>sbx.files.read()</code></td>
+<td>数据面</td>
+<td><code>GET /files</code></td>
+<td>文件内容</td>
+</tr>
+<tr>
+<td><code>sbx.kill()</code></td>
+<td>控制面</td>
+<td><code>DELETE /sandboxes/&#123;sandboxID&#125;</code></td>
+<td>沙箱销毁结果</td>
+</tr>
+</tbody>
+</table>
+<p>文件上传使用 <code>multipart/form-data</code>。列目录、查看属性等操作走文件系统 RPC。示例中的 <code>/tmp/job.py</code> 和 <code>/tmp/result.txt</code> 都在同一个沙箱中，所以后续命令能直接看到先前上传的文件。要带走结果，记得在销毁前读出来。</p>
+<p>可对照<a target="_blank" rel="noopener" href="https://docs.e2b.dev/api-reference/sandboxes/create-sandbox-v2">创建接口</a>、<a target="_blank" rel="noopener" href="https://github.com/e2b-dev/E2B/blob/3740c6686fa2710fba329972d697659077358537/packages/python-sdk/e2b/sandbox_sync/filesystem/filesystem.py">文件读写实现</a>、<a target="_blank" rel="noopener" href="https://docs.e2b.dev/api-reference/process/start">进程启动接口</a>和<a target="_blank" rel="noopener" href="https://docs.e2b.dev/api-reference/sandboxes/delete-sandbox">销毁接口</a>。</p>
+<h2 id="3-控制面如何让一个沙箱变得可用">3. 控制面如何让一个沙箱变得可用</h2>
+<p><code>Sandbox.create()</code> 里的 <code>template=&quot;base&quot;</code> 指定起始环境。想象一下，用同一份模板创建两次，会得到两个独立实例。<strong>模板决定起点，<code>sandboxID</code> 确定这次操作的是哪一个实例。</strong></p>
+<p>在 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/E2B/blob/3740c6686fa2710fba329972d697659077358537/packages/python-sdk/e2b/sandbox_sync/sandbox_api.py#L246-L313">SDK 的创建逻辑</a>中，SDK 把参数装入 <code>NewSandboxV2</code>，调用 <code>post_v2_sandboxes.sync_detailed()</code>。略去默认字段，发给平台的请求可以写成这样。</p>
+<figure class="highlight http"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">POST</span> <span class="string">/v2/sandboxes</span> <span class="meta">HTTP/1.1</span></span><br><span class="line"><span class="attribute">Host</span><span class="punctuation">: </span>api.e2b.app</span><br><span class="line"><span class="attribute">X-API-Key</span><span class="punctuation">: </span>&lt;项目 API Key&gt;</span><br><span class="line"><span class="attribute">Content-Type</span><span class="punctuation">: </span>application/json</span><br><span class="line"></span><br><span class="line"><span class="language-json"><span class="punctuation">&#123;</span><span class="attr">&quot;templateID&quot;</span><span class="punctuation">:</span><span class="string">&quot;base&quot;</span><span class="punctuation">,</span><span class="attr">&quot;timeout&quot;</span><span class="punctuation">:</span><span class="number">300</span><span class="punctuation">&#125;</span></span></span><br></pre></td></tr></table></figure>
+<p>在 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/docs/ARCHITECTURE.md#sandbox-creation">E2B 开源运行时的典型创建路径</a>中，平台找到模板对应的构建产物，选择计算节点，再让该节点上的 Orchestrator 准备环境。下面画的是从带内存的模板快照恢复 Firecracker microVM 的路径。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant S as SDK
+    participant A as 平台 API
+    participant O as Orchestrator
+    participant V as 沙箱虚拟机
+    participant E as envd
+    S-&gt;&gt;A: 申请 base 模板的实例
+    A-&gt;&gt;A: 鉴权、查模板、选节点
+    A-&gt;&gt;O: 请求创建沙箱
+    O-&gt;&gt;V: 准备磁盘与网络，恢复快照
+    O-&gt;&gt;E: 调用内部 &#x2F;init
+    E--&gt;&gt;O: 初始化完成
+    O--&gt;&gt;A: 实例就绪
+    A--&gt;&gt;S: 201，返回实例信息和凭证</pre></div>
+<p>为什么要等 <code>/init</code>？虚拟机可以已经开始运行，里面的服务却还没有准备好。节点需要把本次实例的配置交给 <code>envd</code>，并等它确认。这样，上一节才可以在 <code>create()</code> 返回后紧接着写文件。这个内部初始化接口由运行时调用。</p>
+<p>创建响应中有几项信息会直接影响下一次请求。</p>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>后续用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sandboxID</code></td>
+<td>代理用它定位实例</td>
+</tr>
+<tr>
+<td><code>domain</code></td>
+<td>SDK 用来构造沙箱访问地址</td>
+</tr>
+<tr>
+<td><code>envdAccessToken</code></td>
+<td>SDK 用它向目标沙箱的服务证明访问权限</td>
+</tr>
+<tr>
+<td><code>envdVersion</code></td>
+<td>SDK 据此判断某些能力是否可用，例如能否显式关闭标准输入</td>
+</tr>
+</tbody>
+</table>
+<p><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/E2B/blob/3740c6686fa2710fba329972d697659077358537/packages/python-sdk/e2b/sandbox_sync/main.py#L1340-L1383">SDK 构造沙箱请求头的代码</a>把这些信息保存在本地对象和连接配置中。此时本机的 <code>sbx</code> 是访问远程实例的句柄。删掉本机变量不会主动销毁远端环境，所以示例把 <code>kill()</code> 放在 <code>finally</code> 中。</p>
+<h2 id="4-数据面如何把命令送到正确的沙箱">4. 数据面如何把命令送到正确的沙箱</h2>
+<h3 id="4-1-从-Python-字符串到进程启动请求">4.1 从 Python 字符串到进程启动请求</h3>
+<p>看 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/E2B/blob/3740c6686fa2710fba329972d697659077358537/packages/python-sdk/e2b/sandbox_sync/commands/command.py#L397-L477"><code>Commands.run()</code> 和 <code>_start()</code></a>。SDK 先调用 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/E2B/blob/3740c6686fa2710fba329972d697659077358537/packages/python-sdk/e2b/sandbox/commands/main.py#L44-L62"><code>shell_command()</code></a>，默认把命令交给 Bash。<code>-l</code> 表示按登录 Shell 启动，<code>-c</code> 表示把下一个参数当作命令字符串执行。</p>
+<p>下面用简化的 Python 代码还原这一步，省略鉴权、版本判断和异常处理。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 源码逻辑示意，依赖 SDK 内部类型</span></span><br><span class="line">executable, args = shell_command(<span class="literal">None</span>, <span class="string">&quot;python3 -u /tmp/job.py&quot;</span>)</span><br><span class="line">config = ProcessConfig(cmd=executable, args=args)</span><br><span class="line">events = rpc.start(StartRequest(process=config, stdin=<span class="literal">False</span>))</span><br></pre></td></tr></table></figure>
+<p>把请求消息展开，就能看到远端需要的参数。<code>cmd</code> 是可执行文件，<code>args</code> 是传给它的参数。还可以用 <code>cwd</code> 指定工作目录、用 <code>envs</code> 设置本次命令的环境变量。</p>
+<figure class="highlight json"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="punctuation">&#123;</span></span><br><span class="line">  <span class="attr">&quot;process&quot;</span><span class="punctuation">:</span> <span class="punctuation">&#123;</span></span><br><span class="line">    <span class="attr">&quot;cmd&quot;</span><span class="punctuation">:</span> <span class="string">&quot;/bin/bash&quot;</span><span class="punctuation">,</span></span><br><span class="line">    <span class="attr">&quot;args&quot;</span><span class="punctuation">:</span> <span class="punctuation">[</span><span class="string">&quot;-l&quot;</span><span class="punctuation">,</span> <span class="string">&quot;-c&quot;</span><span class="punctuation">,</span> <span class="string">&quot;python3 -u /tmp/job.py&quot;</span><span class="punctuation">]</span></span><br><span class="line">  <span class="punctuation">&#125;</span><span class="punctuation">,</span></span><br><span class="line">  <span class="attr">&quot;stdin&quot;</span><span class="punctuation">:</span> <span class="literal"><span class="keyword">false</span></span></span><br><span class="line"><span class="punctuation">&#125;</span></span><br></pre></td></tr></table></figure>
+<p>这里的 <code>-u</code> 属于内层 <code>python3</code>。Bash 收到完整的命令字符串后再解析它。因此，若命令中有来自外部的文件名或文本，要考虑 Shell 引号和展开规则。示例把脚本作为文件上传，让命令字符串保持固定。</p>
+<h3 id="4-2-为什么每个沙箱都能用-49983-端口">4.2 为什么每个沙箱都能用 49983 端口</h3>
+<p>不同沙箱有各自的网络环境。同一个端口号可以反复使用，代理需要同时知道<strong>哪台沙箱</strong>和<strong>沙箱里的哪个服务</strong>。以官方共享域名为例，请求头的关键部分如下。</p>
+<figure class="highlight http"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">POST</span> <span class="string">/process.Process/Start</span> <span class="meta">HTTP/1.1</span></span><br><span class="line"><span class="attribute">Host</span><span class="punctuation">: </span>sandbox.e2b.app</span><br><span class="line"><span class="attribute">Content-Type</span><span class="punctuation">: </span>application/connect+json</span><br><span class="line"><span class="attribute">Connect-Protocol-Version</span><span class="punctuation">: </span>1</span><br><span class="line"><span class="attribute">E2b-Sandbox-Id</span><span class="punctuation">: </span>&lt;创建时返回的 sandboxID&gt;</span><br><span class="line"><span class="attribute">E2b-Sandbox-Port</span><span class="punctuation">: </span>49983</span><br><span class="line"><span class="attribute">X-Access-Token</span><span class="punctuation">: </span>&lt;创建时返回的 envdAccessToken&gt;</span><br></pre></td></tr></table></figure>
+<ul>
+<li><code>E2b-Sandbox-Id</code> 指定目标实例。入口代理 <code>client-proxy</code> 根据路由记录找到承载它的节点。</li>
+<li><code>E2b-Sandbox-Port</code> 指定实例内的服务。节点代理把这次请求转给对应沙箱的 <code>envd</code>。SDK 通过 HTTPS 访问公网入口，开发机无须直连虚拟机的 49983 端口。</li>
+<li><code>X-Access-Token</code> 携带沙箱访问凭证。项目 API Key 留给控制面使用。实例 ID 负责寻址，不能代替访问凭证。</li>
+</ul>
+<p><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/docs/ARCHITECTURE.md#L952-L969">代理实现说明</a>和 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/E2B/blob/3740c6686fa2710fba329972d697659077358537/packages/python-sdk/e2b/connection_config.py#L343-L387">SDK 地址选择逻辑</a>还给出了另一种形式，即用 <code>&lt;port&gt;-&lt;sandboxID&gt;.&lt;domain&gt;</code> 标识目标。如果在日志中看到这种域名，仍可以从中读出同样的两项路由信息。</p>
+<h3 id="4-3-为什么只发一条请求就能收到多条消息">4.3 为什么只发一条请求就能收到多条消息</h3>
+<p>RPC 是远程过程调用。这里把“启动进程”视为一次远程函数调用。打开 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/spec/process/process.proto#L5-L21"><code>process.proto</code></a>，重点看下面两条方法声明。</p>
+<figure class="highlight protobuf"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="function"><span class="keyword">rpc</span> Start(StartRequest) <span class="keyword">returns</span> (stream StartResponse)</span>;</span><br><span class="line"><span class="function"><span class="keyword">rpc</span> Connect(ConnectRequest) <span class="keyword">returns</span> (stream ConnectResponse)</span>;</span><br></pre></td></tr></table></figure>
+<p><code>Start</code> 启动一个进程，<code>Connect</code> 订阅已有进程。返回类型里的 <code>stream</code> 表明服务端能在同一次调用中连续返回多条响应。客户端无需每隔一秒查询日志。</p>
+<p>这里有三层约定，分别解决不同问题。</p>
+<table>
+<thead>
+<tr>
+<th>层次</th>
+<th>负责什么</th>
+<th>本例</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Protobuf 定义</td>
+<td>消息有哪些字段、值是什么类型</td>
+<td><code>ProcessConfig</code>、<code>StartRequest</code>、<code>ProcessEvent</code></td>
+</tr>
+<tr>
+<td>消息编码</td>
+<td>每条消息怎样变为字节</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/E2B/blob/3740c6686fa2710fba329972d697659077358537/packages/python-sdk/e2b/envd/client_sync/__init__.py#L56-L90">这个版本的 Python 客户端</a>选用 JSON 编码</td>
+</tr>
+<tr>
+<td>Connect 流式传输</td>
+<td>一条消息在哪里结束，下一条从哪里开始</td>
+<td>每条消息前有标志位和长度，结束时还有终止帧</td>
+</tr>
+</tbody>
+</table>
+<p>上面的 JSON 是<strong>解码后的消息内容</strong>。在 <code>application/connect+json</code> 模式下，一条未压缩的普通消息由 1 字节标志位 <code>0</code>、4 字节大端长度和指定长度的 UTF-8 JSON 组成。“大端”表示高位字节先放，长度按字节计算。响应也按帧读取，流末尾用标志位 <code>2</code> 标记终止帧。</p>
+<p>这解释了两个常见现象。直接把 JSON 文本发给 <code>Start</code> 会少掉帧头。把响应交给按行读取 <code>data:</code> 的 SSE 客户端也会读错边界。想亲手解码，可以看<a target="_blank" rel="noopener" href="https://docs.e2b.dev/api-reference/process/start">官方 Start 示例</a>和 <a target="_blank" rel="noopener" href="https://connectrpc.com/docs/protocol/#streaming-rpcs">Connect 流式协议</a>。</p>
+<h2 id="5-深入-envd，谁在另一端执行命令">5. 深入 envd，谁在另一端执行命令</h2>
+<p><code>envd</code> 是运行在沙箱内部的 Go 守护进程。在 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/main.go#L218-L256"><code>main.go</code></a> 里，文件服务和进程服务被挂到同一个 HTTP 路由器上。<a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/service.go#L136-L145">进程服务的注册函数</a>调用生成的 <code>NewProcessHandler</code>。请求到达 <code>/process.Process/Start</code> 后，最终进入 <code>Service.Start</code> 和 <code>handleStart</code>。</p>
+<p>到这里，网络请求第一次和 Linux 进程发生了直接联系。</p>
+<h3 id="5-1-一条命令配一个-Handler">5.1 一条命令配一个 Handler</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/start.go#L23-L85"><code>handleStart</code></a> 先取得执行用户，读取超时设置，再用 <code>handler.New</code> 创建本次命令的处理对象。这个对象保存要启动的命令、管道、PID 和事件通道。<code>envd</code> 可以常驻，同一个沙箱里的多条命令各有自己的处理对象。</p>
+<p><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/handler/handler.go#L184-L257"><code>handler.New</code></a> 会解析工作目录，确认路径存在，并合并用户环境、沙箱默认环境和本次请求指定的环境变量。若 <code>cwd</code> 指向不存在的目录，启动过程可以在获得 PID 之前就失败。</p>
+<p>普通命令随后按下面的顺序启动。图里省略了失败清理分支。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;handleStart 读取用户与超时&quot;] --&gt; B[&quot;handler.New 准备命令和管道&quot;]
+    B --&gt; C[&quot;订阅 DataEvent 和 EndEvent&quot;]
+    C --&gt; D[&quot;proc.Start 启动子进程&quot;]
+    D --&gt; E[&quot;按 PID 登记进程&quot;]
+    E --&gt; F[&quot;发送 start 事件&quot;]
+    E --&gt; G[&quot;另一个协程调用 proc.Wait&quot;]
+    F --&gt; H[&quot;发送输出，空闲时可发送心跳&quot;]
+    H --&gt; I[&quot;数据通道关闭后取出退出事件&quot;]
+    G --&gt;|&quot;提供退出信息&quot;| I
+    I --&gt; J[&quot;发送进程结束事件&quot;]</pre></div>
+<p>读 Go 源码时，先认识两个词。<strong>goroutine（协程）</strong> 是可以独立执行一段代码的轻量任务。<strong>channel（通道）</strong> 让一个协程把消息交给另一个协程。这里负责读取管道的协程只管生产事件，负责发送的协程再把它们写入同一条 RPC 响应流。</p>
+<p>还有个容易看错的函数名。下面两行摘自 <code>handleStart</code>。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">data, dataCancel := proc.DataEvent.Fork()</span><br><span class="line">end, endCancel := proc.EndEvent.Fork()</span><br></pre></td></tr></table></figure>
+<p>这里的 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/handler/multiplex.go#L101-L132"><code>Fork()</code></a> 是给当前 RPC 新建一个订阅通道，返回值分别是接收事件的通道和取消订阅的函数。它与 Linux 创建子进程的 <code>fork()</code> 系统调用没有关系。真正启动普通命令的是后面的 <code>proc.Start()</code>。</p>
+<p>有两处顺序值得留意。第一，普通命令在启动前就已订阅输出。即使 <code>echo</code> 一启动就写完并退出，接收方也已经准备好了。第二，<a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/start.go#L87-L174">发送协程</a>会先等 <code>start</code>，再消费数据通道。即使读取协程已经拿到首批字节，客户端正常收到的第一条进程事件仍然带着 PID。</p>
+<h3 id="5-2-两条-Linux-管道如何接住输出">5.2 两条 Linux 管道如何接住输出</h3>
+<p>Linux 进程通常会用到三个文件描述符。<code>0</code> 对应标准输入，<code>1</code> 对应标准输出，<code>2</code> 对应标准错误。平时在终端执行脚本，输出会显示在终端里。远程执行时，<code>envd</code> 把子进程的 <code>1</code> 和 <code>2</code> 分别接到两条管道的写端，自己保留读端。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    subgraph Child[&quot;沙箱内的命令&quot;]
+        A[&quot;print 写正常结果&quot;] --&gt; B[&quot;fd 1 · stdout&quot;]
+        C[&quot;print 写跳过提示&quot;] --&gt; D[&quot;fd 2 · stderr&quot;]
+    end
+    B --&gt; P[&quot;标准输出管道&quot;]
+    D --&gt; Q[&quot;标准错误管道&quot;]
+    subgraph Daemon[&quot;envd 进程&quot;]
+        P --&gt; R[&quot;协程读取 stdout&quot;]
+        Q --&gt; T[&quot;协程读取 stderr&quot;]
+        R --&gt;|&quot;标记为 stdout&quot;| U[&quot;DataEvent 分发&quot;]
+        T --&gt;|&quot;标记为 stderr&quot;| U
+        U --&gt; V[&quot;当前 RPC 的发送协程&quot;]
+    end</pre></div>
+<p>把 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/handler/handler.go#L691-L733"><code>newChildPipes</code></a> 和<a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/handler/handler.go#L323-L350">管道绑定</a>放在一起，关键操作可简化成这几行 Go 代码。这里省略了错误处理和资源释放。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 原理示意。每个 os.Pipe() 依次返回读端、写端和错误。</span></span><br><span class="line">stdoutR, stdoutW, _ := os.Pipe()</span><br><span class="line">stderrR, stderrW, _ := os.Pipe()</span><br><span class="line">cmd.Stdout = stdoutW</span><br><span class="line">cmd.Stderr = stderrW</span><br><span class="line"><span class="comment">// envd 的两个读取协程分别持有 stdoutR 和 stderrR。</span></span><br></pre></td></tr></table></figure>
+<p><code>print(&quot;start&quot;)</code> 写入第一条管道。<code>print(&quot;skip: bad&quot;, file=sys.stderr)</code> 写入第二条。上层回调之所以能区分它们，是因为从子进程开始，这两路数据就保持独立。</p>
+<p><strong>为什么要同时读两条管道？</strong> 管道容量有限。如果父进程先读完 stdout 才去读 stderr，子进程有可能先把 stderr 填满，阻塞在下一次写入。此时父进程还在等 stdout 结束，双方就可能一直等下去。两个读取协程让两路输出都能持续被取走。</p>
+<h3 id="5-3-从字节到事件，为什么回调不一定收到完整的一行">5.3 从字节到事件，为什么回调不一定收到完整的一行</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/handler/handler.go#L350-L433">两个读取循环</a>每次从对应管道读取一块字节。以 stdout 为例，当读取到 <code>n &gt; 0</code> 个字节且存在订阅者时，处理逻辑可简写为下面这样。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 原理示意。publishStdout 代表封装事件并写入分发通道的步骤。</span></span><br><span class="line">n, err := stdout.Read(buf)</span><br><span class="line"><span class="keyword">if</span> n &gt; <span class="number">0</span> &amp;&amp; outMultiplex.HasSubscribers() &#123;</span><br><span class="line">    data := slices.Clone(buf[:n])</span><br><span class="line">    publishStdout(data)</span><br><span class="line">&#125;</span><br><span class="line"><span class="comment">// 处理完本次读出的字节，再判断 err 或 EOF。</span></span><br></pre></td></tr></table></figure>
+<p>为什么要复制？因为下一次 <code>Read</code> 会复用同一块缓冲区，而发送协程可能还没消费上一次的内容。复制后，排队等待发送的数据不会被下一次读取覆盖。</p>
+<p>这份实现为每路读取准备了 32 KiB 缓冲区。它是一次读取的容量上限，读取不必等到装满。Linux <a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man7/pipe.7.html">管道</a>传递的是字节流，没有“这是一次 <code>print</code>”这样的边界。</p>
+<p>因此，一次回调可能带来两行，也可能只带来半行。两条管道的读取又彼此独立，紧挨着写出的 stdout 和 stderr 也可能以不同顺序到达。按行解析日志时，应分别维护两路缓冲区，遇到换行才交付完整行，结束后再处理余下的内容。</p>
+<h3 id="5-4-为什么必须关闭写端">5.4 为什么必须关闭写端</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/handler/handler.go#L536-L558"><code>Handler.Start</code></a> 调用 <code>cmd.Start</code> 启动普通进程，随后执行 <code>closeChildIO()</code>。子进程还在运行，为什么现在就要关文件？</p>
+<p>因为子进程已经继承了写端，<code>envd</code> 手里还留着自己的副本。只要任意进程仍持有某条管道的写端，读端在读完现有数据后就还不能认定数据彻底结束。即使脚本退出了，多留一个写端也可能让读取协程一直等不到 EOF。</p>
+<p>正常退出时，两个读取协程结束，<code>outWg.Wait()</code> 返回，数据源关闭。<a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/handler/handler.go#L627-L675"><code>Handler.Wait</code></a> 在输出完成或被取消后调用 <code>cmd.Wait()</code> 回收子进程，取得退出状态并发布 <code>end</code> 事件。<a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/start.go#L131-L174">发送端</a>先读完数据通道，再取出退出事件发送。这样，已经进入分发通道的最后一段输出能排在退出信息前面。</p>
+<blockquote>
+<p><strong>这里有两个不同的 Wait。</strong> 沙箱里的 Go <code>cmd.Wait()</code> 负责回收本地子进程。开发机上的 Python <code>CommandHandle.wait()</code> 负责读取远程事件并得到结果。它们运行在不同机器上，中间靠响应流联系。</p>
+</blockquote>
+<p>如果改用 PTY，进程连接到伪终端，<code>envd</code> 从终端主端读取 <code>pty</code> 数据。它适合交互式 Shell 和需要终端控制的程序。要单独分析 stdout 和 stderr，应像本文一样使用普通命令模式。</p>
+<h2 id="6-一行日志怎样变成-Python-回调">6. 一行日志怎样变成 Python 回调</h2>
+<p>现在沿着返回方向看。先把网络代理合并成一个转发环节，图中的响应都经由它原路返回。时间线从 <code>commands.run()</code> 开始，此时沙箱已创建好，脚本也已上传。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant A as Agent
+    participant S as Python SDK
+    participant E as envd
+    participant P as 远端命令
+    A-&gt;&gt;S: run，传入两个回调
+    S-&gt;&gt;E: Process.Start
+    E-&gt;&gt;P: 启动，连接两条管道
+    E--&gt;&gt;S: start，携带 PID
+    S-&gt;&gt;S: 构造句柄，开始 wait
+    P--&gt;&gt;E: stdout 写入 start
+    E--&gt;&gt;S: data，来源为 stdout
+    S--&gt;&gt;A: on_stdout 收到 start
+    P--&gt;&gt;E: stderr 写入 skip 提示
+    E--&gt;&gt;S: data，来源为 stderr
+    S--&gt;&gt;A: on_stderr 收到 skip 提示
+    P-&gt;&gt;P: 写入 result.txt
+    P--&gt;&gt;E: stdout 写入 sum&#x3D;42
+    E--&gt;&gt;S: data，来源为 stdout
+    S--&gt;&gt;A: on_stdout 收到 sum&#x3D;42
+    P--&gt;&gt;E: 退出，管道到达 EOF
+    E--&gt;&gt;S: end，退出码为 0
+    E--&gt;&gt;S: Connect 流正常结束
+    S--&gt;&gt;A: run 返回 CommandResult</pre></div>
+<p>注意图中两个同名的 <code>start</code>。第一个是 <code>envd</code> 告知 SDK “进程已经启动”的事件。第二个是示例脚本自己打印的五个字母，属于 stdout 数据。删掉第一条 <code>print</code>，启动事件仍然存在。</p>
+<h3 id="6-1-进程事件如何编码">6.1 进程事件如何编码</h3>
+<p>在 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/spec/process/process.proto#L69-L105"><code>ProcessEvent</code> 的定义</a>中，<code>oneof</code> 表示一条事件在这些类别里至多选择一种。</p>
+<table>
+<thead>
+<tr>
+<th>进程事件</th>
+<th>主要内容</th>
+<th>SDK 用它做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>start</code></td>
+<td><code>pid</code></td>
+<td>建立命令句柄</td>
+</tr>
+<tr>
+<td><code>data</code></td>
+<td><code>stdout</code>、<code>stderr</code> 或 <code>pty</code> 三者之一的字节</td>
+<td>解码并交给对应回调</td>
+</tr>
+<tr>
+<td><code>keepalive</code></td>
+<td>心跳</td>
+<td>维持空闲连接，不产生用户日志</td>
+</tr>
+<tr>
+<td><code>end</code></td>
+<td>退出码、退出状态、可选的错误信息</td>
+<td>构造执行结果</td>
+</tr>
+</tbody>
+</table>
+<p>拿第一行 <code>start\n</code> 举例。它在 Protobuf 中是 <code>bytes</code>。用 <a target="_blank" rel="noopener" href="https://protobuf.dev/programming-guides/json/">ProtoJSON</a> 表达时，字节字段用 Base64 编码。去掉 Connect 帧头后，一条包含完整首行的消息可以长这样。</p>
+<figure class="highlight json"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="punctuation">&#123;</span><span class="attr">&quot;event&quot;</span><span class="punctuation">:</span><span class="punctuation">&#123;</span><span class="attr">&quot;data&quot;</span><span class="punctuation">:</span><span class="punctuation">&#123;</span><span class="attr">&quot;stdout&quot;</span><span class="punctuation">:</span><span class="string">&quot;c3RhcnQK&quot;</span><span class="punctuation">&#125;</span><span class="punctuation">&#125;</span><span class="punctuation">&#125;</span></span><br></pre></td></tr></table></figure>
+<p>SDK 先按消息类型还原字节，再把字节解码为文本。回调拿到的是 <code>&quot;start\n&quot;</code>，无须自己处理 Base64。若一个中文字符的 UTF-8 字节恰好跨了两条消息，该怎么办？<a target="_blank" rel="noopener" href="https://github.com/e2b-dev/E2B/blob/3740c6686fa2710fba329972d697659077358537/packages/python-sdk/e2b/sandbox_sync/commands/command_handle.py#L54-L146"><code>CommandHandle</code></a> 为 stdout 和 stderr 各维护一个增量解码器。第一块结尾不完整的字节可以留到下一块继续解码。</p>
+<h3 id="6-2-为什么同步调用也能实时输出">6.2 为什么同步调用也能实时输出</h3>
+<p>答案就在 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/E2B/blob/3740c6686fa2710fba329972d697659077358537/packages/python-sdk/e2b/sandbox_sync/commands/command.py#L542-L566"><code>_create_handle()</code></a> 和 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/E2B/blob/3740c6686fa2710fba329972d697659077358537/packages/python-sdk/e2b/sandbox_sync/commands/command_handle.py#L171-L217"><code>wait()</code></a> 这两个函数中。</p>
+<p><code>_create_handle()</code> 先从事件迭代器取出启动事件，提取 PID，再把<strong>同一个迭代器的剩余部分</strong>保存在 <code>CommandHandle</code> 里。接下来的行为由 <code>background</code> 决定。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;收到 start 和 PID&quot;] --&gt; B[&quot;创建 CommandHandle&quot;]
+    B --&gt; C{&quot;background 是否为 True&quot;}
+    C --&gt;|&quot;是&quot;| D[&quot;先把句柄交给调用者&quot;]
+    C --&gt;|&quot;否&quot;| E[&quot;SDK 立即调用 wait&quot;]
+    D --&gt;|&quot;调用者随后执行 wait&quot;| F[&quot;逐条读取剩余事件&quot;]
+    E --&gt; F
+    F --&gt; G{&quot;收到什么&quot;}
+    G --&gt;|&quot;data&quot;| H[&quot;解码并调用输出回调&quot;]
+    H --&gt; F
+    G --&gt;|&quot;keepalive&quot;| F
+    G --&gt;|&quot;end&quot;| I[&quot;记录结果，继续确认流正常结束&quot;]
+    I --&gt; J{&quot;退出码为 0 吗&quot;}
+    J --&gt;|&quot;是&quot;| K[&quot;返回 CommandResult&quot;]
+    J --&gt;|&quot;否&quot;| L[&quot;抛出 CommandExitException&quot;]</pre></div>
+<p>图中画的是能正常收齐事件的路径。前台执行时，<code>wait()</code> 在循环中拿到一块文本就调用一次回调。<strong>同步只意味着调用方要等最终结果，等待期间照样可以处理消息。</strong> 因为回调在读取循环里执行，回调本身如果很慢，也会拖延下一块数据的处理。</p>
+<p>想先拿到 PID，可以在第 1 节中用下面的代码替换原来的 <code>result = sbx.commands.run(...)</code>，保留它在 <code>try</code> 中的缩进。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br></pre></td><td class="code"><pre><span class="line">handle = sbx.commands.run(</span><br><span class="line">    <span class="string">&quot;python3 -u /tmp/job.py&quot;</span>,</span><br><span class="line">    background=<span class="literal">True</span>,</span><br><span class="line">    timeout=<span class="number">15</span>,</span><br><span class="line">)</span><br><span class="line"><span class="built_in">print</span>(<span class="string">&quot;pid =&quot;</span>, handle.pid)</span><br><span class="line">result = handle.wait(</span><br><span class="line">    on_stdout=<span class="keyword">lambda</span> chunk: show(<span class="string">&quot;stdout&quot;</span>, chunk),</span><br><span class="line">    on_stderr=<span class="keyword">lambda</span> chunk: show(<span class="string">&quot;stderr&quot;</span>, chunk),</span><br><span class="line">)</span><br></pre></td></tr></table></figure>
+<p>后台模式让调用方自己决定何时等待。在这份同步 SDK 中，要持续处理输出，就需要消费句柄里的事件，例如调用上面的 <code>wait()</code>。长任务若只需转发日志，可在 <code>run()</code> 中加 <code>retain_output=False</code>。回调仍会执行，最终 <code>result.stdout</code> 和 <code>result.stderr</code> 为 <code>None</code>，避免在本机保存完整输出。</p>
+<h3 id="6-3-为何-HTTP-200-仍可能失败">6.3 为何 HTTP 200 仍可能失败</h3>
+<p>需要分清三个不同层次的信号。</p>
+<table>
+<thead>
+<tr>
+<th>信号</th>
+<th>可以确认什么</th>
+<th>还要看什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>HTTP 200</td>
+<td>服务端已经开始返回流式响应</td>
+<td>后续仍可能出现 RPC 错误</td>
+</tr>
+<tr>
+<td>进程的 <code>end</code> 事件</td>
+<td>拿到了进程的退出状态</td>
+<td>退出码是否符合预期，流是否完整结束</td>
+</tr>
+<tr>
+<td>Connect 终止帧</td>
+<td>RPC 流以何种状态结束</td>
+<td>即使 RPC 正常，命令本身仍可能失败</td>
+</tr>
+</tbody>
+</table>
+<p>例如，在脚本末尾加上 <code>sys.exit(7)</code>。此时 <code>sum=42</code> 可能已经被打印，文件也已生成，RPC 也可以正常结束，但 Python SDK 的 <code>wait()</code> 仍会抛出 <code>CommandExitException</code>，其中 <code>exit_code</code> 为 <code>7</code>。</p>
+<p>反过来，如果接收中途断线，没有读到 <code>end</code>，客户端就缺少可靠的退出状态。即使最后一条日志看上去像“任务完成”，也无法据此宣布成功。官方 <a target="_blank" rel="noopener" href="https://docs.e2b.dev/api-reference/process/start">Start 接口</a>还给出了 HTTP 200 中包含终止错误的例子。</p>
+<h2 id="7-本地实验，日志为什么攒到最后才出现">7. 本地实验，日志为什么攒到最后才出现</h2>
+<p>假设已经传入 <code>on_stdout</code>，运行中却只看到 <code>skip: bad</code>。两秒后，<code>start</code> 和 <code>sum=42</code> 一起出现。除了网络问题，还有一个更容易验证的解释。</p>
+<p><strong>远端 Python 可能一直把 stdout 留在自己的缓冲区里。</strong> 程序连到终端时，stdout 通常按行缓冲。连到管道时，stdout 通常按块缓冲。即使字符串带换行，字节也可能尚未写进管道，<code>envd</code> 自然读不到它们。具体行为见 <a target="_blank" rel="noopener" href="https://docs.python.org/3/library/sys.html#sys.stdout">Python 标准流说明</a>。</p>
+<p>可以先做一个只用 Python 标准库的实验。父进程通过管道读取子进程的 stdout，比较加不加 <code>-u</code> 的区别。运行时请保持环境变量 <code>PYTHONUNBUFFERED</code> 未设置。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">import</span> subprocess</span><br><span class="line"><span class="keyword">import</span> sys</span><br><span class="line"><span class="keyword">import</span> time</span><br><span class="line"></span><br><span class="line">source = <span class="string">&#x27;import time; print(&quot;start&quot;); time.sleep(2); print(&quot;done&quot;)&#x27;</span></span><br><span class="line"></span><br><span class="line"><span class="keyword">for</span> flags <span class="keyword">in</span> ([], [<span class="string">&quot;-u&quot;</span>]):</span><br><span class="line">    start = time.monotonic()</span><br><span class="line">    <span class="keyword">with</span> subprocess.Popen(</span><br><span class="line">        [sys.executable, *flags, <span class="string">&quot;-c&quot;</span>, source],</span><br><span class="line">        stdout=subprocess.PIPE,</span><br><span class="line">        text=<span class="literal">True</span>,</span><br><span class="line">    ) <span class="keyword">as</span> child:</span><br><span class="line">        <span class="keyword">for</span> line <span class="keyword">in</span> child.stdout:</span><br><span class="line">            dt = time.monotonic() - start</span><br><span class="line">            <span class="built_in">print</span>(<span class="string">f&quot;<span class="subst">&#123;flags!s:<span class="number">7</span>&#125;</span> <span class="subst">&#123;dt:<span class="number">.2</span>f&#125;</span>s <span class="subst">&#123;line.rstrip()&#125;</span>&quot;</span>, flush=<span class="literal">True</span>)</span><br></pre></td></tr></table></figure>
+<p>在默认缓冲下，两行通常都在约两秒时出现。加上 <code>-u</code>，第一行会几乎立刻出现。这个实验刻意按行读取，便于看时间差。<code>envd</code> 的实现按字节块读取，两者的分块方式不同。</p>
+<p>再把第 1 节里的完整 <code>job.py</code> 放到本地 Linux 子进程中，用两条管道分别捕获输出。下面是一次实际测量，计时从启动 Bash 前开始，测量范围只包含本机进程和管道。</p>
+<table>
+<thead>
+<tr>
+<th>启动方式</th>
+<th>第一次读到 stdout</th>
+<th>第一次读到 stderr</th>
+<th>结束时的结果</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>python3 -u job.py</code></td>
+<td>0.069 秒，<code>start</code></td>
+<td>1.070 秒，<code>skip: bad</code></td>
+<td>2.071 秒读到 <code>sum=42</code>，退出码 0</td>
+</tr>
+<tr>
+<td><code>python3 job.py</code></td>
+<td>2.066 秒，<code>start</code> 和 <code>sum=42</code> 一起出现</td>
+<td>1.066 秒，<code>skip: bad</code></td>
+<td>文件内容同为 42，退出码 0</td>
+</tr>
+</tbody>
+</table>
+<p>程序中 <code>print(&quot;start&quot;)</code> 明明写在最前面，第二次实验却先读到了警告。两次执行的代码逻辑完全相同，改变的是写入管道的时机。这也是排查日志延迟时，先确认程序是否刷新输出的原因。</p>
+<h3 id="从现象定位到具体环节">从现象定位到具体环节</h3>
+<table>
+<thead>
+<tr>
+<th>观察到的现象</th>
+<th>优先做的检查</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>create()</code> 就失败</td>
+<td>查项目凭证、模板、资源配额和控制面返回的错误。此时还没开始执行脚本</td>
+</tr>
+<tr>
+<td>创建成功，但写文件和执行命令都失败</td>
+<td>核对数据面域名、目标实例、访问凭证和 <code>envd</code> 就绪状态</td>
+</tr>
+<tr>
+<td>文件读写正常，启动命令没有拿到 PID</td>
+<td>查执行用户、工作目录、Shell，以及代理是否支持 Connect 流式请求</td>
+</tr>
+<tr>
+<td>stderr 很快到达，stdout 总在最后出现</td>
+<td>先用 <code>python3 -u</code> 或远端 <code>print(..., flush=True)</code> 做对照</td>
+</tr>
+<tr>
+<td>两路输出都延迟</td>
+<td>在 SDK 回调入口打时间戳，检查响应代理是否缓冲、回调是否阻塞、界面是否批量刷新</td>
+</tr>
+<tr>
+<td>已经看到最后一行，命令却没结束</td>
+<td>查进程是否仍在运行，或有没有后代进程继承管道写端，导致读端等不到 EOF</td>
+</tr>
+</tbody>
+</table>
+<h2 id="8-断线之后，应该重新连接谁">8. 断线之后，应该重新连接谁</h2>
+<p>现在假设网络在第 1 秒中断。重新创建一个沙箱、重新执行脚本、重新订阅原进程，分别会发生什么？</p>
+<table>
+<thead>
+<tr>
+<th>调用</th>
+<th>对象</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>Sandbox.create()</code></td>
+<td>新沙箱</td>
+<td>从模板再创建一个实例</td>
+</tr>
+<tr>
+<td><code>Sandbox.connect(sandbox_id)</code></td>
+<td>已有沙箱</td>
+<td>重新获得该实例的访问句柄，按平台能力恢复已暂停的实例</td>
+</tr>
+<tr>
+<td><code>sbx.commands.run(cmd)</code></td>
+<td>新进程</td>
+<td>在目标沙箱里再执行一次命令</td>
+</tr>
+<tr>
+<td><code>sbx.commands.connect(pid)</code></td>
+<td>已有进程</td>
+<td>在这个沙箱内重新订阅对应进程的事件</td>
+</tr>
+</tbody>
+</table>
+<p><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/start.go#L34-L44"><code>handleStart</code></a> 为进程单独创建了执行上下文。网络连接断开时，远端命令有可能继续运行。命令自己的超时和沙箱的生命周期仍然有效。示例中的 <code>timeout=15</code> 约束这次命令，<code>timeout=300</code> 约束整个环境。第 1 节的演示会在 <code>finally</code> 里销毁沙箱。要做重连实验，需让沙箱保持运行，保存实例 ID 和命令 PID，等实验结束后再销毁。</p>
+<p>重连还有一个限制。<a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/handler/multiplex.go#L53-L85">事件分发代码</a>把新事件交给当前订阅者。<a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/connect.go"><code>Process.Connect</code></a> 有机会返回最近结束进程的退出状态，但这不意味着平台保存了断线期间的全部日志。需要完整记录时，应在执行端保存日志或写到持久存储。会产生外部副作用的任务，重试前还应先核对原任务的状态。</p>
+<p>对自研 Kubernetes 沙箱平台来说，这也是验收 E2B 兼容性时很实用的一组测试。除了确认能创建 Pod，还要验证一次命令能否及时返回首段输出、能否区分两路日志、非零退出码如何上报，以及重连后是否仍是原进程。仅恢复工作目录不能让原来的 PID 和内存状态一起回来。可以对照 <a target="_blank" rel="noopener" href="https://docs.e2b.dev/sandbox/persistence">E2B 的暂停与恢复说明</a>理解两种恢复方式。</p>
+<h2 id="9-回到开头的那行日志">9. 回到开头的那行日志</h2>
+<p>现在可以从任意一段输出反向追踪它的来源。页面上的 <code>start</code> 来自 Python 回调，回调拿到的是 SDK 解码后的 <code>data.stdout</code>，事件里的字节来自 <code>envd</code> 读取的管道，管道的另一端连着远端程序的文件描述符 <code>1</code>。</p>
+<p><strong>控制面先让执行环境可用，数据面把请求送进这个环境，<code>envd</code> 把进程的输出和退出状态变成事件，SDK 边消费事件边等待最终结果。</strong> 理解这条路径，就能分别判断环境是否就绪、命令是否启动、日志是否流动，以及任务是否真的成功。</p>
+<h3 id="继续读源码">继续读源码</h3>
+<p>建议按下面的顺序打开源码。每次只追一个问题，先跳过版本兼容和异常清理分支。</p>
+<table>
+<thead>
+<tr>
+<th>问题</th>
+<th>源码入口</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SDK 在何处选择前台或后台运行？</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/E2B/blob/3740c6686fa2710fba329972d697659077358537/packages/python-sdk/e2b/sandbox_sync/commands/command.py#L397-L441"><code>Commands.run</code></a></td>
+</tr>
+<tr>
+<td>客户端和服务端如何约定事件？</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/spec/process/process.proto#L69-L105"><code>process.proto</code></a></td>
+</tr>
+<tr>
+<td>为什么第一个返回的是 PID？</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/start.go#L75-L224"><code>Service.handleStart</code></a></td>
+</tr>
+<tr>
+<td>两路输出如何被读取和分发？</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/handler/handler.go#L323-L433"><code>handler.New</code></a> 与 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/handler/multiplex.go#L53-L85"><code>MultiplexedChannel.run</code></a></td>
+</tr>
+<tr>
+<td>哪一步读取退出码，哪一步抛出异常？</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime/blob/304090c7c45ed3076af8276a95a363ced9c078e5/packages/envd/internal/services/process/handler/handler.go#L627-L675">Go 的 <code>Handler.Wait</code></a> 与 <a target="_blank" rel="noopener" href="https://github.com/e2b-dev/E2B/blob/3740c6686fa2710fba329972d697659077358537/packages/python-sdk/e2b/sandbox_sync/commands/command_handle.py#L171-L217">Python 的 <code>CommandHandle.wait</code></a></td>
+</tr>
+</tbody>
+</table>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/23/2026-12-23-e2b-protocol-envd-command-streaming/">https://roger-lv.github.io/2026/12/23/2026-12-23-e2b-protocol-envd-command-streaming/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Linux/">Linux</a><a class="post-meta__tags" href="/tags/Agent/">Agent</a><a class="post-meta__tags" href="/tags/Go/">Go</a><a class="post-meta__tags" href="/tags/Sandbox/">Sandbox</a><a class="post-meta__tags" href="/tags/E2B/">E2B</a><a class="post-meta__tags" href="/tags/Connect-RPC/">Connect RPC</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/23/2026-12-23-nvidia-driver-capabilities-from-oci-to-mount/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">从 NVIDIA_DRIVER_CAPABILITIES 到 mount(2)：一个环境变量如何把驱动库带进容器</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/08/10/2026-08-10-OpenSandbox%E9%A1%B9%E7%9B%AE%E5%AD%A6%E4%B9%A0/"><time class="post-index-label" datetime="2026-08-09T16:00:00.000Z">2026-08-10</time><span class="post-index-title">OpenSandbox 项目学习</span></a></li><li><a class="post-index-row" href="/2026/08/27/2026-08-27-OpenSandbox%E5%8D%8F%E8%AE%AE%E4%BC%98%E5%85%88%E7%9A%84%E6%B2%99%E7%AE%B1%E6%89%A7%E8%A1%8C%E6%A1%86%E6%9E%B6/"><time class="post-index-label" datetime="2026-08-26T16:00:00.000Z">2026-08-27</time><span class="post-index-title">协议优先的沙箱执行框架:OpenSandbox 架构拆解</span></a></li><li><a class="post-index-row" href="/2026/08/13/2026-08-13-MCP%E6%B2%99%E7%AE%B1%E8%B7%AF%E7%94%B1%E6%A1%86%E6%9E%B6%E5%88%86%E6%9E%90/"><time class="post-index-label" datetime="2026-08-12T16:00:00.000Z">2026-08-13</time><span class="post-index-title">一个 MCP 沙箱路由调度框架的架构分析</span></a></li><li><a class="post-index-row" href="/2024/07/19/2024-07-19-Linux%E7%B3%BB%E7%BB%9F%E4%B8%AD%E5%8D%B8%E8%BD%BDanaconda/"><time class="post-index-label" datetime="2024-07-18T16:00:00.000Z">2024-07-19</time><span class="post-index-title">Linux系统中卸载anaconda</span></a></li><li><a class="post-index-row" href="/2025/09/01/2025-09-01-Linux-%E4%BA%91%E6%9C%8D%E5%8A%A1%E5%99%A8%E6%A0%B9%E5%88%86%E5%8C%BA%E6%89%A9%E5%AE%B9%E6%B5%81%E7%A8%8B(ext4-%E7%A4%BA%E4%BE%8B)/"><time class="post-index-label" datetime="2025-08-31T16:00:00.000Z">2025-09-01</time><span class="post-index-title">Linux 云服务器根分区扩容流程(ext4 示例)</span></a></li><li><a class="post-index-row" href="/2025/09/15/2025-09-15-k8s-informer%E9%80%9A%E4%BF%97%E6%98%93%E6%87%82%E8%AF%A6%E8%A7%A3/"><time class="post-index-label" datetime="2025-09-14T16:00:00.000Z">2025-09-15</time><span class="post-index-title">k8s informer通俗易懂详解</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E5%85%88%E8%B7%91%E4%B8%80%E6%9D%A1%E8%83%BD%E7%9C%8B%E8%A7%81%E6%97%B6%E9%97%B4%E5%B7%AE%E7%9A%84%E5%91%BD%E4%BB%A4"><span class="toc-text">1. 先跑一条能看见时间差的命令</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E5%90%8C%E4%B8%80%E4%B8%AA-Sandbox-%E5%AF%B9%E8%B1%A1%EF%BC%8C%E8%83%8C%E5%90%8E%E6%9C%89%E4%B8%A4%E6%9D%A1%E8%AF%B7%E6%B1%82%E8%B7%AF%E5%BE%84"><span class="toc-text">2. 同一个 Sandbox 对象，背后有两条请求路径</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E6%8E%A7%E5%88%B6%E9%9D%A2%E5%A6%82%E4%BD%95%E8%AE%A9%E4%B8%80%E4%B8%AA%E6%B2%99%E7%AE%B1%E5%8F%98%E5%BE%97%E5%8F%AF%E7%94%A8"><span class="toc-text">3. 控制面如何让一个沙箱变得可用</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E6%95%B0%E6%8D%AE%E9%9D%A2%E5%A6%82%E4%BD%95%E6%8A%8A%E5%91%BD%E4%BB%A4%E9%80%81%E5%88%B0%E6%AD%A3%E7%A1%AE%E7%9A%84%E6%B2%99%E7%AE%B1"><span class="toc-text">4. 数据面如何把命令送到正确的沙箱</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E4%BB%8E-Python-%E5%AD%97%E7%AC%A6%E4%B8%B2%E5%88%B0%E8%BF%9B%E7%A8%8B%E5%90%AF%E5%8A%A8%E8%AF%B7%E6%B1%82"><span class="toc-text">4.1 从 Python 字符串到进程启动请求</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E4%B8%BA%E4%BB%80%E4%B9%88%E6%AF%8F%E4%B8%AA%E6%B2%99%E7%AE%B1%E9%83%BD%E8%83%BD%E7%94%A8-49983-%E7%AB%AF%E5%8F%A3"><span class="toc-text">4.2 为什么每个沙箱都能用 49983 端口</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-3-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%8F%AA%E5%8F%91%E4%B8%80%E6%9D%A1%E8%AF%B7%E6%B1%82%E5%B0%B1%E8%83%BD%E6%94%B6%E5%88%B0%E5%A4%9A%E6%9D%A1%E6%B6%88%E6%81%AF"><span class="toc-text">4.3 为什么只发一条请求就能收到多条消息</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E6%B7%B1%E5%85%A5-envd%EF%BC%8C%E8%B0%81%E5%9C%A8%E5%8F%A6%E4%B8%80%E7%AB%AF%E6%89%A7%E8%A1%8C%E5%91%BD%E4%BB%A4"><span class="toc-text">5. 深入 envd，谁在另一端执行命令</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E4%B8%80%E6%9D%A1%E5%91%BD%E4%BB%A4%E9%85%8D%E4%B8%80%E4%B8%AA-Handler"><span class="toc-text">5.1 一条命令配一个 Handler</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E4%B8%A4%E6%9D%A1-Linux-%E7%AE%A1%E9%81%93%E5%A6%82%E4%BD%95%E6%8E%A5%E4%BD%8F%E8%BE%93%E5%87%BA"><span class="toc-text">5.2 两条 Linux 管道如何接住输出</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-3-%E4%BB%8E%E5%AD%97%E8%8A%82%E5%88%B0%E4%BA%8B%E4%BB%B6%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E5%9B%9E%E8%B0%83%E4%B8%8D%E4%B8%80%E5%AE%9A%E6%94%B6%E5%88%B0%E5%AE%8C%E6%95%B4%E7%9A%84%E4%B8%80%E8%A1%8C"><span class="toc-text">5.3 从字节到事件，为什么回调不一定收到完整的一行</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-4-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%BF%85%E9%A1%BB%E5%85%B3%E9%97%AD%E5%86%99%E7%AB%AF"><span class="toc-text">5.4 为什么必须关闭写端</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E4%B8%80%E8%A1%8C%E6%97%A5%E5%BF%97%E6%80%8E%E6%A0%B7%E5%8F%98%E6%88%90-Python-%E5%9B%9E%E8%B0%83"><span class="toc-text">6. 一行日志怎样变成 Python 回调</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-%E8%BF%9B%E7%A8%8B%E4%BA%8B%E4%BB%B6%E5%A6%82%E4%BD%95%E7%BC%96%E7%A0%81"><span class="toc-text">6.1 进程事件如何编码</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%90%8C%E6%AD%A5%E8%B0%83%E7%94%A8%E4%B9%9F%E8%83%BD%E5%AE%9E%E6%97%B6%E8%BE%93%E5%87%BA"><span class="toc-text">6.2 为什么同步调用也能实时输出</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-3-%E4%B8%BA%E4%BD%95-HTTP-200-%E4%BB%8D%E5%8F%AF%E8%83%BD%E5%A4%B1%E8%B4%A5"><span class="toc-text">6.3 为何 HTTP 200 仍可能失败</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E6%9C%AC%E5%9C%B0%E5%AE%9E%E9%AA%8C%EF%BC%8C%E6%97%A5%E5%BF%97%E4%B8%BA%E4%BB%80%E4%B9%88%E6%94%92%E5%88%B0%E6%9C%80%E5%90%8E%E6%89%8D%E5%87%BA%E7%8E%B0"><span class="toc-text">7. 本地实验，日志为什么攒到最后才出现</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%BB%8E%E7%8E%B0%E8%B1%A1%E5%AE%9A%E4%BD%8D%E5%88%B0%E5%85%B7%E4%BD%93%E7%8E%AF%E8%8A%82"><span class="toc-text">从现象定位到具体环节</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-%E6%96%AD%E7%BA%BF%E4%B9%8B%E5%90%8E%EF%BC%8C%E5%BA%94%E8%AF%A5%E9%87%8D%E6%96%B0%E8%BF%9E%E6%8E%A5%E8%B0%81"><span class="toc-text">8. 断线之后，应该重新连接谁</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#9-%E5%9B%9E%E5%88%B0%E5%BC%80%E5%A4%B4%E7%9A%84%E9%82%A3%E8%A1%8C%E6%97%A5%E5%BF%97"><span class="toc-text">9. 回到开头的那行日志</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%BB%A7%E7%BB%AD%E8%AF%BB%E6%BA%90%E7%A0%81"><span class="toc-text">继续读源码</span></a></li></ol></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
