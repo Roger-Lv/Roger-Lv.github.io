@@ -1,0 +1,482 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>Longhorn Manager 该拆成 Deployment 和 DaemonSet 吗？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="一个没有挂载持久卷的 Pod 变成 Ready，100 个 Manager 都需要收到更新吗？对照 Longhorn v1.12.0 和 v1.13.1，分析节点监控、全局控制器与重复监听的成本。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Longhorn Manager 该拆成 Deployment 和 DaemonSet 吗？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/23/2026-12-23-longhorn-manager-daemonset-or-deployment/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="一个没有挂载持久卷的 Pod 变成 Ready，100 个 Manager 都需要收到更新吗？对照 Longhorn v1.12.0 和 v1.13.1，分析节点监控、全局控制器与重复监听的成本。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-23T11:37:02.000Z">
+<meta property="article:modified_time" content="2026-12-23T11:37:55.274Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Kubernetes">
+<meta property="article:tag" content="源码分析">
+<meta property="article:tag" content="Longhorn">
+<meta property="article:tag" content="DaemonSet">
+<meta property="article:tag" content="Deployment">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "Longhorn Manager 该拆成 Deployment 和 DaemonSet 吗？",
+  "url": "https://roger-lv.github.io/2026/12/23/2026-12-23-longhorn-manager-daemonset-or-deployment/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-23T11:37:02.000Z",
+  "dateModified": "2026-12-23T11:37:55.274Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/23/2026-12-23-longhorn-manager-daemonset-or-deployment/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'Longhorn Manager 该拆成 Deployment 和 DaemonSet 吗？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">417</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">557</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">Longhorn Manager 该拆成 Deployment 和 DaemonSet 吗？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">Longhorn Manager 该拆成 Deployment 和 DaemonSet 吗？</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-23T11:37:02.000Z" title="Published 2026-12-23 19:37:02">2026-12-23</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/k8s/">Kubernetes</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>读 Longhorn 源码时，我对它的部署方式有个疑问。</p>
+<blockquote>
+<p>为了检查每台机器的磁盘，在每个节点上跑一个 Agent 很合理。可为什么要把负责整个集群的控制器也装进去？能不能把全局控制器放进 Deployment，只让 DaemonSet 干必须在本机做的事？</p>
+</blockquote>
+<p>假设集群有 100 个节点，每个节点都跑着一个 Manager。现在，业务命名空间里一个<strong>没有申请持久存储</strong>的普通 Pod 变成了 Ready。</p>
+<p>这次状态更新，有几个 Longhorn Manager 会收到？</p>
+<p>以 v1.12.0 的实现为例，在各个监听连接都正常时，答案是 <strong>100 个</strong>。哪怕最后没有一个控制器需要为它做存储操作，这 100 个进程仍然收到了事件。</p>
+<p>我的判断是，<strong>节点上的磁盘监控应该保留，全局控制器值得按需拆分。</strong> 判断依据之一，就是这个控制器让多少进程订阅了本来用不到的事件。</p>
+<p>本文对照 Longhorn v1.12.0 和 v1.13.1 的代码，追踪这个 Pod 事件。最后再回到最初的设想，看看如果进一步拆出 Node Agent，还要解决哪些问题。</p>
+<h2 id="一、在节点上采集磁盘信息，算数据面吗？">一、在节点上采集磁盘信息，算数据面吗？</h2>
+<p>想象一下，节点 C 的磁盘快满了。围绕同一块盘，系统需要完成三件事。</p>
+<table>
+<thead>
+<tr>
+<th>操作</th>
+<th>谁使用结果</th>
+<th>在 Longhorn 里的职责</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>读取文件系统可用空间，更新节点状态</td>
+<td>副本调度逻辑</td>
+<td>节点侧控制面</td>
+</tr>
+<tr>
+<td>决定下一个副本放在 B 还是 C</td>
+<td>负责创建和启动副本的控制器</td>
+<td>集群级控制面</td>
+</tr>
+<tr>
+<td>将业务发来的 4 KiB 内容写入副本文件</td>
+<td>等待本次块写入完成的应用</td>
+<td>数据面</td>
+</tr>
+</tbody>
+</table>
+<p>前两项维护系统状态、做出管理决策，第三项直接承载用户数据。即使把采集磁盘信息的代码单独编译成一个 <code>node-agent</code>，它仍在为控制面工作。</p>
+<p>这里其实有两个独立的问题。</p>
+<ul>
+<li><strong>控制面和数据面</strong>描述组件做什么。一次普通的业务读写会经过哪些进程？</li>
+<li><strong>Deployment 和 DaemonSet</strong>描述实例怎么分布。需要维持指定数量的实例，还是每个符合条件的节点都需要一份？</li>
+</ul>
+<p>Longhorn 的<a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn/wiki/Architecture-Overview-For-Developers">早期开发者架构说明</a>就把 Manager 归入控制面，同时让它在工作节点上监控本机附加的卷。<a target="_blank" rel="noopener" href="https://longhorn.io/docs/1.13.1/concepts/">现在的架构文档</a>也保留了这一区分。</p>
+<p>所以，我会保留 Manager 的控制面定位，继续追问它的<strong>进程边界</strong>。哪些逻辑确实要在本机运行，哪些可以放到其他进程里？</p>
+<h2 id="二、Manager-内部的三种分工">二、Manager 内部的三种分工</h2>
+<h3 id="本机磁盘归本机管">本机磁盘归本机管</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/node_controller.go#L453-L510">NodeController.syncNode</a> 先处理一部分公共状态，然后执行这段检查。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">if</span> nc.controllerID != node.Name &#123;</span><br><span class="line">    <span class="keyword">return</span> <span class="literal">nil</span></span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>越过这里，控制器才会创建磁盘监控器、检查本机环境，并同步磁盘状态。拿到节点 C 的 Kubernetes 对象，并不能让 A 上的进程直接读取 C 的本地挂载目录。</p>
+<p>这段代码解释了为什么需要一个驻留在 C 上的进程。至于这个进程还要携带多少其他控制器，需要逐项判断。</p>
+<h3 id="不同的卷可以交给不同的-Manager">不同的卷可以交给不同的 Manager</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/volume_controller.go#L366-L385">VolumeController.syncVolume</a> 使用另一套分工方式。它先调用 <code>isResponsibleFor</code> 判断当前 Manager 是否应该处理这个卷，需要接管时再尝试更新 <code>volume.Status.OwnerID</code>。</p>
+<p>于是 Manager A 可以协调卷 1，Manager B 同时协调卷 2。这里的“协调”（Reconcile）指的是比较期望状态与实际状态，并推动系统消除差异。例如，期望有三个健康副本，实际只剩两个，就需要判断在哪里补副本。</p>
+<p>按卷分工和部署方式也可以分别设计。即使把协调逻辑迁入 Deployment，依然可以让多个实例按卷分工。如果改为单 Leader 模式，就要评估它在大量卷同时需要恢复时的处理能力。</p>
+<h3 id="有些控制器必须看见其他命名空间的-Pod">有些控制器必须看见其他命名空间的 Pod</h3>
+<p>Kubernetes 里，Pod 引用 PVC（持久卷声明）使用存储，PV（持久卷）表示实际供给的存储资源。假设 <code>team-a</code> 里有个 Pod 使用了 Longhorn 卷。即使 Longhorn 安装在 <code>longhorn-system</code>，它仍需要知道这个 Pod 和卷的关系。比如，用户会希望在卷详情里看到哪个工作负载正在使用它。</p>
+<p>Longhorn 的 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/kubernetes_pv_controller.go#L80-L99">KubernetesPVController</a> 就要订阅 Pod 事件，并<a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/kubernetes_pv_controller.go#L200-L226">维护卷关联的 Kubernetes 状态</a>。另一个需要全局 Pod 视图的是 <code>KubernetesPodController</code>，它还参与节点失联等场景下的工作负载处理。</p>
+<p><strong>全局视图确实有用。问题在于，每个节点各自维护一份全局视图，代价有多大？</strong></p>
+<h2 id="三、跟踪一次没有使用持久卷的-Pod-更新">三、跟踪一次没有使用持久卷的 Pod 更新</h2>
+<p>Kubernetes 控制器通常使用 Informer 跟踪对象变化。可以把它理解为一个持续更新的本地索引。控制器先拿到初始对象集合，再通过 <a target="_blank" rel="noopener" href="https://kubernetes.io/docs/reference/using-api/api-concepts/">Watch</a> 接收后续变更。Informer 更新本地缓存，并把变化通知注册的事件处理函数。</p>
+<p><a target="_blank" rel="noopener" href="https://pkg.go.dev/k8s.io/client-go/tools/cache#SharedInformer">SharedInformer</a> 允许<strong>同一个进程内</strong>的多个控制器共享一份缓存。A、B 两台机器里的两个 Manager 各有自己的内存，无法通过同一个 Go 对象共享缓存。</p>
+<p>在 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.12.0/datastore/datastore.go#L186-L195">v1.12.0 的 DataStore</a> 中，Pod Informer 来自面向整个集群的工厂。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">podInformer := informerFactories.KubeInformerFactory.Core().V1().Pods()</span><br></pre></td></tr></table></figure>
+<p>接下来沿着开头那个没有持久卷的业务 Pod 走一遍。为方便阅读，图里只展开两个 Manager，且只画出 Pod 控制器的相关分支。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    U[&quot;业务 Pod 状态更新&quot;] --&gt; K[&quot;API Server 发布更新&quot;]
+    K --&gt;|&quot;Watch A&quot;| A[&quot;Manager A 更新本地缓存&quot;]
+    K --&gt;|&quot;Watch B&quot;| B[&quot;Manager B 更新本地缓存&quot;]
+    A --&gt; HA[&quot;A 检查缓存中的卷列表&quot;]
+    B --&gt; HB[&quot;B 检查缓存中的卷列表&quot;]
+    HA --&gt; XA[&quot;没有 PVC，跳过&quot;]
+    HB --&gt; XB[&quot;没有 PVC，跳过&quot;]</pre></div>
+<p>读 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.12.0/controller/kubernetes_pod_controller.go#L763-L818">v1.12.0 的 enqueuePodChange</a> 时，能看到下面的判断。对于普通业务 Pod，控制器会检查它引用的卷。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">for</span> _, v := <span class="keyword">range</span> pod.Spec.Volumes &#123;</span><br><span class="line">    <span class="keyword">if</span> v.PersistentVolumeClaim == <span class="literal">nil</span> &#123;</span><br><span class="line">        <span class="keyword">continue</span></span><br><span class="line">    &#125;</span><br><span class="line">    <span class="comment">// 后续查找 PVC 和关联的 PV</span></span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>这里还藏着一个优化。<a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.12.0/util/informer_factory.go#L64-L98">v1.12.0 的 podTransform</a> 会在缓存前裁剪对象。对于开头那个没有 PVC 或通用临时卷的普通业务 Pod，连 <code>spec</code> 和 <code>status</code> 都会被清空，所以上面的循环直接跳过。这样保留下来的每条记录更小，但每个 Manager 仍然有一条记录。</p>
+<p><strong>执行到这段循环时，事件已经从 API Server 传过来，本地缓存也已经更新了。</strong> 改进循环里的判断可以少做后续处理，却省不掉之前的传输和缓存。</p>
+<p>这也解释了为什么 <code>ownerID</code> 解决不了开头的问题。它决定哪个 Manager 有责任协调某个卷，API Server 并不会据此推导每个 Manager 该订阅哪些 Pod。</p>
+<table>
+<thead>
+<tr>
+<th>在哪里做筛选</th>
+<th>能省掉什么</th>
+<th>仍然要付出的成本</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>协调时检查 Owner</td>
+<td>多个实例重复执行同一项管理操作</td>
+<td>前面的对象接收、缓存和事件处理</td>
+</tr>
+<tr>
+<td>事件回调中检查 PVC</td>
+<td>无关对象入队及后续协调</td>
+<td>事件传输和本地缓存</td>
+</tr>
+<tr>
+<td>发起 Pod 监听时就限定命名空间</td>
+<td>范围外 Pod 的事件传输、缓存与回调</td>
+<td>范围内对象的监听成本</td>
+</tr>
+</tbody>
+</table>
+<p>三种机制可以同时使用。优化哪一层，取决于实际开销出现在什么地方。</p>
+<h2 id="四、Longhorn-为什么先拆出-Pod-和-PV-控制器？">四、Longhorn 为什么先拆出 Pod 和 PV 控制器？</h2>
+<p>在 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn/issues/13059">Issue #13059</a> 中，维护者记录了大集群面对的两项压力。API Server 要把同一批 Pod 事件发给每个节点的 Manager，每个 Manager 又要在自己的内存里保留一份集群 Pod 缓存。</p>
+<p><a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn/blob/ac13135c721b66a24bc40340559f52a5be9e26c9/enhancements/20260506-global-longhorn-manager.md#L147-L175">官方设计提案</a>里有一个决定拆分范围的发现。需要看到所有命名空间里业务 Pod 的控制器只有两个。其余使用 Pod 信息的控制器，例如监控 Instance Manager 的控制器，关注的 Pod 都在 Longhorn 自己的命名空间内。</p>
+<p>把这两个全局消费者搬出去，剩下的节点进程就能缩小订阅范围。只要还留下其中任何一个，节点进程仍然需要完整的 Pod 视图。</p>
+<p>从 <a target="_blank" rel="noopener" href="https://longhorn.io/docs/1.13.1/important-notes/">v1.13.0</a> 起，Longhorn 增加了 <code>longhorn-global-manager</code> Deployment。下面只画与此次改动有关的 <strong>Pod 监听</strong>，省略其他资源的 Watch。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    API[&quot;Kubernetes API Server&quot;]
+    API --&gt;|&quot;全部命名空间的 Pod&quot;| G[&quot;Global Manager 副本&quot;]
+    API --&gt;|&quot;仅 longhorn-system 的 Pod&quot;| N[&quot;各节点的 Manager&quot;]
+    G --&gt;|&quot;仅 Leader 执行&quot;| L[&quot;全局控制循环&quot;]
+    L --&gt; PC[&quot;KubernetesPodController&quot;]
+    L --&gt; PV[&quot;KubernetesPVController&quot;]
+    N --&gt; MC[&quot;节点与实例监控&quot;]
+    PV -.-&gt;|&quot;更新工作负载信息&quot;| V[&quot;Longhorn Volume&quot;]
+    VC[&quot;节点侧 VolumeController&quot;] -.-&gt;|&quot;按卷协调期望状态&quot;| V
+    style G fill:#e1edff,stroke:#648ec9,color:#173f72
+    style N fill:#e4f6f0,stroke:#579b87,color:#065945
+    style VC fill:#e4f6f0,stroke:#579b87,color:#065945</pre></div>
+<p>这里有三个容易看错的实现细节。</p>
+<h3 id="1-同一份程序，通过不同命令启动">1. 同一份程序，通过不同命令启动</h3>
+<p>对照 Helm 模板里的 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn/blob/v1.13.1/chart/templates/daemonset-sa.yaml#L20-L36">DaemonSet</a> 和 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn/blob/v1.13.1/chart/templates/deployment-global-manager.yaml#L20-L33">Deployment</a>，会看到它们复用了同一个 Manager 镜像，分别通过 <code>daemon</code> 和 <code>global</code> 子命令选择角色。</p>
+<p>在 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/controller_manager.go#L31-L68">StartNodeLocalControllers</a> 里，仍然能看到 <code>VolumeController</code>、<code>EngineController</code>、<code>ReplicaController</code> 和 <code>NodeController</code>。而 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/controller_manager.go#L245-L269">StartGlobalControllers</a> 启动的是前面提到的 Pod 和 PV 两个控制器。</p>
+<p>这里的 <code>KubernetesPVController</code> 负责跟踪 Kubernetes 里的卷和工作负载关系。<code>VolumeController</code> 负责协调 Longhorn 自己的卷。二者名称相近，迁移范围却不同。</p>
+<h3 id="2-真正缩小监听范围的是-Informer-工厂">2. 真正缩小监听范围的是 Informer 工厂</h3>
+<p>对比 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/datastore/datastore.go#L147-L165">v1.13.1 的两个 DataStore 构造函数</a>，关键差异只有一处。下面给两个局部变量换了名字，方便并排比较。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// Global Manager</span></span><br><span class="line">globalPods := informerFactories.KubeInformerFactory.Core().V1().Pods()</span><br><span class="line"></span><br><span class="line"><span class="comment">// 节点上的 Manager</span></span><br><span class="line">localPods := informerFactories.KubeNamespaceFilteredInformerFactory.Core().V1().Pods()</span><br></pre></td></tr></table></figure>
+<p>第二个工厂在<a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/util/informer_factory.go#L22-L33">初始化时</a>传入了 <code>informers.WithNamespace(namespace)</code>。默认安装时，这个命名空间就是 <code>longhorn-system</code>。</p>
+<p>这里的 <code>local</code> 容易让人误会。A 上的 Manager 依然能收到 B 上 <code>longhorn-system</code> 里的 Pod 事件，却不会再收到 A 上 <code>team-a</code> 业务 Pod 的更新。<strong>筛选依据是命名空间，跟 Pod 运行在哪台机器上无关。</strong></p>
+<p>另外，迁走 PV 控制器之后，节点侧<a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/datastore/datastore.go#L238-L246">公共 DataStore 里仍有 PV、PVC 等 Informer</a>。不能把这次优化推广成“节点 Manager 不再监听任何全局资源”。</p>
+<h3 id="3-只有一个-Leader，为什么仍有三份缓存？">3. 只有一个 Leader，为什么仍有三份缓存？</h3>
+<p>Global Manager <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn/blob/v1.13.1/chart/values.yaml#L561-L564">默认有三个副本</a>。阅读 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/app/global.go#L99-L133">app/global.go</a> 时，最重要的是调用顺序。以下为省略配置和错误处理后的伪代码。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br></pre></td><td class="code"><pre><span class="line">clients, err := client.NewClients(kubeconfigPath, <span class="literal">true</span>, electionCtx.Done())</span><br><span class="line"><span class="comment">// NewClients 已启动 Informer，并等待缓存同步完成</span></span><br><span class="line"></span><br><span class="line">leaderelection.RunOrDie(electionCtx, leaderelection.LeaderElectionConfig&#123;</span><br><span class="line">    Callbacks: leaderelection.LeaderCallbacks&#123;</span><br><span class="line">        OnStartedLeading: <span class="function"><span class="keyword">func</span><span class="params">(leaderCtx context.Context)</span></span> &#123;</span><br><span class="line">            controller.StartGlobalControllers(logger, clients, leaderCtx.Done())</span><br><span class="line">        &#125;,</span><br><span class="line">    &#125;,</span><br><span class="line">&#125;)</span><br></pre></td></tr></table></figure>
+<p><a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/util/client/client.go#L111-L122">创建客户端</a>时就会启动 Informer，等缓存同步完毕，进程才参加选举。选举决定谁能启动两套全局控制循环。</p>
+<p>两个备用副本平时也要接收事件、占用内存，换来的好处是接管时已有一份持续同步的本地视图，无须再从头拉取整个集群的 Pod 列表。切换仍需等待选举租约（Lease）释放或过期，以及新 Leader 获得租约。</p>
+<h2 id="五、算一笔账，从-100-万份降到多少？">五、算一笔账，从 100 万份降到多少？</h2>
+<p>只统计这两类 Manager 的 <strong>Pod Informer 缓存条目数</strong>。假设有 100 个节点，每个节点运行一个 Manager。集群共 10,000 个 Pod，其中 500 个属于 <code>longhorn-system</code>，全局 Deployment 有三个副本。为便于比较，两种部署沿用同一组 Pod 数量。</p>
+<table>
+<thead>
+<tr>
+<th>缓存位置</th>
+<th style="text-align:right">v1.12.0 的模型</th>
+<th style="text-align:right">v1.13.1 的模型</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>节点 Manager</td>
+<td style="text-align:right">100 × 10,000 = 1,000,000</td>
+<td style="text-align:right">100 × 500 = 50,000</td>
+</tr>
+<tr>
+<td>Global Manager</td>
+<td style="text-align:right">0</td>
+<td style="text-align:right">3 × 10,000 = 30,000</td>
+</tr>
+<tr>
+<td><strong>合计</strong></td>
+<td style="text-align:right"><strong>1,000,000</strong></td>
+<td style="text-align:right"><strong>80,000</strong></td>
+</tr>
+</tbody>
+</table>
+<p>在这个例子里，Pod 缓存条目数少了 92%。这是按对象数量推算的结果。不同 Pod 的字段大小不同，进程里还有其他资源缓存、工作队列和运行时开销，不能据此推算实际内存或 API Server 的 CPU 也会下降 92%。</p>
+<p>再回到文章开头，看看两类 Pod 更新分别要投递给多少个 Manager 进程。</p>
+<table>
+<thead>
+<tr>
+<th>一次 Pod 更新</th>
+<th style="text-align:right">拆分前</th>
+<th style="text-align:right">拆分后</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>team-a</code> 中的业务 Pod</td>
+<td style="text-align:right">100</td>
+<td style="text-align:right">3</td>
+</tr>
+<tr>
+<td><code>longhorn-system</code> 中的系统 Pod</td>
+<td style="text-align:right">100</td>
+<td style="text-align:right">103</td>
+</tr>
+</tbody>
+</table>
+<p>系统 Pod 既在节点侧订阅范围内，也属于全局订阅范围。一次更新，两个群体都会收到。表中统计稳态下一次普通更新的逻辑接收方，忽略重新连接等额外流量。</p>
+<p>这个差异在扩容时也很重要。用 <code>M</code> 表示节点 Manager 数，<code>P</code> 表示全部 Pod 数，<code>S</code> 表示系统命名空间内的 Pod 数，<code>G</code> 表示 Global Manager 数。缓存条目由 <code>M × P</code> 变成 <code>M × S + G × P</code>。如果系统 Pod 数也跟着节点数增长，<code>M × S</code> 依然可能呈平方级增长。<strong>此次拆分消除的是在每台主机上重复缓存全体业务 Pod 的成本。</strong></p>
+<h2 id="六、既然选一个-Leader-就够了，为什么还需要-Deployment？">六、既然选一个 Leader 就够了，为什么还需要 Deployment？</h2>
+<p>还有一个不增加新组件的方案。让现有的 100 个 Manager 直接选主，只有当选的那个进程才启动全局 Pod Informer。这样甚至可以把全局 Pod 监听减少到一份。</p>
+<p>Longhorn 团队在<a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn/blob/ac13135c721b66a24bc40340559f52a5be9e26c9/enhancements/20260506-global-longhorn-manager.md#L177-L202">设计提案的备选方案</a>中讨论过这个选择。难点在于，同一个进程里的两组任务有不同的生命周期。</p>
+<p>假设 Manager A 刚刚失去 Leader 身份。它必须停掉全局控制循环和相应的 Informer，释放相关资源，同时继续监控 A 上的磁盘和实例。Manager B 当选后，又要在一个已经运行很久的节点进程里启动全局监听、同步缓存、注册处理函数。还要考虑 B 在缓存同步过程中再次失去领导权的情况。</p>
+<p>单独的 Deployment 让这两组任务可以分开启动和退出。Global Manager 丢失租约后可以结束进程，本机磁盘监控照常工作。代价是多了一个需要保证可用的组件。换主期间，依赖全局控制器的状态更新和故障处理可能推迟，已有卷的正常读写通常仍能继续。</p>
+<p>还有一个常被忽略的收益。节点 Manager 需要访问宿主机目录，默认以特权容器运行。全局控制器可以在一个没有这些宿主机挂载、无须开启 <code>privileged</code> 的 Pod 里工作。</p>
+<p>不过，要把宿主机权限和 Kubernetes API 权限分开看。在 v1.13.1 的默认 Helm 模板中，<a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn/blob/v1.13.1/chart/templates/daemonset-sa.yaml#L178-L182">节点 Manager</a> 和 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn/blob/v1.13.1/chart/templates/deployment-global-manager.yaml#L105">Global Manager</a> 仍使用同一个 <code>longhorn-service-account</code>。如果希望两者在 API 层也拥有不同权限，还得分别设计 ServiceAccount 和 RBAC 规则。</p>
+<h2 id="七、如果把卷调度也拆出去，我会怎么做？">七、如果把卷调度也拆出去，我会怎么做？</h2>
+<p><a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn/blob/ac13135c721b66a24bc40340559f52a5be9e26c9/enhancements/20260506-global-longhorn-manager.md#L132-L145">官方提案对控制器的分类</a>里，Volume 属于可以评估迁移的那一类。v1.13.1 仍把它留在节点 Manager 中。<strong>下面是我提出的进一步拆分方案。</strong></p>
+<p>我会把卷控制器与副本调度逻辑放进 Deployment，让 Node Agent 作为 DaemonSet 负责本地检查和进程管理。二者通过 Kubernetes 自定义资源交换期望状态和实际状态。</p>
+<p>首先得改掉一个隐藏假设。现有的 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/volume_controller.go#L7323-L7369">VolumeController</a> 优先让满足条件的卷附加节点负责协调这个卷。假如控制器 Pod 只跑在 A 和 B，卷却附加在 C，C 上已经没有卷控制器能接手。我的方案会把“哪个节点挂载卷”和“哪个控制器实例负责卷”明确分开，先用单 Leader 管理卷，再根据实测负载决定是否分片。</p>
+<p>用一次副本故障检验这套设计。假设副本 C 失效，节点 D 有空间接收新副本。谁能决定选 D？谁能确认 D 上的磁盘仍可用？谁能确认副本已经追平历史数据？</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant G as 卷控制器
+    participant K as API Server
+    participant A as 节点 D 的 Agent
+    participant I as Instance Manager
+    participant E as 卷的 Engine
+    G-&gt;&gt;K: 提交目标副本，指定节点 D
+    K--&gt;&gt;A: 通知目标状态变化
+    A-&gt;&gt;A: 核对磁盘标识与可用空间
+    A-&gt;&gt;I: 确保指定副本进程已启动
+    I--&gt;&gt;A: 返回进程状态与地址
+    A-&gt;&gt;K: 上报进程就绪
+    K--&gt;&gt;G: 观察到副本地址
+    G-&gt;&gt;E: 通过管理接口请求加入副本
+    Note over E: 以 WO 加入，完成同步与校验
+    E--&gt;&gt;G: 确认副本已切到 RW
+    G-&gt;&gt;K: 更新卷的健康状态</pre></div>
+<p>图中 Instance Manager 负责托管副本进程，Engine 负责分发卷的读写请求。新副本先以只写模式（<code>WO</code>）接收新数据，补齐历史数据并通过校验后，再切到可读写模式（<code>RW</code>）。图中省略了管理代理和后台传输过程。</p>
+<p>这套设计最重要的约束是，<strong>进程已经运行和数据已经可读，是两个不同的状态。</strong> 节点 Agent 知道进程是否启动成功。只有在确认副本完成重建、进入 <code>RW</code> 后，卷控制器才应该把它算作健康副本。否则，界面可能提前显示“三副本健康”，实际仍只有两份完整数据。</p>
+<p>我会用三个故障场景检验拆分方案。</p>
+<table>
+<thead>
+<tr>
+<th>故障发生在哪一刻</th>
+<th>拆分后必须保证什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>调度器选中 D 后，磁盘被换掉了</td>
+<td>Agent 根据磁盘标识重新检查，拒绝在错误磁盘上创建副本，向控制器报告原因</td>
+</tr>
+<tr>
+<td>进程已启动，但 Agent 在回写状态前重启</td>
+<td>Agent 根据稳定的副本标识找到已有进程，重复协调也不会多启动一份</td>
+</tr>
+<tr>
+<td>副本仍在同步时，卷控制器换主</td>
+<td>新负责人从资源状态和 Engine 重新确认进度，避免因进程已运行就宣布恢复</td>
+</tr>
+</tbody>
+</table>
+<p>还要防止原来的开销换个地方出现。假设 Agent 收到所有副本的事件，进入回调后才检查 <code>spec.nodeID</code>，全量传输和缓存的成本依然存在。若想只订阅分配给本节点的副本资源，得让 API Server 能按标签或<a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/overview/working-with-objects/field-selectors/">受支持的字段</a>筛选，还要保证调度变更时新旧节点都能正确交接。</p>
+<p>这也是我不会直接把全部控制器搬进一个 Deployment 的原因。每移出一个控制器，就需要明确状态由谁写、信息过期怎么办、重复执行是否安全。对于已经能按卷分摊的工作，还得证明集中处理或重新分片之后，故障高峰期的恢复速度可以接受。</p>
+<h2 id="八、怎么在集群里验证这两种分工？">八、怎么在集群里验证这两种分工？</h2>
+<p>如果集群运行 Longhorn v1.13.1，可以用下面的只读命令分别观察部署方式、全局 Leader 和每个卷的 Owner。示例使用默认命名空间。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br></pre></td><td class="code"><pre><span class="line">NS=longhorn-system</span><br><span class="line"></span><br><span class="line"><span class="comment"># 逐节点的 Manager 与独立部署的 Global Manager</span></span><br><span class="line">kubectl -n <span class="string">&quot;<span class="variable">$NS</span>&quot;</span> get daemonset/longhorn-manager deployment/longhorn-global-manager</span><br><span class="line"></span><br><span class="line"><span class="comment"># 哪个 Global Manager Pod 持有选举租约</span></span><br><span class="line">kubectl -n <span class="string">&quot;<span class="variable">$NS</span>&quot;</span> get lease.coordination.k8s.io longhorn-global-manager \</span><br><span class="line">  -o custom-columns=<span class="string">&#x27;LEADER:.spec.holderIdentity,RENEWED:.spec.renewTime&#x27;</span></span><br><span class="line"></span><br><span class="line"><span class="comment"># 哪些节点上的 Manager 正在协调各个卷</span></span><br><span class="line">kubectl -n <span class="string">&quot;<span class="variable">$NS</span>&quot;</span> get volumes.longhorn.io \</span><br><span class="line">  -o custom-columns=<span class="string">&#x27;VOLUME:.metadata.name,OWNER:.status.ownerID,ATTACHED:.status.currentNodeID&#x27;</span></span><br></pre></td></tr></table></figure>
+<p>在稳定运行的集群里，租约会显示一个持有者，卷列表却可能出现多个不同的 Owner。前者是执行全局 Pod、PV 控制循环的 <strong>Pod 名</strong>，后者是负责各个卷的 Manager 所在的<strong>节点名</strong>。两种分工可以同时存在。</p>
+<p>如果要验证资源收益，我会在节点数、业务 Pod 数和更新频率相近的条件下，分别记录两组 Manager 的总内存、API Server 的 Pod Watch 事件投递量，以及节点故障后卷恢复健康所需的时间。只比较升级前后某一个 Manager Pod 的内存，会漏掉新 Deployment 的开销。</p>
+<h2 id="结语">结语</h2>
+<p>下一次再看到一个控制器以 DaemonSet 部署，我会先挑一条与本节点无关的事件，沿着它问三个问题。</p>
+<ol>
+<li>谁必须接收它？</li>
+<li>谁必须在本地保存它？</li>
+<li>谁最终有权修改资源？</li>
+</ol>
+<p>节点身份和卷的 Owner 帮 Longhorn 回答了第三个问题。v1.13 的改动重新回答了前两个。</p>
+<p>我赞成把不依赖本机资源、又造成大规模重复监听的控制器独立部署。至于下一步该拆谁，我会先找出下一条<strong>被所有节点接收、却只有少数节点真正需要的事件</strong>。</p>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/23/2026-12-23-longhorn-manager-daemonset-or-deployment/">https://roger-lv.github.io/2026/12/23/2026-12-23-longhorn-manager-daemonset-or-deployment/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Kubernetes/">Kubernetes</a><a class="post-meta__tags" href="/tags/%E6%BA%90%E7%A0%81%E5%88%86%E6%9E%90/">源码分析</a><a class="post-meta__tags" href="/tags/Longhorn/">Longhorn</a><a class="post-meta__tags" href="/tags/DaemonSet/">DaemonSet</a><a class="post-meta__tags" href="/tags/Deployment/">Deployment</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/23/2026-12-23-longhorn-architecture-daemonset-and-volume-recovery/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">Longhorn 入门：从创建 PVC 到三副本写入与故障恢复</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/11/04/2026-11-04-Volcano-backfill%E4%B8%8D%E6%98%AF%E5%85%9C%E5%BA%95%E8%80%8C%E6%98%AF%E5%90%8C%E5%91%A8%E6%9C%9F%E5%8A%A0%E9%80%9F%E9%80%9A%E9%81%93/"><time class="post-index-label" datetime="2026-11-03T16:00:00.000Z">2026-11-04</time><span class="post-index-title">Volcano backfill 不是「调度兜底」，而是为 BestEffort 设计的同周期加速通道</span></a></li><li><a class="post-index-row" href="/2026/12/23/2026-12-23-longhorn-architecture-daemonset-and-volume-recovery/"><time class="post-index-label" datetime="2026-12-23T11:37:01.000Z">2026-12-23</time><span class="post-index-title">Longhorn 入门：从创建 PVC 到三副本写入与故障恢复</span></a></li><li><a class="post-index-row" href="/2026/08/10/2026-08-10-OpenSandbox%E9%A1%B9%E7%9B%AE%E5%AD%A6%E4%B9%A0/"><time class="post-index-label" datetime="2026-08-09T16:00:00.000Z">2026-08-10</time><span class="post-index-title">OpenSandbox 项目学习</span></a></li><li><a class="post-index-row" href="/2026/08/13/2026-08-13-MCP%E6%B2%99%E7%AE%B1%E8%B7%AF%E7%94%B1%E6%A1%86%E6%9E%B6%E5%88%86%E6%9E%90/"><time class="post-index-label" datetime="2026-08-12T16:00:00.000Z">2026-08-13</time><span class="post-index-title">一个 MCP 沙箱路由调度框架的架构分析</span></a></li><li><a class="post-index-row" href="/2026/08/23/2026-08-23-Kubernetes%E5%A4%9A%E8%B0%83%E5%BA%A6%E5%99%A8%E5%85%B1%E5%AD%98%E5%AE%9E%E8%B7%B5%E6%8C%87%E5%8D%97/"><time class="post-index-label" datetime="2026-08-22T16:00:00.000Z">2026-08-23</time><span class="post-index-title">一个集群,多个调度器:Kubernetes 多调度器共存实践指南</span></a></li><li><a class="post-index-row" href="/2026/08/23/2026-08-23-Kubernetes%E8%B7%A8%E8%B0%83%E5%BA%A6%E5%99%A8%E6%8A%A2%E5%8D%A0/"><time class="post-index-label" datetime="2026-08-22T16:00:00.000Z">2026-08-23</time><span class="post-index-title">Kubernetes 跨调度器抢占:机制、冲突根因与选型实践</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%80%E3%80%81%E5%9C%A8%E8%8A%82%E7%82%B9%E4%B8%8A%E9%87%87%E9%9B%86%E7%A3%81%E7%9B%98%E4%BF%A1%E6%81%AF%EF%BC%8C%E7%AE%97%E6%95%B0%E6%8D%AE%E9%9D%A2%E5%90%97%EF%BC%9F"><span class="toc-text">一、在节点上采集磁盘信息，算数据面吗？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BA%8C%E3%80%81Manager-%E5%86%85%E9%83%A8%E7%9A%84%E4%B8%89%E7%A7%8D%E5%88%86%E5%B7%A5"><span class="toc-text">二、Manager 内部的三种分工</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E6%9C%AC%E6%9C%BA%E7%A3%81%E7%9B%98%E5%BD%92%E6%9C%AC%E6%9C%BA%E7%AE%A1"><span class="toc-text">本机磁盘归本机管</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%B8%8D%E5%90%8C%E7%9A%84%E5%8D%B7%E5%8F%AF%E4%BB%A5%E4%BA%A4%E7%BB%99%E4%B8%8D%E5%90%8C%E7%9A%84-Manager"><span class="toc-text">不同的卷可以交给不同的 Manager</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E6%9C%89%E4%BA%9B%E6%8E%A7%E5%88%B6%E5%99%A8%E5%BF%85%E9%A1%BB%E7%9C%8B%E8%A7%81%E5%85%B6%E4%BB%96%E5%91%BD%E5%90%8D%E7%A9%BA%E9%97%B4%E7%9A%84-Pod"><span class="toc-text">有些控制器必须看见其他命名空间的 Pod</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%89%E3%80%81%E8%B7%9F%E8%B8%AA%E4%B8%80%E6%AC%A1%E6%B2%A1%E6%9C%89%E4%BD%BF%E7%94%A8%E6%8C%81%E4%B9%85%E5%8D%B7%E7%9A%84-Pod-%E6%9B%B4%E6%96%B0"><span class="toc-text">三、跟踪一次没有使用持久卷的 Pod 更新</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%9B%9B%E3%80%81Longhorn-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%85%88%E6%8B%86%E5%87%BA-Pod-%E5%92%8C-PV-%E6%8E%A7%E5%88%B6%E5%99%A8%EF%BC%9F"><span class="toc-text">四、Longhorn 为什么先拆出 Pod 和 PV 控制器？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#1-%E5%90%8C%E4%B8%80%E4%BB%BD%E7%A8%8B%E5%BA%8F%EF%BC%8C%E9%80%9A%E8%BF%87%E4%B8%8D%E5%90%8C%E5%91%BD%E4%BB%A4%E5%90%AF%E5%8A%A8"><span class="toc-text">1. 同一份程序，通过不同命令启动</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-%E7%9C%9F%E6%AD%A3%E7%BC%A9%E5%B0%8F%E7%9B%91%E5%90%AC%E8%8C%83%E5%9B%B4%E7%9A%84%E6%98%AF-Informer-%E5%B7%A5%E5%8E%82"><span class="toc-text">2. 真正缩小监听范围的是 Informer 工厂</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-%E5%8F%AA%E6%9C%89%E4%B8%80%E4%B8%AA-Leader%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E4%BB%8D%E6%9C%89%E4%B8%89%E4%BB%BD%E7%BC%93%E5%AD%98%EF%BC%9F"><span class="toc-text">3. 只有一个 Leader，为什么仍有三份缓存？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BA%94%E3%80%81%E7%AE%97%E4%B8%80%E7%AC%94%E8%B4%A6%EF%BC%8C%E4%BB%8E-100-%E4%B8%87%E4%BB%BD%E9%99%8D%E5%88%B0%E5%A4%9A%E5%B0%91%EF%BC%9F"><span class="toc-text">五、算一笔账，从 100 万份降到多少？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%85%AD%E3%80%81%E6%97%A2%E7%84%B6%E9%80%89%E4%B8%80%E4%B8%AA-Leader-%E5%B0%B1%E5%A4%9F%E4%BA%86%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E8%BF%98%E9%9C%80%E8%A6%81-Deployment%EF%BC%9F"><span class="toc-text">六、既然选一个 Leader 就够了，为什么还需要 Deployment？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%83%E3%80%81%E5%A6%82%E6%9E%9C%E6%8A%8A%E5%8D%B7%E8%B0%83%E5%BA%A6%E4%B9%9F%E6%8B%86%E5%87%BA%E5%8E%BB%EF%BC%8C%E6%88%91%E4%BC%9A%E6%80%8E%E4%B9%88%E5%81%9A%EF%BC%9F"><span class="toc-text">七、如果把卷调度也拆出去，我会怎么做？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%85%AB%E3%80%81%E6%80%8E%E4%B9%88%E5%9C%A8%E9%9B%86%E7%BE%A4%E9%87%8C%E9%AA%8C%E8%AF%81%E8%BF%99%E4%B8%A4%E7%A7%8D%E5%88%86%E5%B7%A5%EF%BC%9F"><span class="toc-text">八、怎么在集群里验证这两种分工？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E7%BB%93%E8%AF%AD"><span class="toc-text">结语</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>

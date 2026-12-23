@@ -1,0 +1,674 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>Longhorn 入门：从创建 PVC 到三副本写入与故障恢复 | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="同一个三副本卷，副本节点断网和挂载节点断网，为什么结果不同？从一个 PVC 出发，跟踪块设备挂载、同步写入和副本重建。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Longhorn 入门：从创建 PVC 到三副本写入与故障恢复">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/23/2026-12-23-longhorn-architecture-daemonset-and-volume-recovery/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="同一个三副本卷，副本节点断网和挂载节点断网，为什么结果不同？从一个 PVC 出发，跟踪块设备挂载、同步写入和副本重建。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-23T11:37:01.000Z">
+<meta property="article:modified_time" content="2026-12-23T11:37:55.273Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Kubernetes">
+<meta property="article:tag" content="故障恢复">
+<meta property="article:tag" content="分布式存储">
+<meta property="article:tag" content="Longhorn">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "Longhorn 入门：从创建 PVC 到三副本写入与故障恢复",
+  "url": "https://roger-lv.github.io/2026/12/23/2026-12-23-longhorn-architecture-daemonset-and-volume-recovery/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-23T11:37:01.000Z",
+  "dateModified": "2026-12-23T11:37:55.273Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/23/2026-12-23-longhorn-architecture-daemonset-and-volume-recovery/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'Longhorn 入门：从创建 PVC 到三副本写入与故障恢复',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">417</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">557</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">Longhorn 入门：从创建 PVC 到三副本写入与故障恢复</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-subject">Longhorn 入门<span class="title-stop">：</span></span><span class="title-deck">从创建 PVC 到三副本写入与故障恢复</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-23T11:37:01.000Z" title="Published 2026-12-23 19:37:01">2026-12-23</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/k8s/">Kubernetes</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>在一个三节点 Kubernetes 集群里，一个 Pod 跑在节点 A 上，向 <code>/workspace/hello.txt</code> 写了一行字。节点 B 和 C 上也有这个卷的副本。考虑两种故障。</p>
+<ul>
+<li>拔掉 C 的网线，A 上的 Pod 还能写吗？</li>
+<li>如果断网的是 A，B 上明明有完整的数据，为什么新 Pod 还可能卡在 <code>ContainerCreating</code>？</li>
+</ul>
+<p>关键在于区分两件事。<strong>副本决定数据还在哪里，挂载关系决定哪个节点现在能使用这块盘。</strong> 前一种故障主要考验副本容错，后一种还需要 Kubernetes 和 Longhorn 协调，把卷安全地交给另一个节点。</p>
+<p>Longhorn 是为 Kubernetes 设计的分布式块存储系统。本文以 <a target="_blank" rel="noopener" href="https://longhorn.io/docs/1.13.1/concepts/">Longhorn v1.13.1</a> 的 <strong>V1 数据引擎</strong>为例，使用普通 Linux 容器、<code>ReadWriteOnce</code>（RWO）、<code>Filesystem</code> 和 ext4。源码链接固定到该版本，文中的设备路径、耗时和状态值用于说明机制。</p>
+<h2 id="1-一个目录背后，谁在管理卷，谁在搬数据？">1. 一个目录背后，谁在管理卷，谁在搬数据？</h2>
+<h3 id="1-1-控制面和数据面如何分工？">1.1 控制面和数据面如何分工？</h3>
+<p>应用看到的是目录，ext4 看到的是一块逻辑磁盘。Longhorn 把这块磁盘上的数据同步复制到多台机器的本地盘上。使用者只需要申请一块卷，无须在程序里实现多份写入。</p>
+<p>先看挂载完成后的状态。图中虚线表示管理操作，实线表示业务数据经过的路径。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TB
+    subgraph CP[&quot;控制面&quot;]
+        K[&quot;Kubernetes 与 CSI&quot;] -.-&gt; M[&quot;Longhorn Manager&quot;]
+        M -.-&gt; CR[&quot;卷、引擎和副本的期望状态&quot;]
+    end
+    subgraph A[&quot;节点 A · 业务与引擎&quot;]
+        P[&quot;Pod 中的 &#x2F;workspace&quot;] --&gt; F[&quot;ext4 与 Linux 块设备&quot;]
+        F --&gt;|&quot;本机 iSCSI&quot;| E[&quot;这个卷的 Engine&quot;]
+    end
+    CR -.-&gt;|&quot;控制器协调实例&quot;| E
+    E --&gt;|&quot;本节点&quot;| RA[&quot;A 的副本 · SSD&quot;]
+    E --&gt;|&quot;跨节点 TCP&quot;| RB[&quot;B 的副本 · SSD&quot;]
+    E --&gt;|&quot;跨节点 TCP&quot;| RC[&quot;C 的副本 · SSD&quot;]
+    classDef storage fill:#e7f6ee,stroke:#338059,color:#133f2c
+    class RA,RB,RC storage
+    style E fill:#e3efff,stroke:#3265ac,color:#113a70</pre></div>
+<p>控制面负责把卷准备好，数据面负责处理每一次块读写。沿着图找一遍，就能看出哪几个组件会影响读写延迟。</p>
+<table>
+<thead>
+<tr>
+<th>组件</th>
+<th>负责什么</th>
+<th>读写文件时会经过它吗</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CSI 插件</td>
+<td>实现 Kubernetes 的容器存储接口，负责建卷、附加和挂载等操作</td>
+<td>挂载完成后，普通读写不经过它</td>
+</tr>
+<tr>
+<td>Longhorn Manager</td>
+<td>监听资源变化，调度副本，协调卷的附加、分离与故障恢复</td>
+<td>不经过</td>
+</tr>
+<tr>
+<td>Instance Manager</td>
+<td>在各节点上托管 V1 Engine 和 Replica 进程</td>
+<td>业务 I/O 由它托管的进程处理</td>
+</tr>
+<tr>
+<td>Engine</td>
+<td>为一个卷提供块设备入口，分发读写并处理副本错误</td>
+<td>经过</td>
+</tr>
+<tr>
+<td>Replica</td>
+<td>在本地磁盘上保存这个卷的数据与快照链</td>
+<td>正常写入会到达所有可写副本，读取通常只需一个</td>
+</tr>
+</tbody>
+</table>
+<p><strong>一个卷有独立的 Engine，但不必为每个 Engine 单独创建 Pod。</strong> V1 下，一个 Instance Manager Pod 可以托管多个卷的 Engine 和 Replica 进程。这也解释了为什么重启 <code>longhorn-manager</code> 和重启 <code>instance-manager</code> 的影响差别很大。前者短暂离线时，正在工作的 I/O 路径通常仍然可用。后者退出时，它托管的进程也会退出，可能影响多个卷。</p>
+<h3 id="1-2-三副本把-100-GiB-分成了三份吗？">1.2 三副本把 100 GiB 分成了三份吗？</h3>
+<p>假设卷的逻辑容量是 100 GiB。每个完整副本都能表示整个卷的 100 GiB 逻辑地址空间。三个副本各自保存同一批数据块，应用看到的总容量仍然是 100 GiB。</p>
+<p>V1 使用<a target="_blank" rel="noopener" href="https://longhorn.io/docs/1.13.1/nodes-and-volumes/volumes/volume-size/">稀疏文件</a>按需分配空间。在默认数据目录下，一个副本通常位于 <code>/var/lib/longhorn/replicas/&lt;副本目录&gt;/</code>，包含当前可写层 <code>volume-head-*.img</code>、快照层以及元数据。若只写过 10 GiB 不重复的块，忽略文件系统、快照和元数据开销，三个副本合计约占 30 GiB。</p>
+<p><strong>即使容器里有 <code>/workspace/hello.txt</code>，你也不会在宿主机的副本目录下找到同名文件。</strong> 文件名、目录和 inode 由卷内的 ext4 解释。Replica 处理的是数据块及偏移量。</p>
+<h2 id="2-Longhorn-Manager-为什么采用-DaemonSet？">2. Longhorn Manager 为什么采用 DaemonSet？</h2>
+<p>Longhorn 通过 Kubernetes 的自定义资源定义（CRD）注册了 Volume、Engine 和 Replica 等资源。Manager 里的控制器持续比较资源的期望状态和实际状态，这个过程叫作协调（Reconcile）。例如，卷希望维持三个副本，实际只有两个健康副本，控制器就要判断能否补上第三个。</p>
+<p>假设用一个有两个副本的 Deployment 部署 Manager，Kubernetes 把两个 Pod 分别放在 A、B。它们通过 API Server 都能看到节点 C 的对象，但在 A 上检查 <code>/var/lib/longhorn</code> 的剩余空间，读到的仍是 A 的磁盘信息。C 上那块盘的 UUID、可用空间和遗留副本目录，得由能访问 C 本机环境的进程来检查。</p>
+<p>Longhorn 把这份节点工作放进了 Manager。<a target="_blank" rel="noopener" href="https://kubernetes.io/zh-cn/docs/concepts/workloads/controllers/daemonset/">DaemonSet</a> 保证每个符合调度条件的节点都有一个 Manager Pod，新节点加入时也能自动补上。单纯把 Deployment 的副本数设成节点数，无法表达这种逐节点覆盖的要求。</p>
+<h3 id="2-1-源码里有一道本机检查">2.1 源码里有一道本机检查</h3>
+<p>先看 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn/blob/v1.13.1/chart/templates/daemonset-sa.yaml#L63-L133">Manager 的 DaemonSet 模板</a>。它通过 <code>hostPath</code> 挂载宿主机的 <code>/dev</code>、<code>/proc</code> 和 <code>/var/lib/longhorn</code> 等目录，再通过 Downward API 注入本机名称。</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">env:</span></span><br><span class="line">  <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">NODE_NAME</span></span><br><span class="line">    <span class="attr">valueFrom:</span></span><br><span class="line">      <span class="attr">fieldRef:</span></span><br><span class="line">        <span class="attr">fieldPath:</span> <span class="string">spec.nodeName</span></span><br></pre></td></tr></table></figure>
+<p><a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/app/daemon.go#L307-L347">启动代码</a>读出节点名，作为 <code>currentNodeID</code> 传给 <code>StartNodeLocalControllers</code>。于是 A 上的控制器有了自己的身份 <code>node-a</code>。</p>
+<p>在 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/node_controller.go#L453-L510">NodeController.syncNode</a> 中，控制器先处理一些从 Kubernetes 就能判断的状态，然后遇到这段代码。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">if</span> nc.controllerID != node.Name &#123;</span><br><span class="line">    <span class="keyword">return</span> <span class="literal">nil</span></span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>后面才是 <code>createDiskMonitor()</code>、<code>createEnvironmentCheckMonitor()</code> 和 <code>syncDiskStatus()</code>。当 A 的 Manager 收到 C 的资源变化时，它可以处理公共状态，但会在这里返回。C 的 Manager 才会继续采集 C 的磁盘信息，更新 <code>status.diskStatus</code>。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    Event[&quot;节点 C 的资源状态变化&quot;] --&gt; Shared[&quot;控制器处理公共状态&quot;]
+    Shared --&gt; Local{&quot;当前 Manager 在 C 上吗？&quot;}
+    Local --&gt;|&quot;否，位于 A 或 B&quot;| Skip[&quot;跳过 C 的本地检查&quot;]
+    Local --&gt;|&quot;是&quot;| Probe[&quot;读取磁盘标识与空间信息&quot;]
+    Probe --&gt; State[&quot;更新 C 的 diskStatus&quot;]
+    State --&gt; Schedule[&quot;供副本调度使用&quot;]</pre></div>
+<h3 id="2-2-三个-Manager-都看见同一个卷，谁来管？">2.2 三个 Manager 都看见同一个卷，谁来管？</h3>
+<p>本机磁盘可以按节点名分工，卷的挂载节点却可能变化。Longhorn 另外用 <code>status.ownerID</code> 记录哪个 Manager 当前负责协调这个卷。</p>
+<table>
+<thead>
+<tr>
+<th>Volume 字段</th>
+<th>它回答的问题</th>
+<th>示例</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>spec.nodeID</code></td>
+<td>希望把卷附加到哪里？</td>
+<td><code>node-a</code></td>
+</tr>
+<tr>
+<td><code>status.currentNodeID</code></td>
+<td>Longhorn 当前记录的附加节点是哪台？</td>
+<td><code>node-a</code></td>
+</tr>
+<tr>
+<td><code>status.ownerID</code></td>
+<td>哪台节点上的 Manager 正在协调这个卷？</td>
+<td><code>node-a</code></td>
+</tr>
+</tbody>
+</table>
+<p>稳定运行时这三个值经常相同。迁移、分离或故障恢复期间，它们可能不同。尤其要注意，<strong>管理权转移不代表旧节点已停止写盘。</strong></p>
+<p><a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/volume_controller.go#L366-L385">VolumeController.syncVolume</a> 的关键判断可简化为下面几行。为突出分支，这里省略了部分错误处理。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br></pre></td><td class="code"><pre><span class="line">isResponsible, err := c.isResponsibleFor(volume, defaultEngineImage)</span><br><span class="line"><span class="keyword">if</span> err != <span class="literal">nil</span> || !isResponsible &#123;</span><br><span class="line">    <span class="keyword">return</span> err</span><br><span class="line">&#125;</span><br><span class="line"><span class="keyword">if</span> volume.Status.OwnerID != c.controllerID &#123;</span><br><span class="line">    volume.Status.OwnerID = c.controllerID</span><br><span class="line">    volume, err = c.ds.UpdateVolumeStatus(volume)</span><br><span class="line">    <span class="keyword">if</span> err != <span class="literal">nil</span> &#123;</span><br><span class="line">        <span class="keyword">if</span> apierrors.IsConflict(errors.Cause(err)) &#123;</span><br><span class="line">            <span class="keyword">return</span> <span class="literal">nil</span></span><br><span class="line">        &#125;</span><br><span class="line">        <span class="keyword">return</span> err</span><br><span class="line">    &#125;</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>对于普通 V1 卷，控制器<a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/volume_controller.go#L7323-L7389">优先选择满足引擎镜像等条件的目标节点</a>。如果首选节点和现任 Owner 都不可用，其他符合条件的 Manager 可以尝试接管。</p>
+<p>假设 B 和 C 都符合<a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/controller_manager.go#L339-L354">接管条件</a>，并且同时读到了同一个旧版本。下面用 v 和 v′ 表示前后两个版本的 <code>resourceVersion</code>。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant B as Manager B
+    participant K as API Server
+    participant C as Manager C
+    K--&gt;&gt;B: 卷的旧版本 v
+    K--&gt;&gt;C: 卷的旧版本 v
+    B-&gt;&gt;K: 基于 v 更新 ownerID 为 B
+    K--&gt;&gt;B: 更新成功，返回新版本 v′
+    C-&gt;&gt;K: 基于 v 更新 ownerID 为 C
+    K--&gt;&gt;C: 返回 409 Conflict
+    C-&gt;&gt;C: 结束本轮处理
+    B-&gt;&gt;B: 继续协调该卷</pre></div>
+<p>API Server 使用版本号检查并发更新，只有先成功写入的 B 能沿着这轮逻辑继续处理。分工以卷为单位，B 管理这个卷的同时，C 仍可负责其他卷。</p>
+<h3 id="2-3-全局工作可以交给-Deployment-吗？">2.3 全局工作可以交给 Deployment 吗？</h3>
+<p>可以。自 <a target="_blank" rel="noopener" href="https://longhorn.io/docs/1.13.1/important-notes/">Longhorn v1.13.0</a> 起，集群级的 Kubernetes Pod 和 PV 控制器已经迁入 <code>longhorn-global-manager</code> Deployment。默认三个副本，由一个选出的 Leader 执行这两项工作，减少每个节点重复监听全量 Pod 的开销。</p>
+<p><a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/controller_manager.go#L245-L269">两组控制器的启动入口</a>说明了划分依据。节点检查需要逐机覆盖，卷协调可以按资源分工，而全局 Pod、PV 监听可以集中运行。</p>
+<h2 id="3-从-PVC-到容器里的-workspace">3. 从 PVC 到容器里的 /workspace</h2>
+<p>回到开头的文件。先准备一个可以反复重建的单副本 Deployment，它的 Pod 使用同一个 PVC。这里的 <strong>1 个 Pod 副本</strong>决定运行几个应用实例，<strong>3 个存储副本</strong>决定同一个卷的数据存几份，两个数字互相独立。</p>
+<h3 id="3-1-准备一个最小实验">3.1 准备一个最小实验</h3>
+<p>以下操作适合已经装好 Longhorn 的测试集群。StorageClass 定义了动态创建卷时使用的驱动和参数。先检查集群已有的存储类和可用节点。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">kubectl get storageclass longhorn -o yaml</span><br><span class="line">kubectl -n longhorn-system get nodes.longhorn.io</span><br></pre></td></tr></table></figure>
+<p>示例假设 <code>longhorn</code> 这个 StorageClass 使用 <code>driver.longhorn.io</code>，有效配置为 V1、ext4、三个副本和 <code>Immediate</code> 绑定模式。实际参数以集群的 <a target="_blank" rel="noopener" href="https://longhorn.io/docs/1.13.1/references/storage-class-parameters/">StorageClass 配置</a> 和 Longhorn 设置为准。指定副本数为 3 也要检查实际落点，才能确认三个副本分布在三台不同的机器上。</p>
+<p>将下面的内容保存为 <code>lh-demo.yaml</code>。为方便实验，这里只申请 1 GiB。</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br><span class="line">23</span><br><span class="line">24</span><br><span class="line">25</span><br><span class="line">26</span><br><span class="line">27</span><br><span class="line">28</span><br><span class="line">29</span><br><span class="line">30</span><br><span class="line">31</span><br><span class="line">32</span><br><span class="line">33</span><br><span class="line">34</span><br><span class="line">35</span><br><span class="line">36</span><br><span class="line">37</span><br><span class="line">38</span><br><span class="line">39</span><br><span class="line">40</span><br><span class="line">41</span><br><span class="line">42</span><br><span class="line">43</span><br><span class="line">44</span><br><span class="line">45</span><br><span class="line">46</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">apiVersion:</span> <span class="string">v1</span></span><br><span class="line"><span class="attr">kind:</span> <span class="string">Namespace</span></span><br><span class="line"><span class="attr">metadata:</span></span><br><span class="line">  <span class="attr">name:</span> <span class="string">lh-demo</span></span><br><span class="line"><span class="meta">---</span></span><br><span class="line"><span class="attr">apiVersion:</span> <span class="string">v1</span></span><br><span class="line"><span class="attr">kind:</span> <span class="string">PersistentVolumeClaim</span></span><br><span class="line"><span class="attr">metadata:</span></span><br><span class="line">  <span class="attr">name:</span> <span class="string">workspace</span></span><br><span class="line">  <span class="attr">namespace:</span> <span class="string">lh-demo</span></span><br><span class="line"><span class="attr">spec:</span></span><br><span class="line">  <span class="attr">storageClassName:</span> <span class="string">longhorn</span></span><br><span class="line">  <span class="attr">accessModes:</span> [<span class="string">ReadWriteOnce</span>]</span><br><span class="line">  <span class="attr">volumeMode:</span> <span class="string">Filesystem</span></span><br><span class="line">  <span class="attr">resources:</span></span><br><span class="line">    <span class="attr">requests:</span></span><br><span class="line">      <span class="attr">storage:</span> <span class="string">1Gi</span></span><br><span class="line"><span class="meta">---</span></span><br><span class="line"><span class="attr">apiVersion:</span> <span class="string">apps/v1</span></span><br><span class="line"><span class="attr">kind:</span> <span class="string">Deployment</span></span><br><span class="line"><span class="attr">metadata:</span></span><br><span class="line">  <span class="attr">name:</span> <span class="string">writer</span></span><br><span class="line">  <span class="attr">namespace:</span> <span class="string">lh-demo</span></span><br><span class="line"><span class="attr">spec:</span></span><br><span class="line">  <span class="attr">replicas:</span> <span class="number">1</span></span><br><span class="line">  <span class="attr">strategy:</span></span><br><span class="line">    <span class="attr">type:</span> <span class="string">Recreate</span></span><br><span class="line">  <span class="attr">selector:</span></span><br><span class="line">    <span class="attr">matchLabels:</span></span><br><span class="line">      <span class="attr">app:</span> <span class="string">lh-writer</span></span><br><span class="line">  <span class="attr">template:</span></span><br><span class="line">    <span class="attr">metadata:</span></span><br><span class="line">      <span class="attr">labels:</span></span><br><span class="line">        <span class="attr">app:</span> <span class="string">lh-writer</span></span><br><span class="line">    <span class="attr">spec:</span></span><br><span class="line">      <span class="attr">containers:</span></span><br><span class="line">        <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">writer</span></span><br><span class="line">          <span class="attr">image:</span> <span class="string">busybox:1.37.0</span></span><br><span class="line">          <span class="attr">command:</span> [<span class="string">&quot;sh&quot;</span>, <span class="string">&quot;-c&quot;</span>, <span class="string">&quot;while true; do sleep 3600; done&quot;</span>]</span><br><span class="line">          <span class="attr">volumeMounts:</span></span><br><span class="line">            <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">data</span></span><br><span class="line">              <span class="attr">mountPath:</span> <span class="string">/workspace</span></span><br><span class="line">      <span class="attr">volumes:</span></span><br><span class="line">        <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">data</span></span><br><span class="line">          <span class="attr">persistentVolumeClaim:</span></span><br><span class="line">            <span class="attr">claimName:</span> <span class="string">workspace</span></span><br></pre></td></tr></table></figure>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">kubectl apply -f lh-demo.yaml</span><br><span class="line">kubectl -n lh-demo get pvc,pod -o wide</span><br><span class="line">kubectl -n lh-demo rollout status deployment/writer --<span class="built_in">timeout</span>=5m</span><br></pre></td></tr></table></figure>
+<p>Kubernetes 会调度 Pod。下文把实际选中的节点叫作 A。<code>Recreate</code> 让更新 Deployment 时旧 Pod 先退出，方便观察同一个卷如何被重新使用。</p>
+<blockquote>
+<p><a target="_blank" rel="noopener" href="https://kubernetes.io/zh-cn/docs/concepts/storage/persistent-volumes/">RWO</a> 限制的是同时以读写方式挂载的节点数，同一节点上仍可能有多个 Pod 使用它。普通 Longhorn RWX 共享文件卷会引入 <a target="_blank" rel="noopener" href="https://longhorn.io/docs/1.13.1/nodes-and-volumes/volumes/rwx-volumes/">Share Manager 和 NFSv4.1</a>，下面的本机块设备路径适用于本例的 RWO 卷。</p>
+</blockquote>
+<h3 id="3-2-一次挂载分成四步">3.2 一次挂载分成四步</h3>
+<p>PVC 是应用提出的存储申请，PV 是 Kubernetes 中表示那块持久存储的对象。它们绑定后，Kubernetes 知道了该用哪个卷。接下来还要把这块盘交给节点，再交给 Pod。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant K as K8s 存储组件
+    participant C as Longhorn CSI
+    participant M as Longhorn 控制器
+    participant N as 节点 A
+    K-&gt;&gt;C: CreateVolume
+    C-&gt;&gt;M: 请求创建卷
+    M--&gt;&gt;C: 返回卷 ID
+    C--&gt;&gt;K: 返回卷 ID，供创建 PV 使用
+    Note over K,N: PVC 与 PV 绑定，Pod 被调度到 A
+    K-&gt;&gt;C: ControllerPublishVolume
+    C-&gt;&gt;M: 请求把卷附加到 A
+    M-&gt;&gt;N: 协调 Engine 连接各副本
+    N--&gt;&gt;M: 块设备就绪
+    M--&gt;&gt;C: 卷已附加
+    C--&gt;&gt;K: 附加成功
+    N-&gt;&gt;C: kubelet 调用 NodeStageVolume
+    C-&gt;&gt;N: 检查文件系统，挂到暂存目录
+    N-&gt;&gt;C: kubelet 调用 NodePublishVolume
+    C-&gt;&gt;N: 绑定挂载到 Pod 的卷目录
+    Note over N: 容器运行时映射到 &#x2F;workspace</pre></div>
+<p><strong>第一步，<code>CreateVolume</code> 创建卷。</strong> <a target="_blank" rel="noopener" href="https://kubernetes-csi.github.io/docs/external-provisioner.html">external-provisioner</a> 观察到需要动态制备的 PVC，调用 CSI。Longhorn 的 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/csi/controller_server.go#L355-L383">CreateVolume</a> 通过 <code>cs.apiClient.Volume.Create(vol)</code> 请求创建卷。Kubernetes 最终把返回的卷 ID 记录在 PV 的 <code>spec.csi.volumeHandle</code> 里。PVC 显示 <code>Bound</code> 时，后面的三步仍可能没有完成。</p>
+<p><strong>第二步，<code>ControllerPublishVolume</code> 把卷附加到 A。</strong> Kubernetes 创建 <code>VolumeAttachment</code>，由 <a target="_blank" rel="noopener" href="https://kubernetes-csi.github.io/docs/external-attacher.html">external-attacher</a> 调用 CSI。这里有两个名字很像的对象。</p>
+<table>
+<thead>
+<tr>
+<th>对象</th>
+<th>表达什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>volumeattachments.storage.k8s.io</code></td>
+<td>Kubernetes 希望 CSI 驱动把某个卷附加到指定节点</td>
+</tr>
+<tr>
+<td><code>volumeattachments.longhorn.io</code></td>
+<td>Longhorn 记录各方的附加请求，每份请求称为一个 attachment ticket</td>
+</tr>
+</tbody>
+</table>
+<p>沿着源码追踪，CSI 的 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/csi/controller_server.go#L658-L677">publishVolume</a> 调用 <code>ActionAttach</code>。<a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/manager/volume.go#L323-L343">VolumeManager.Attach</a> 写入带目标节点的 ticket。等到卷满足附加条件，<a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/volume_attachment_controller.go#L718-L741">VolumeAttachmentController</a> 才会选中请求并设置 <code>vol.Spec.NodeID</code>。</p>
+<p>然后 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/controller/volume_controller.go#L2919-L3079">VolumeController</a> 协调启动已调度的 Replica，将可用副本的地址交给 Engine，并让它在目标节点运行。本机的 iSCSI 连接让 Linux 把 V1 Engine 提供的存储识别为一块盘，通常可通过 <code>/dev/longhorn/&lt;卷名&gt;</code> 访问。<strong>A 到 B、C 的副本流量由 Engine 发送，Pod 无须分别连接三台机器上的副本。</strong></p>
+<p><strong>第三步，<code>NodeStageVolume</code> 在节点上挂载文件系统。</strong> kubelet 调用节点侧 CSI 插件。插件取出设备路径并检查已有文件系统。在这个新卷上，首次使用时创建 ext4，再挂到节点暂存目录 <code>stagingTargetPath</code>。已有文件系统的卷重新挂载时会复用原来的文件系统，见 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/csi/node_server.go#L395-L415">nodeStageMountVolume</a>。</p>
+<p><strong>第四步，<code>NodePublishVolume</code> 让 Pod 使用该挂载。</strong> <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-manager/blob/v1.13.1/csi/node_server.go#L266-L285">NodePublishVolume</a> 的核心就是一次绑定挂载。以下代码为节选，省略只读和额外挂载参数的处理。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line">mountOptions := []<span class="type">string</span>&#123;<span class="string">&quot;bind&quot;</span>&#125;</span><br><span class="line"><span class="comment">// 省略挂载选项处理</span></span><br><span class="line"><span class="keyword">if</span> err := mounter.Mount(stagingTargetPath, targetPath, <span class="string">&quot;&quot;</span>, mountOptions); err != <span class="literal">nil</span> &#123;</span><br><span class="line">    <span class="keyword">return</span> <span class="literal">nil</span>, status.Errorf(codes.Internal, <span class="string">&quot;failed to bind mount volume %v&quot;</span>, volumeID)</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>绑定挂载让同一份文件系统内容出现在 Pod 专属卷目录下。接着容器运行时把它映射为 <code>/workspace</code>。这个过程没有复制整个卷，也不会为每个 Pod 再创建一套 ext4。</p>
+<h3 id="3-3-沿着卷-ID-查一遍">3.3 沿着卷 ID 查一遍</h3>
+<p>下面的命令把 Kubernetes 对象与 Longhorn 对象串起来。后面的排查示例会复用本段的 shell 变量。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br></pre></td><td class="code"><pre><span class="line">PV=$(kubectl -n lh-demo get pvc workspace -o jsonpath=<span class="string">&#x27;&#123;.spec.volumeName&#125;&#x27;</span>)</span><br><span class="line">VOL=$(kubectl get pv <span class="string">&quot;<span class="variable">$PV</span>&quot;</span> -o jsonpath=<span class="string">&#x27;&#123;.spec.csi.volumeHandle&#125;&#x27;</span>)</span><br><span class="line"><span class="built_in">echo</span> <span class="string">&quot;PV=<span class="variable">$PV</span>  Longhorn volume=<span class="variable">$VOL</span>&quot;</span></span><br><span class="line"></span><br><span class="line">kubectl -n longhorn-system get volumes.longhorn.io <span class="string">&quot;<span class="variable">$VOL</span>&quot;</span> \</span><br><span class="line">  -o custom-columns=<span class="string">&#x27;STATE:.status.state,HEALTH:.status.robustness,TARGET:.spec.nodeID,CURRENT:.status.currentNodeID,OWNER:.status.ownerID&#x27;</span></span><br><span class="line"></span><br><span class="line">kubectl -n longhorn-system get replicas.longhorn.io -l <span class="string">&quot;longhornvolume=<span class="variable">$VOL</span>&quot;</span> \</span><br><span class="line">  -o custom-columns=<span class="string">&#x27;REPLICA:.metadata.name,NODE:.spec.nodeID,DISK:.spec.diskPath,PROCESS:.status.currentState&#x27;</span></span><br><span class="line"></span><br><span class="line">kubectl -n longhorn-system get engines.longhorn.io -l <span class="string">&quot;longhornvolume=<span class="variable">$VOL</span>&quot;</span> \</span><br><span class="line">  -o jsonpath=<span class="string">&#x27;&#123;range .items[*]&#125;&#123;.metadata.name&#125;&#123;&quot; &quot;&#125;&#123;.status.replicaModeMap&#125;&#123;&quot;\n&quot;&#125;&#123;end&#125;&#x27;</span></span><br><span class="line"></span><br><span class="line">kubectl -n lh-demo <span class="built_in">exec</span> deployment/writer -- <span class="built_in">df</span> -h /workspace</span><br></pre></td></tr></table></figure>
+<p>重点看三处。卷的 <code>state</code> 应为 <code>attached</code>，<code>robustness</code> 在副本齐全时应为 <code>healthy</code>。副本的 <code>NODE</code> 列告诉你三份数据分布在哪里。Engine 的 <code>replicaModeMap</code> 则告诉你哪些副本真正参与读写。一个进程显示 <code>running</code> 时，它仍可能在补历史数据。</p>
+<h2 id="4-写一行文字，为什么要等最慢的副本？">4. 写一行文字，为什么要等最慢的副本？</h2>
+<p>先让实验 Pod 写入一条能识别来源的记录。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">kubectl -n lh-demo <span class="built_in">exec</span> deployment/writer -- sh -c \</span><br><span class="line">  <span class="string">&#x27;echo &quot;written by $(hostname)&quot; &gt; /workspace/hello.txt &amp;&amp; sync &amp;&amp; cat /workspace/hello.txt&#x27;</span></span><br></pre></td></tr></table></figure>
+<p>应用调用 <code>write()</code> 时，Linux 可能先将数据写入页缓存就返回。示例里的 <code>sync</code> 会请求系统回写脏数据。应用若需要确认某个文件的数据已持久化，应关注 <code>fsync()</code> 的返回值和底层设备的刷新语义。</p>
+<p>接下来只跟踪 ext4 下发的<strong>一次块写入</strong>。一次文件操作可能产生多个数据块、日志和元数据请求，图中只画其中一个。</p>
+<h3 id="4-1-一次块写入如何分成三路？">4.1 一次块写入如何分成三路？</h3>
+<p>假设三个副本都是 <code>RW</code>，Engine 收到一条写请求，要从某个偏移量开始写入 4 KiB 数据。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant K as 节点 A 块设备
+    participant E as Engine
+    participant A as 副本 A
+    participant B as 副本 B
+    participant C as 副本 C
+    K-&gt;&gt;E: 写入一段数据
+    par 写 A
+        E-&gt;&gt;A: WriteAt(data, offset)
+        A--&gt;&gt;E: 成功，耗时 1 ms
+    and 写 B
+        E-&gt;&gt;B: WriteAt(data, offset)
+        B--&gt;&gt;E: 成功，耗时 2 ms
+    and 写 C
+        E-&gt;&gt;C: WriteAt(data, offset)
+        C--&gt;&gt;E: 成功，耗时 8 ms
+    end
+    E-&gt;&gt;E: 汇总各路结果
+    E--&gt;&gt;K: 块请求完成</pre></div>
+<p>在 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-engine/blob/v1.13.1/pkg/controller/multi_writer_at.go#L37-L72">MultiWriterAt.WriteAt</a> 中，每个写入目标对应一个 goroutine。下面保留了原函数里负责并发和等待的部分。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br></pre></td><td class="code"><pre><span class="line">wg := sync.WaitGroup&#123;&#125;</span><br><span class="line"><span class="keyword">for</span> i, w := <span class="keyword">range</span> m.writers &#123;</span><br><span class="line">    wg.Add(<span class="number">1</span>)</span><br><span class="line">    <span class="keyword">go</span> <span class="function"><span class="keyword">func</span><span class="params">(index <span class="type">int</span>, w io.WriterAt)</span></span> &#123;</span><br><span class="line">        wn, err := w.WriteAt(p, off)</span><br><span class="line">        <span class="keyword">if</span> err != <span class="literal">nil</span> &#123;</span><br><span class="line">            errs[index] = err</span><br><span class="line">            wbs[index] = wn</span><br><span class="line">        &#125;</span><br><span class="line">        wg.Done()</span><br><span class="line">    &#125;(i, w)</span><br><span class="line">&#125;</span><br><span class="line">wg.Wait()</span><br></pre></td></tr></table></figure>
+<p>三次调用并发执行，所以例子里并发阶段约为 <code>max(1, 2, 8) = 8 ms</code>，加上分发和汇总开销。<code>wg.Wait()</code> 要等各路调用返回，前两路在 2 ms 内成功时，Engine 仍会等 C。若 C 长时间无响应，等待还可能持续到请求报错或超时。</p>
+<p><strong>同步复制要区分“等哪些请求返回”和“出现错误后整次请求怎么判定”。</strong> 前者由 <code>MultiWriterAt</code> 处理，后者由 Engine 的错误处理逻辑决定。三副本写入没有固定的“两票成功就立刻返回”规则。</p>
+<h3 id="4-2-读请求为什么只需要一个副本？">4.2 读请求为什么只需要一个副本？</h3>
+<p>先看 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-engine/blob/v1.13.1/pkg/controller/replicator.go#L178-L206">replicator.buildReaderWriterUnmappers</a> 如何构造读写列表。省略地址索引和空间回收逻辑后，核心条件只有两个。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">if</span> b.mode != types.ERR &#123;</span><br><span class="line">    writers = <span class="built_in">append</span>(writers, b.backend)</span><br><span class="line">&#125;</span><br><span class="line"><span class="keyword">if</span> b.mode == types.RW &#123;</span><br><span class="line">    readers = <span class="built_in">append</span>(readers, b.backend)</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<table>
+<thead>
+<tr>
+<th>Engine 记录的模式</th>
+<th>参与普通读</th>
+<th>接收新写入</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>RW</code></td>
+<td>是</td>
+<td>是</td>
+<td>已具备完整数据，可以正常服务</td>
+</tr>
+<tr>
+<td><code>WO</code></td>
+<td>否</td>
+<td>是</td>
+<td>正在重建，历史数据可能还不完整</td>
+</tr>
+<tr>
+<td><code>ERR</code></td>
+<td>否</td>
+<td>否</td>
+<td>已从正常 I/O 路径中排除</td>
+</tr>
+</tbody>
+</table>
+<p>当读取没有命中 Linux 页缓存、请求到达 Engine 时，<a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-engine/blob/v1.13.1/pkg/controller/replicator.go#L97-L127">replicator.ReadAt</a> 会用下面一行选取起始副本。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">r.next = (r.next + <span class="number">1</span>) % readersLen</span><br></pre></td></tr></table></figure>
+<p>这相当于在 <code>RW</code> 列表中轮询。一次读取成功就停止，失败时会尝试列表中的下一个副本，并把遇到的错误交给上层处理。即使 A 上有本地副本，某次读取也可能走网络到 B。</p>
+<h3 id="4-3-副本内部如何找到最新数据？">4.3 副本内部如何找到最新数据？</h3>
+<p>每个 V1 副本都有一个当前可写层，称为 Head。创建快照时，过去的内容成为历史层，后续改动写到新 Head。假设一个卷只有四个块，先后创建两次快照。</p>
+<table>
+<thead>
+<tr>
+<th>数据层</th>
+<th>块 0</th>
+<th>块 1</th>
+<th>块 2</th>
+<th>块 3</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>当前 Head</td>
+<td>—</td>
+<td>—</td>
+<td>—</td>
+<td>F</td>
+</tr>
+<tr>
+<td>较新快照</td>
+<td>—</td>
+<td>E</td>
+<td>—</td>
+<td>—</td>
+</tr>
+<tr>
+<td>较旧快照</td>
+<td>A</td>
+<td>B</td>
+<td>C</td>
+<td>D</td>
+</tr>
+<tr>
+<td><strong>应用读到的结果</strong></td>
+<td><strong>A</strong></td>
+<td><strong>E</strong></td>
+<td><strong>C</strong></td>
+<td><strong>F</strong></td>
+</tr>
+</tbody>
+</table>
+<p>表里的横线表示这一层没有覆盖该块。读块 1 时，Head 没有内容，较新快照里的 E 就是所需版本。为了减少反复查找，V1 的 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-engine/blob/v1.13.1/pkg/replica/diff_disk.go#L297-L325">diffDisk.lookup</a> 会在内存中记录块所在的层。</p>
+<p>这套分层机制也回答了重建时最难的一个问题。<strong>旧数据还没复制完，业务又改了同一块，旧内容会不会把新写入覆盖掉？</strong></p>
+<h2 id="5-节点-C-失联，副本如何边写边修？">5. 节点 C 失联，副本如何边写边修？</h2>
+<p>先假设 C 只承载副本。A 上的业务 Pod、块设备和 Engine 都还在，B 也正常。</p>
+<h3 id="5-1-从健康变为降级">5.1 从健康变为降级</h3>
+<p>假设写入 C 的调用最终返回普通后端 I/O 错误。Engine 的 <a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-engine/blob/v1.13.1/pkg/controller/control.go#L1320-L1369">handleErrorNoLock</a> 会把相应故障副本设为 <code>ERR</code>。如果仍有正常的 <code>RW</code> 副本，常规的部分后端错误可以被处理掉，应用这次写入仍有可能成功。磁盘写满等情况另有专门的判断，不能一概而论。</p>
+<p>此时卷可能同时显示 <code>attached</code> 和 <code>degraded</code>。前者说明卷仍附加在节点上，后者说明健康副本数不足。A、B 可继续处理业务，冗余度已经下降。</p>
+<p>Manager 接下来会尝试补足副本。Longhorn 可能等待故障副本回来，以便复用已有数据，等待策略可查看 <a target="_blank" rel="noopener" href="https://longhorn.io/docs/1.13.1/references/settings/">Replica Replenishment Wait Interval</a>。如果要求不同节点各放一份，集群又只有 A、B、C，C 离线时只剩两个可用节点。此时需要等 C 恢复或增加合适的节点，才能重新获得三台机器上的三份副本。</p>
+<h3 id="5-2-为什么重建时能继续写？">5.2 为什么重建时能继续写？</h3>
+<p>假设 C 恢复了，Longhorn 选中它作为重建目标。图中以 A 作为健康数据源，B 继续正常服务。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant E as Engine
+    participant S as 健康副本 A
+    participant T as 重建目标 C
+    Note over E,T: 短暂协调 I&#x2F;O，建立一致的快照边界
+    E-&gt;&gt;S: 固定历史数据，切换到新 Head
+    E-&gt;&gt;T: 以 WO 加入，准备新的 Head
+    par 接收业务新写入
+        E-&gt;&gt;S: 写入新 Head
+        E-&gt;&gt;T: 写入新 Head
+    and 后台补齐历史数据
+        S-&gt;&gt;T: 同步所需的快照层
+    end
+    T--&gt;&gt;E: 历史同步完成，申请校验
+    E-&gt;&gt;E: 校验快照链
+    E-&gt;&gt;T: 通过后切换为 RW</pre></div>
+<p>把上一节的块 1 带入这个过程。开始重建时，快照里的块 1 存的是 E。同步进行到一半，业务把块 1 改成 G。</p>
+<ol>
+<li>C 已经加入写入列表，所以 G 会进入 C 的新 Head。</li>
+<li>后台即使稍后才把包含 E 的旧快照传到 C，E 也保存在历史层中。</li>
+<li>等 C 恢复读服务，读块 1 时先看到 Head 里的 G，历史层的 E 不会覆盖它。</li>
+</ol>
+<p><strong>快照把历史数据和新写入分开，WO 模式让尚未补齐历史的副本暂时不参与读取。</strong> 两者配合，卷只需在建立同步边界等环节短暂协调 I/O，后续大部分传输可以在后台完成。重建仍会占用网络和磁盘带宽，业务延迟可能升高。</p>
+<p>沿源码可以找到三个关键位置。</p>
+<table>
+<thead>
+<tr>
+<th>位置</th>
+<th>值得看的动作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-engine/blob/v1.13.1/pkg/controller/control.go#L481-L523">Engine 添加后端</a></td>
+<td>为已有后端与新后端建立共同的快照边界</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-engine/blob/v1.13.1/pkg/sync/sync.go#L512-L550">Task.AddReplica</a></td>
+<td>以 <code>WO</code> 加入，准备同步清单，传输文件并重新加载</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/longhorn/longhorn-engine/blob/v1.13.1/pkg/controller/rebuild.go#L39-L102">VerifyRebuildReplica</a></td>
+<td>检查目标状态和快照链，通过后切到 <code>RW</code></td>
+</tr>
+</tbody>
+</table>
+<p>目标盘若保留着可以复用的旧数据，还可能采用<a target="_blank" rel="noopener" href="https://longhorn.io/docs/1.13.1/advanced-resources/rebuilding/">增量或快速重建</a>，实际传输量取决于已有数据和校验条件。</p>
+<h2 id="6-节点-A-失联，为什么有副本还要等？">6. 节点 A 失联，为什么有副本还要等？</h2>
+<p>重新从 A、B、C 都健康的状态出发。这一次，失联的是业务节点 A。它同时承载了 Pod、卷的 Engine 和副本 A。B、C 虽然还有数据，但新 Pod 无法直接沿用 A 上的块设备和挂载点。</p>
+<p>更麻烦的是，<strong>控制面联系不上 A，并不能证明 A 上的旧进程已经停止写入。</strong> 如果只是网络分区，让 B 也马上挂载同一块盘并写入，两个独立的 ext4 实例就可能同时修改同一个文件系统。</p>
+<p>下面画的是恢复所需的条件。调度新 Pod 和处理旧挂载可以部分并行，真正附加到 B 之前需要处理好旧写入端。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    Lost[&quot;业务节点 A 失联&quot;] --&gt; Pod[&quot;准备替代 Pod&quot;]
+    Lost --&gt; Check{&quot;旧写入端已停止或隔离？&quot;}
+    Check --&gt;|&quot;尚未确认&quot;| Wait[&quot;等待节点恢复或完成隔离&quot;]
+    Wait --&gt; Check
+    Check --&gt;|&quot;已确认&quot;| Detach[&quot;处理旧 Pod 和旧附加关系&quot;]
+    Pod --&gt; Ready[&quot;新 Pod 的目标节点为 B&quot;]
+    Ready --&gt; Attach[&quot;向 B 附加原卷&quot;]
+    Detach --&gt; Attach
+    Attach --&gt; Start[&quot;B 的 Engine 连接副本&quot;]
+    Start --&gt; Mount[&quot;重新挂载并启动应用&quot;]
+    Mount --&gt; Recover[&quot;应用执行自身的恢复逻辑&quot;]</pre></div>
+<p>在 <a target="_blank" rel="noopener" href="https://longhorn.io/docs/1.13.1/high-availability/node-failure/">Longhorn 节点故障处理说明</a> 中，典型现象是旧 Pod 长时间处于 <code>Terminating</code>，替代 Pod 因为旧的 RWO 附加关系尚未释放而卡在 <code>ContainerCreating</code>。对于 StatefulSet，原 Pod 的稳定身份还可能阻止同名替代 Pod 被创建。</p>
+<p>实际恢复时间取决于故障检测、Pod 驱逐、节点隔离、卷分离和应用自身的恢复过程。Longhorn 可通过 <code>Pod Deletion Policy When Node is Down</code> 等设置参与处理。图中的“隔离”指让旧节点失去继续写入的能力，例如确认故障主机已经断电。生产环境里要先判断旧节点是否仍能写盘，避免仅凭 <code>NotReady</code> 就强制删除 Pod 或强制分离卷。Kubernetes 对<a target="_blank" rel="noopener" href="https://kubernetes.io/docs/tasks/run-application/force-delete-stateful-set-pod/">强制删除 StatefulSet Pod 的风险</a>有专门说明。</p>
+<h3 id="6-1-四种故障，四个观察点">6.1 四种故障，四个观察点</h3>
+<table>
+<thead>
+<tr>
+<th>出了什么问题</th>
+<th>业务可能看到什么</th>
+<th>先看什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>仅 A 的 Manager 重启，数据进程正常</td>
+<td>已有读写通常继续，管理操作可能延迟</td>
+<td>Manager Pod、Volume 的 <code>ownerID</code></td>
+</tr>
+<tr>
+<td>C 上的副本失效</td>
+<td>写入可能短暂停顿，随后降级运行</td>
+<td><code>robustness</code> 和 Engine 的 <code>replicaModeMap</code></td>
+</tr>
+<tr>
+<td>A 上的 Instance Manager 退出</td>
+<td>它托管的 Engine 可能随之退出，应用 I/O 受影响</td>
+<td>Instance Manager、Engine 状态与 Pod 事件</td>
+</tr>
+<tr>
+<td>A 整机失联</td>
+<td>原业务中断，新 Pod 可能等待旧卷释放</td>
+<td>旧节点隔离情况、Pod 事件及两类 VolumeAttachment</td>
+</tr>
+</tbody>
+</table>
+<p>如果没有任何可信的完整副本，卷可能进入 <code>faulted</code>。此时需要评估可恢复的副本或使用备份。三份同步副本也会复制误删除操作。卷内快照可用于回滚，独立故障域中的 <a target="_blank" rel="noopener" href="https://longhorn.io/docs/1.13.1/concepts/">S3 兼容存储或 NFS 备份</a>则可以应对整个集群丢失的情况。</p>
+<h3 id="6-2-用事件定位卡住的阶段">6.2 用事件定位卡住的阶段</h3>
+<p>如果实验 Pod 没有启动，先从事件入手。以下命令只读取状态，<code>VOL</code> 沿用第 3 节的值。PVC 尚未绑定时，先检查前两条命令的输出。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line">kubectl -n lh-demo describe pvc workspace</span><br><span class="line">kubectl -n lh-demo describe pod -l app=lh-writer</span><br><span class="line"></span><br><span class="line">kubectl get volumeattachments.storage.k8s.io \</span><br><span class="line">  -o custom-columns=<span class="string">&#x27;PV:.spec.source.persistentVolumeName,NODE:.spec.nodeName,ATTACHED:.status.attached&#x27;</span></span><br><span class="line">kubectl -n longhorn-system get volumeattachments.longhorn.io <span class="string">&quot;<span class="variable">$VOL</span>&quot;</span> -o yaml</span><br><span class="line">kubectl -n longhorn-system get pods -o wide</span><br></pre></td></tr></table></figure>
+<table>
+<thead>
+<tr>
+<th>观察到的信号</th>
+<th>下一步</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>PVC 为 <code>Pending</code></td>
+<td>查看 PVC 事件中的制备错误，核对 StorageClass、容量、副本调度和绑定模式</td>
+</tr>
+<tr>
+<td>PVC 为 <code>Bound</code>，出现 <code>FailedAttachVolume</code> 或 <code>Multi-Attach</code></td>
+<td>用 <code>PV</code> 匹配 Kubernetes 附加记录，核对旧节点和 Longhorn ticket 的目标节点</td>
+</tr>
+<tr>
+<td>已附加，出现 <code>FailedMount</code></td>
+<td>阅读事件中的具体错误，检查目标节点的 CSI 插件、iSCSI 会话、设备路径和文件系统</td>
+</tr>
+<tr>
+<td>应用能用卷，但卷为 <code>degraded</code></td>
+<td>查看 <code>replicaModeMap</code>，确认是副本失效、正在重建，还是没有合适的重建位置</td>
+</tr>
+</tbody>
+</table>
+<p><code>ContainerCreating</code> 也可能由其他原因引起，事件里的失败操作比 Pod 状态本身更有用。</p>
+<h2 id="7-做一个不需要断网的验证">7. 做一个不需要断网的验证</h2>
+<p>还记得 <code>hello.txt</code> 里记录的是谁写入的吗？让 Deployment 正常重建测试 Pod，再读一次。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line">kubectl -n lh-demo get pod -l app=lh-writer -o wide</span><br><span class="line">kubectl -n lh-demo rollout restart deployment/writer</span><br><span class="line">kubectl -n lh-demo rollout status deployment/writer --<span class="built_in">timeout</span>=5m</span><br><span class="line">kubectl -n lh-demo <span class="built_in">exec</span> deployment/writer -- sh -c \</span><br><span class="line">  <span class="string">&#x27;echo &quot;reading from $(hostname)&quot; &amp;&amp; cat /workspace/hello.txt&#x27;</span></span><br></pre></td></tr></table></figure>
+<p>预期会看到两个不同的 Pod 名称。第一行来自新 Pod 的主机名，第二行是旧 Pod 写进文件的内容。再看一次 PVC 绑定的 PV，应该仍是原来的卷。</p>
+<p>这个实验验证了 <strong>Pod 生命周期结束后，数据仍能通过同一 PVC 读回来</strong>。调度器可能仍然选择 A，因此它不能单独证明跨节点故障切换成功。实验结束后，若要回收资源，先检查数据是否需要保留以及 PV 的 <code>spec.persistentVolumeReclaimPolicy</code>。策略为 <code>Delete</code> 时，删除 PVC 或整个实验命名空间可能连底层卷一起删除。</p>
+<p>回到开头的两个问题。<strong>C 断网时，A 仍有 Engine 和可用的数据副本，可以在处理故障后继续读写。A 断网时，B、C 保存了数据，但还需要确认旧写入端已经停止，重新建立块设备和挂载关系，应用才能恢复。</strong> 下次排查 Longhorn 故障时，先判断卡住的是副本、块设备，还是 Pod 挂载，就知道该从哪里读日志了。</p>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/23/2026-12-23-longhorn-architecture-daemonset-and-volume-recovery/">https://roger-lv.github.io/2026/12/23/2026-12-23-longhorn-architecture-daemonset-and-volume-recovery/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Kubernetes/">Kubernetes</a><a class="post-meta__tags" href="/tags/%E6%95%85%E9%9A%9C%E6%81%A2%E5%A4%8D/">故障恢复</a><a class="post-meta__tags" href="/tags/%E5%88%86%E5%B8%83%E5%BC%8F%E5%AD%98%E5%82%A8/">分布式存储</a><a class="post-meta__tags" href="/tags/Longhorn/">Longhorn</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/23/2026-12-23-longhorn-manager-daemonset-or-deployment/" rel="prev"><span class="post-index-label">Previous</span><span class="post-index-title">Longhorn Manager 该拆成 Deployment 和 DaemonSet 吗？</span></a><a class="post-index-row" href="/2026/12/23/2026-12-23-e2b-protocol-envd-command-streaming/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">一条命令如何在沙箱里运行？从 E2B 协议读到 envd 源码</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/23/2026-12-23-longhorn-manager-daemonset-or-deployment/"><time class="post-index-label" datetime="2026-12-23T11:37:02.000Z">2026-12-23</time><span class="post-index-title">Longhorn Manager 该拆成 Deployment 和 DaemonSet 吗？</span></a></li><li><a class="post-index-row" href="/2026/08/10/2026-08-10-OpenSandbox%E9%A1%B9%E7%9B%AE%E5%AD%A6%E4%B9%A0/"><time class="post-index-label" datetime="2026-08-09T16:00:00.000Z">2026-08-10</time><span class="post-index-title">OpenSandbox 项目学习</span></a></li><li><a class="post-index-row" href="/2026/08/13/2026-08-13-MCP%E6%B2%99%E7%AE%B1%E8%B7%AF%E7%94%B1%E6%A1%86%E6%9E%B6%E5%88%86%E6%9E%90/"><time class="post-index-label" datetime="2026-08-12T16:00:00.000Z">2026-08-13</time><span class="post-index-title">一个 MCP 沙箱路由调度框架的架构分析</span></a></li><li><a class="post-index-row" href="/2026/08/23/2026-08-23-Kubernetes%E5%A4%9A%E8%B0%83%E5%BA%A6%E5%99%A8%E5%85%B1%E5%AD%98%E5%AE%9E%E8%B7%B5%E6%8C%87%E5%8D%97/"><time class="post-index-label" datetime="2026-08-22T16:00:00.000Z">2026-08-23</time><span class="post-index-title">一个集群,多个调度器:Kubernetes 多调度器共存实践指南</span></a></li><li><a class="post-index-row" href="/2026/08/23/2026-08-23-Kubernetes%E8%B7%A8%E8%B0%83%E5%BA%A6%E5%99%A8%E6%8A%A2%E5%8D%A0/"><time class="post-index-label" datetime="2026-08-22T16:00:00.000Z">2026-08-23</time><span class="post-index-title">Kubernetes 跨调度器抢占:机制、冲突根因与选型实践</span></a></li><li><a class="post-index-row" href="/2026/08/23/2026-08-23-Kthena%E6%BA%90%E7%A0%81%E8%A7%A3%E6%9E%90/"><time class="post-index-label" datetime="2026-08-22T16:00:00.000Z">2026-08-23</time><span class="post-index-title">Kthena 源码解析：云原生 LLM 推理平台的架构与实现</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%B8%80%E4%B8%AA%E7%9B%AE%E5%BD%95%E8%83%8C%E5%90%8E%EF%BC%8C%E8%B0%81%E5%9C%A8%E7%AE%A1%E7%90%86%E5%8D%B7%EF%BC%8C%E8%B0%81%E5%9C%A8%E6%90%AC%E6%95%B0%E6%8D%AE%EF%BC%9F"><span class="toc-text">1. 一个目录背后，谁在管理卷，谁在搬数据？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#1-1-%E6%8E%A7%E5%88%B6%E9%9D%A2%E5%92%8C%E6%95%B0%E6%8D%AE%E9%9D%A2%E5%A6%82%E4%BD%95%E5%88%86%E5%B7%A5%EF%BC%9F"><span class="toc-text">1.1 控制面和数据面如何分工？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#1-2-%E4%B8%89%E5%89%AF%E6%9C%AC%E6%8A%8A-100-GiB-%E5%88%86%E6%88%90%E4%BA%86%E4%B8%89%E4%BB%BD%E5%90%97%EF%BC%9F"><span class="toc-text">1.2 三副本把 100 GiB 分成了三份吗？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-Longhorn-Manager-%E4%B8%BA%E4%BB%80%E4%B9%88%E9%87%87%E7%94%A8-DaemonSet%EF%BC%9F"><span class="toc-text">2. Longhorn Manager 为什么采用 DaemonSet？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E6%BA%90%E7%A0%81%E9%87%8C%E6%9C%89%E4%B8%80%E9%81%93%E6%9C%AC%E6%9C%BA%E6%A3%80%E6%9F%A5"><span class="toc-text">2.1 源码里有一道本机检查</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E4%B8%89%E4%B8%AA-Manager-%E9%83%BD%E7%9C%8B%E8%A7%81%E5%90%8C%E4%B8%80%E4%B8%AA%E5%8D%B7%EF%BC%8C%E8%B0%81%E6%9D%A5%E7%AE%A1%EF%BC%9F"><span class="toc-text">2.2 三个 Manager 都看见同一个卷，谁来管？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-3-%E5%85%A8%E5%B1%80%E5%B7%A5%E4%BD%9C%E5%8F%AF%E4%BB%A5%E4%BA%A4%E7%BB%99-Deployment-%E5%90%97%EF%BC%9F"><span class="toc-text">2.3 全局工作可以交给 Deployment 吗？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E4%BB%8E-PVC-%E5%88%B0%E5%AE%B9%E5%99%A8%E9%87%8C%E7%9A%84-workspace"><span class="toc-text">3. 从 PVC 到容器里的 &#x2F;workspace</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E5%87%86%E5%A4%87%E4%B8%80%E4%B8%AA%E6%9C%80%E5%B0%8F%E5%AE%9E%E9%AA%8C"><span class="toc-text">3.1 准备一个最小实验</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-%E4%B8%80%E6%AC%A1%E6%8C%82%E8%BD%BD%E5%88%86%E6%88%90%E5%9B%9B%E6%AD%A5"><span class="toc-text">3.2 一次挂载分成四步</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-3-%E6%B2%BF%E7%9D%80%E5%8D%B7-ID-%E6%9F%A5%E4%B8%80%E9%81%8D"><span class="toc-text">3.3 沿着卷 ID 查一遍</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E5%86%99%E4%B8%80%E8%A1%8C%E6%96%87%E5%AD%97%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E8%A6%81%E7%AD%89%E6%9C%80%E6%85%A2%E7%9A%84%E5%89%AF%E6%9C%AC%EF%BC%9F"><span class="toc-text">4. 写一行文字，为什么要等最慢的副本？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E4%B8%80%E6%AC%A1%E5%9D%97%E5%86%99%E5%85%A5%E5%A6%82%E4%BD%95%E5%88%86%E6%88%90%E4%B8%89%E8%B7%AF%EF%BC%9F"><span class="toc-text">4.1 一次块写入如何分成三路？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E8%AF%BB%E8%AF%B7%E6%B1%82%E4%B8%BA%E4%BB%80%E4%B9%88%E5%8F%AA%E9%9C%80%E8%A6%81%E4%B8%80%E4%B8%AA%E5%89%AF%E6%9C%AC%EF%BC%9F"><span class="toc-text">4.2 读请求为什么只需要一个副本？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-3-%E5%89%AF%E6%9C%AC%E5%86%85%E9%83%A8%E5%A6%82%E4%BD%95%E6%89%BE%E5%88%B0%E6%9C%80%E6%96%B0%E6%95%B0%E6%8D%AE%EF%BC%9F"><span class="toc-text">4.3 副本内部如何找到最新数据？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E8%8A%82%E7%82%B9-C-%E5%A4%B1%E8%81%94%EF%BC%8C%E5%89%AF%E6%9C%AC%E5%A6%82%E4%BD%95%E8%BE%B9%E5%86%99%E8%BE%B9%E4%BF%AE%EF%BC%9F"><span class="toc-text">5. 节点 C 失联，副本如何边写边修？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E4%BB%8E%E5%81%A5%E5%BA%B7%E5%8F%98%E4%B8%BA%E9%99%8D%E7%BA%A7"><span class="toc-text">5.1 从健康变为降级</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E4%B8%BA%E4%BB%80%E4%B9%88%E9%87%8D%E5%BB%BA%E6%97%B6%E8%83%BD%E7%BB%A7%E7%BB%AD%E5%86%99%EF%BC%9F"><span class="toc-text">5.2 为什么重建时能继续写？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E8%8A%82%E7%82%B9-A-%E5%A4%B1%E8%81%94%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E6%9C%89%E5%89%AF%E6%9C%AC%E8%BF%98%E8%A6%81%E7%AD%89%EF%BC%9F"><span class="toc-text">6. 节点 A 失联，为什么有副本还要等？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-%E5%9B%9B%E7%A7%8D%E6%95%85%E9%9A%9C%EF%BC%8C%E5%9B%9B%E4%B8%AA%E8%A7%82%E5%AF%9F%E7%82%B9"><span class="toc-text">6.1 四种故障，四个观察点</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-%E7%94%A8%E4%BA%8B%E4%BB%B6%E5%AE%9A%E4%BD%8D%E5%8D%A1%E4%BD%8F%E7%9A%84%E9%98%B6%E6%AE%B5"><span class="toc-text">6.2 用事件定位卡住的阶段</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E5%81%9A%E4%B8%80%E4%B8%AA%E4%B8%8D%E9%9C%80%E8%A6%81%E6%96%AD%E7%BD%91%E7%9A%84%E9%AA%8C%E8%AF%81"><span class="toc-text">7. 做一个不需要断网的验证</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
