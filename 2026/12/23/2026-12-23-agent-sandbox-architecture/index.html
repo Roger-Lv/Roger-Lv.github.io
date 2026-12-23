@@ -1,0 +1,710 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>从一次代码执行看懂 Agent 沙箱的三种架构 | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="为什么模型用 GPU，执行代码的沙箱却只要 CPU？沿着一次工具调用，拆解 Agent Sandbox、AgentENV 与 OpenSandbox &#x2F; Fast Sandbox 的隔离、调度和快照机制。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="从一次代码执行看懂 Agent 沙箱的三种架构">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/23/2026-12-23-agent-sandbox-architecture/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="为什么模型用 GPU，执行代码的沙箱却只要 CPU？沿着一次工具调用，拆解 Agent Sandbox、AgentENV 与 OpenSandbox &#x2F; Fast Sandbox 的隔离、调度和快照机制。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-23T07:20:01.000Z">
+<meta property="article:modified_time" content="2026-12-23T07:20:23.593Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Agent">
+<meta property="article:tag" content="Kubernetes">
+<meta property="article:tag" content="Firecracker">
+<meta property="article:tag" content="gVisor">
+<meta property="article:tag" content="Kata Containers">
+<meta property="article:tag" content="Rollout">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "从一次代码执行看懂 Agent 沙箱的三种架构",
+  "url": "https://roger-lv.github.io/2026/12/23/2026-12-23-agent-sandbox-architecture/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-23T07:20:01.000Z",
+  "dateModified": "2026-12-23T07:20:23.593Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/23/2026-12-23-agent-sandbox-architecture/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '从一次代码执行看懂 Agent 沙箱的三种架构',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">414</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">552</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">从一次代码执行看懂 Agent 沙箱的三种架构</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">从一次代码执行看懂 Agent 沙箱的三种架构</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-23T07:20:01.000Z" title="Published 2026-12-23 15:20:01">2026-12-23</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>假设一个编程 Agent 要修复一个 Python 函数。模型先写出补丁，测试报错。模型读完错误信息，改了两行代码，测试终于通过。现在把同一道题交给模型独立尝试 100 次。</p>
+<p>这时有三个很实际的问题。100 份代码放在哪儿，才能互不覆盖？每次都要等 Kubernetes 新建一个 Pod 吗？训练大模型明明用了 GPU，为什么执行这 100 次尝试的沙箱可以全用 CPU？</p>
+<p><strong>先看一次尝试需要在哪儿做哪些计算，再决定用什么隔离它、如何批量创建它。</strong> 先用 E2B 看懂一条命令的执行过程，再比较三种组织环境的方式。Agent Sandbox 管理独立 Pod，AgentENV 直接调度轻量虚拟机，OpenSandbox 则能在常规容器和 Fast Sandbox 的虚拟机后端之间分配请求。</p>
+<table>
+<thead>
+<tr>
+<th>读这篇文章时可以带着的问题</th>
+<th>负责回答它的技术</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>谁在沙箱里启动命令、返回结果？</td>
+<td>E2B 的 <code>envd</code>、OpenSandbox 的 <code>execd</code></td>
+</tr>
+<tr>
+<td>谁处理程序的系统调用，隔离边界在哪儿？</td>
+<td>runc、gVisor、Kata Containers、Firecracker</td>
+</tr>
+<tr>
+<td>来了 100 个请求，谁把它们放到机器上？</td>
+<td>Agent Sandbox、AgentENV、OpenSandbox 与 Fast Sandbox</td>
+</tr>
+<tr>
+<td>想让第二次尝试更快，可以复用什么？</td>
+<td>预热池、虚拟机快照、按需加载、写时复制</td>
+</tr>
+</tbody>
+</table>
+<h2 id="01-一次-rollout-到底在哪儿运行">01　一次 rollout 到底在哪儿运行</h2>
+<p>在强化学习中，策略根据观察选择动作，环境执行动作并返回新的观察，直到任务结束。<strong>采集这段交互轨迹的过程叫一次 rollout</strong>。一条轨迹可以包含多次模型推理和多次工具调用。</p>
+<p>在一些大模型训练框架里，负责生成 token 的进程也叫 <code>rollout worker</code>。这个进程如果加载了大模型，通常需要 GPU。下文的“CPU rollout 沙箱”特指<strong>轨迹中负责执行工具或推进环境的那一部分</strong>。两处用词相同，资源需求却可能完全不同。</p>
+<h3 id="让模型修一个有边界条件的函数">让模型修一个有边界条件的函数</h3>
+<p>题目要求实现 <code>clamp(x, lo, hi)</code>，把数字限制在给定区间内。输入 12，范围是 0 到 10，正确答案应该是 10。先假设模型在独立的 GPU 服务上，Agent 控制程序负责在模型和 CPU 沙箱之间传递消息。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant A as Agent 控制程序
+    participant M as GPU 推理服务
+    participant S as CPU 沙箱
+    A-&gt;&gt;M: 提交题目和初始代码
+    M--&gt;&gt;A: 动作一，写入第一版函数
+    A-&gt;&gt;S: 写文件并执行测试
+    S--&gt;&gt;A: 预期 10，实际得到 12
+    A-&gt;&gt;M: 发回失败用例
+    M--&gt;&gt;A: 动作二，补上上界判断
+    A-&gt;&gt;S: 更新同一文件，再跑测试
+    S--&gt;&gt;A: 测试通过
+    A-&gt;&gt;A: 保存轨迹和最终得分</pre></div>
+<p><em>图 1　一次 rollout 里有两次模型生成。测试进程只需要 Python 和 CPU，模型权重没有进入沙箱。</em></p>
+<p>这类分工在 <a target="_blank" rel="noopener" href="https://verl.readthedocs.io/en/latest/start/agentic_rl.html">verl 的 Agentic RL 架构</a>中就能看到。模型服务可以把多条轨迹的生成请求合并处理。轨迹 A 等测试结果时，模型服务还可以为轨迹 B 生成下一步动作。100 个并发环境可以共享一个推理集群，无须为每个环境单独放一份模型。</p>
+<p>把刚才的<strong>环境部分</strong>抽出来，只用 Python 标准库就能复现。以下两个候选函数是手写的，用来模拟模型先后两次给出的答案。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">def</span> <span class="title function_">first_try</span>(<span class="params">x, lo, hi</span>):</span><br><span class="line">    <span class="keyword">return</span> <span class="built_in">max</span>(lo, x)</span><br><span class="line"></span><br><span class="line"><span class="keyword">def</span> <span class="title function_">second_try</span>(<span class="params">x, lo, hi</span>):</span><br><span class="line">    <span class="keyword">return</span> <span class="built_in">min</span>(hi, <span class="built_in">max</span>(lo, x))</span><br><span class="line"></span><br><span class="line"><span class="keyword">def</span> <span class="title function_">check</span>(<span class="params">fn</span>):</span><br><span class="line">    cases = [(-<span class="number">2</span>, <span class="number">0</span>), (<span class="number">4</span>, <span class="number">4</span>), (<span class="number">12</span>, <span class="number">10</span>)]</span><br><span class="line">    <span class="keyword">for</span> x, expected <span class="keyword">in</span> cases:</span><br><span class="line">        got = fn(x, <span class="number">0</span>, <span class="number">10</span>)</span><br><span class="line">        <span class="keyword">if</span> got != expected:</span><br><span class="line">            <span class="keyword">return</span> <span class="string">f&quot;x=<span class="subst">&#123;x&#125;</span>, expected=<span class="subst">&#123;expected&#125;</span>, got=<span class="subst">&#123;got&#125;</span>&quot;</span></span><br><span class="line">    <span class="keyword">return</span> <span class="string">&quot;passed&quot;</span></span><br><span class="line"></span><br><span class="line"><span class="keyword">for</span> candidate <span class="keyword">in</span> (first_try, second_try):</span><br><span class="line">    <span class="built_in">print</span>(check(candidate))</span><br></pre></td></tr></table></figure>
+<p>运行结果如下。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">x=12, expected=10, got=12</span><br><span class="line">passed</span><br></pre></td></tr></table></figure>
+<p>这里没有模型推理、CUDA 或图形渲染。Firecracker 提供一台有虚拟 CPU、内存、磁盘和网络的轻量虚拟机，里面的 Linux 和 Python 就足以执行这段测试。<strong>换成其他能提供相同环境的后端也可以。</strong> 选择 Firecracker 的理由是需要独立内核、快速复制环境和批量回收。如果沙箱里的测试直接调用了 ˋtorch.cudaˋ，普通 CPU 微虚拟机就无法满足要求。</p>
+<p>控制程序可以把失败信息当作下一轮观察，再把最终测试是否通过转换成奖励，例如失败记 0、通过记 1。收集这条轨迹和用它更新模型参数是两道可独立执行的工序。</p>
+<p>真实评测还要防止候选代码篡改评分逻辑。上面的同进程示例只演示反馈过程。评测平台可以在受控环境中保管隐藏用例和最终判分逻辑，把候选程序的输出当作待验证数据。</p>
+<h3 id="为什么机器人-rollout-还得用-GPU">为什么机器人 rollout 还得用 GPU</h3>
+<p>把动作从“写代码”换成“让机械臂移动 5 厘米”。如果下一次观察是一张相机图像，仿真器需要更新物体位置，再从相机视角渲染新画面。这个计算发生在环境侧。即使模型部署在另一台机器上，运行 Isaac 渲染的环境仍然要访问 GPU。</p>
+<table>
+<thead>
+<tr>
+<th>执行位置</th>
+<th>代码修复 rollout</th>
+<th>带视觉的机器人 rollout</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>策略模型</td>
+<td>在外部生成补丁，通常用 GPU</td>
+<td>在外部生成机器人动作，通常用 GPU</td>
+</tr>
+<tr>
+<td>沙箱环境</td>
+<td>写文件、跑普通单测，CPU 足够</td>
+<td>执行指定的 Vulkan / RTX 渲染，需要图形能力</td>
+</tr>
+<tr>
+<td>评分环节</td>
+<td>检验输出，CPU 可完成</td>
+<td>按场景状态判定成功，或调用额外模型</td>
+</tr>
+<tr>
+<td>训练环节</td>
+<td>收集轨迹后，训练进程更新参数</td>
+<td>同样可以由独立的训练进程更新参数</td>
+</tr>
+</tbody>
+</table>
+<blockquote>
+<p>可以做个回放试验。把模型服务暂时移出流程，只回放已经录好的动作，沙箱还能在纯 CPU 上产生下一次观察吗？普通单测可以。需要 GPU 渲染的相机环境、CUDA 算子测试或在沙箱内加载大模型的任务，就得重新评估 GPU 需求。</p>
+</blockquote>
+<p>无窗口运行（headless）只说明不需要显示器。只要机器人依赖摄像头画面，仍要生成图像。反过来，只有关节角、坐标等状态量的环境可能跳过渲染，具体还取决于物理引擎的计算后端。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/learning/physical-ai/getting-started-with-isaac-sim/latest/robot-simulation-fundamentals/02-simulating-behavior-and-time.html">NVIDIA 对仿真时间与渲染的说明</a>把这两件事分得很清楚。</p>
+<h2 id="02-隔离边界在哪里">02　隔离边界在哪里</h2>
+<p>沙箱是一份受到约束的执行环境。它给程序提供文件、进程、资源和网络视图，同时限制程序能影响的范围。理解 Linux 上的几种方案，可以从同一行 Python 入手。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">with</span> <span class="built_in">open</span>(<span class="string">&quot;/workspace/answer.py&quot;</span>, <span class="string">&quot;r&quot;</span>) <span class="keyword">as</span> f:</span><br><span class="line">    source = f.read()</span><br></pre></td></tr></table></figure>
+<p>Python 需要通过 <code>openat</code>、<code>read</code> 等系统调用请求操作系统提供服务。三种执行方式的关键区别在于，<strong>谁先处理这些系统调用</strong>。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;应用打开文件&quot;] --&gt; R[&quot;普通容器&quot;]
+    A --&gt; G[&quot;gVisor 沙箱&quot;]
+    A --&gt; K[&quot;Kata 虚拟机内容器&quot;]
+    R --&gt; H[&quot;宿主机 Linux 内核&quot;]
+    G --&gt; S[&quot;Sentry 用户态内核&quot;]
+    K --&gt; L[&quot;Guest Linux 内核&quot;]
+    S --&gt; F[&quot;受控文件访问&quot;]
+    L --&gt; V[&quot;需要磁盘时访问虚拟设备&quot;]</pre></div>
+<p><em>图 2　从系统调用看隔离边界。图中只画到各自的处理层和部分 I/O 路径，三种方式最终都需要宿主机资源。</em></p>
+<p><strong>普通容器。</strong> runc 在启动时配置命名空间（Namespace）、资源控制组（cgroup）等机制。命名空间决定进程能看到什么，cgroup 限制和统计资源使用。启动以后，业务进程直接使用宿主机内核，runc 不会逐次转发系统调用。</p>
+<p><strong>gVisor。</strong> <code>runsc</code> 负责启动沙箱，Sentry 在用户态实现大量 Linux 系统调用语义。读取真实文件时，它可以通过 Gofer 文件代理，或通过 Directfs 使用授权目录的文件描述符访问文件。默认的 Systrap 方式不需要硬件虚拟化。gVisor 也能用 KVM 辅助隔离，此时仍由 Sentry 提供系统调用语义。评估它时要实测依赖安装、Git 操作、大量小文件访问和特殊系统调用。</p>
+<p><strong>Kata Containers。</strong> Kubernetes 中典型的 Kata 配置会为一个 Pod 建一台轻量虚拟机。虚拟机内部的 Linux 内核称为 Guest Kernel，<code>kata-agent</code> 在里面管理容器。一次 <code>getpid()</code> 或命中页缓存的读取可以在 Guest 内完成。只有某些 I/O 等操作需要跨过虚拟化边界。同一 Pod 的多个容器通常共享这一台 VM，因此互不信任的任务应分到不同隔离单元。</p>
+<p><strong>Firecracker。</strong> 它和 QEMU 同属虚拟机监控器（VMM），在常见 Linux 部署中借助 KVM 运行虚拟机。Firecracker 精简了虚拟设备，适合大量小型虚拟机。Kata 可以选择它作为虚拟化后端，E2B 等平台也可以直接管理它。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    C[&quot;containerd&quot;] --&gt; G[&quot;gVisor · runsc&quot;]
+    C --&gt; K[&quot;Kata Shim&quot;]
+    G --&gt; S[&quot;Sentry&quot;]
+    K --&gt; Q[&quot;QEMU&quot;]
+    K --&gt; F[&quot;Firecracker&quot;]
+    E[&quot;E2B 节点管理服务&quot;] --&gt; F
+    Q --&gt; V[&quot;Linux KVM&quot;]
+    F --&gt; V</pre></div>
+<p><em>图 3　箭头表示管理或使用关系。Kata 和 gVisor 是容器运行时选项，Firecracker 和 QEMU 是虚拟化后端选项。这里省略了 gVisor 可选的 KVM 路径。</em></p>
+<p>要继续深挖，可以对照 <a target="_blank" rel="noopener" href="https://gvisor.dev/docs/">gVisor 的系统调用模型</a>、<a target="_blank" rel="noopener" href="https://gvisor.dev/docs/user_guide/filesystem/">文件访问机制</a>、<a target="_blank" rel="noopener" href="https://github.com/kata-containers/kata-containers/blob/main/docs/design/virtualization.md">Kata 虚拟化架构</a>和 <a target="_blank" rel="noopener" href="https://firecracker-microvm.github.io/">Firecracker 的设备设计</a>。</p>
+<h2 id="03-E2B-如何把一台虚拟机变成可调用的沙箱">03　E2B 如何把一台虚拟机变成可调用的沙箱</h2>
+<p>虚拟机启动后，Agent 还需要找到它、写入代码、启动进程并收回输出。用 E2B 的 Python SDK 写一个最小例子，就能看到这两类请求。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">from</span> e2b <span class="keyword">import</span> Sandbox</span><br><span class="line"></span><br><span class="line"><span class="keyword">with</span> Sandbox.create() <span class="keyword">as</span> box:</span><br><span class="line">    box.files.write(<span class="string">&quot;/tmp/answer.py&quot;</span>, <span class="string">&quot;print(min(10, max(0, 12)))&quot;</span>)</span><br><span class="line">    result = box.commands.run(<span class="string">&quot;python3 /tmp/answer.py&quot;</span>)</span><br><span class="line">    <span class="built_in">print</span>(result.stdout.strip())  <span class="comment"># 10</span></span><br></pre></td></tr></table></figure>
+<p>这个例子需要安装 <code>e2b</code>、配置 <code>E2B_API_KEY</code>，且沙箱模板中要有 Python 3。它会创建远程资源，可能产生费用。离线理解流程只需要运行第 1 节的本地示例。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    SDK[&quot;Agent 里的 SDK&quot;] --&gt;|&quot;创建、暂停、销毁&quot;| API[&quot;控制面 API&quot;]
+    API --&gt; O[&quot;节点 Orchestrator&quot;]
+    O --&gt;|&quot;恢复快照&quot;| VM[&quot;Firecracker MicroVM&quot;]
+    T[&quot;模板与快照存储&quot;] --&gt; O
+    SDK --&gt;|&quot;写文件、执行命令&quot;| P[&quot;入口与节点代理&quot;]
+    P --&gt; D[&quot;虚拟机内的 envd&quot;]
+    VM --&gt;|&quot;运行&quot;| D
+    D --&gt; W[&quot;Python 子进程&quot;]</pre></div>
+<p><em>图 4　E2B 的两条请求路径。控制面安排环境，数据面负责实际的文件、命令和输出。</em></p>
+<p><code>Sandbox.create()</code> 让控制面选择节点，由节点上的 Orchestrator 配置网络、磁盘和虚拟机。<code>commands.run()</code> 则通过代理找到虚拟机中的 <code>envd</code>，由它启动进程并收集标准输出、标准错误和退出码。大量日志无须经过负责调度的 API。</p>
+<p>同一沙箱里的两次 <code>commands.run(&quot;python3 ...&quot;)</code> 能看到同一个文件，却通常启动两个不同的解释器。第一次的 Python 变量不会自动出现在第二次。需要复用变量时，可以使用 <a target="_blank" rel="noopener" href="https://docs.e2b.dev/">E2B Code Interpreter</a> 中的同一个解释器上下文。</p>
+<p><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime">E2B Runtime</a> 还把已经启动的虚拟机保存成模板。恢复时，部分内存页可以等首次访问触发缺页后，再通过 Linux 的 <code>userfaultfd</code> 通知用户态处理程序补回。这样可以较早地接收第一条命令，随后访问冷数据时仍可能等待 I/O。</p>
+<h2 id="04-用-Agent-Sandbox-管理独立工作区">04　用 Agent Sandbox 管理独立工作区</h2>
+<p>现在把视角从一台虚拟机拉到一个集群。<a target="_blank" rel="noopener" href="https://github.com/kubernetes-sigs/agent-sandbox">Kubernetes SIG Apps 的 Agent Sandbox</a> 用一个 Kubernetes 自定义资源描述一个独立、有稳定身份的工作区。它适合解决“用户明天再来，还能找到昨天的目录吗”这类问题。</p>
+<p>Kubernetes 里的 <strong>Pod</strong> 是一起调度的一组容器。<strong>CRD</strong> 让你能定义新的资源类型，<strong>控制器</strong>则持续检查实际状态，根据需要创建或修复资源。比如你声明“我要一个沙箱”，控制器会维护相应的 Pod，并按配置接入网络和存储。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    U[&quot;平台提交 Sandbox&quot;] --&gt; A[&quot;Kubernetes API&quot;]
+    A --&gt; C[&quot;Sandbox 控制器&quot;]
+    C --&gt; P[&quot;一个工作区 Pod&quot;]
+    C --&gt; N[&quot;稳定的网络身份&quot;]
+    C --&gt; V[&quot;可选持久卷 PVC&quot;]
+    P --&gt;|&quot;RuntimeClass&quot;| R[&quot;Kata 或 gVisor&quot;]
+    V --&gt; D[&quot;工作目录数据&quot;]</pre></div>
+<p><em>图 5　一个运行中的 Sandbox 通常对应一个 Pod。隔离由集群已配置的运行时提供，存储由卷系统负责。</em></p>
+<p>如果工作区挂载了持久卷，Pod 重建后可以重新读到 <code>/workspace/answer.py</code>。至于 Python 进程当时的局部变量，单靠重新挂载磁盘无法找回。稳定的服务名称也不保证旧的 TCP 连接继续存活。</p>
+<h3 id="预热池怎样缩短等待时间">预热池怎样缩短等待时间</h3>
+<p><a target="_blank" rel="noopener" href="https://agent-sandbox.sigs.k8s.io/docs/use-cases/examples/warmpool-quickstart/">预热池扩展</a>围绕四个对象工作。</p>
+<table>
+<thead>
+<tr>
+<th>对象</th>
+<th>可以把它理解成</th>
+<th>例子</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>SandboxTemplate</code></td>
+<td>一份环境配置</td>
+<td>Python 3.12、测试工具、运行时与资源限制</td>
+</tr>
+<tr>
+<td><code>SandboxWarmPool</code></td>
+<td>提前准备的空闲实例集合</td>
+<td>维持 20 个可用的 Python 环境</td>
+</tr>
+<tr>
+<td><code>SandboxClaim</code></td>
+<td>一次申请</td>
+<td>申请该池中的一个工作区</td>
+</tr>
+<tr>
+<td><code>Sandbox</code></td>
+<td>实际使用的环境</td>
+<td>某条轨迹得到的具体实例</td>
+</tr>
+</tbody>
+</table>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    T[&quot;模板定义 Python 环境&quot;] --&gt; W[&quot;预热池维持就绪实例&quot;]
+    W --&gt; S[&quot;空闲 Sandbox&quot;]
+    U[&quot;评测任务&quot;] --&gt; C[&quot;提交 SandboxClaim&quot;]
+    C --&gt; A[&quot;控制器匹配申请与实例&quot;]
+    S --&gt; A
+    A --&gt; B[&quot;任务获得独立工作区&quot;]
+    A --&gt; R[&quot;控制器补充池中容量&quot;]</pre></div>
+<p><em>图 6　预热命中时，请求直接获得已准备好的实例。补充容量仍要走正常的创建路径。</em></p>
+<p>下面是一个精简的 <a target="_blank" rel="noopener" href="https://github.com/kubernetes-sigs/agent-sandbox/blob/main/examples/warmpool-quickstart/sandbox-claim.yaml">SandboxClaim 示例</a>。它假定已经安装对应版本的 CRD 和控制器，且同一命名空间存在 <code>python-pool</code>。</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">apiVersion:</span> <span class="string">extensions.agents.x-k8s.io/v1beta1</span></span><br><span class="line"><span class="attr">kind:</span> <span class="string">SandboxClaim</span></span><br><span class="line"><span class="attr">metadata:</span></span><br><span class="line">  <span class="attr">name:</span> <span class="string">trial-001</span></span><br><span class="line">  <span class="attr">namespace:</span> <span class="string">default</span></span><br><span class="line"><span class="attr">spec:</span></span><br><span class="line">  <span class="attr">warmPoolRef:</span></span><br><span class="line">    <span class="attr">name:</span> <span class="string">python-pool</span></span><br></pre></td></tr></table></figure>
+<p>假设 100 个任务同时到达，池里只有 20 个匹配且空闲的实例。在没有任务提前结束或新容量到达的瞬间，最多 20 个请求能立即命中。其余请求仍要等待可用容量，实际行为取决于控制器配置和资源情况。</p>
+<p>这也解释了为什么“100 道题共享一种 Python 环境”和“100 道题各用一种镜像”差别很大。即使空闲实例总数一样，第二种情况的模板匹配率也可能低得多。</p>
+<h2 id="05-AgentENV-如何从同一起点派生多个环境">05　AgentENV 如何从同一起点派生多个环境</h2>
+<p><a target="_blank" rel="noopener" href="https://github.com/kvcache-ai/AgentENV">kvcache-ai/AgentENV</a>（简称 AENV）把重点放在大量不同执行环境的创建、暂停和派生上。每个沙箱有独立的 Firecracker MicroVM。它既可以单机运行，也可以将运行服务部署到 Kubernetes 集群。</p>
+<h3 id="谁来决定一台虚拟机放在哪儿">谁来决定一台虚拟机放在哪儿</h3>
+<p>在官方的 <a target="_blank" rel="noopener" href="https://kvcache-ai.github.io/AgentENV/latest/deployment/kubernetes.html">Kubernetes 多节点部署</a>中，网关接收请求，AENV 调度器选择节点并记录绑定。每台参与运行的工作节点上有一个常驻的 <code>agentenv-node</code> Pod，由 Kubernetes 的 DaemonSet 管理。运行服务在节点上管理多台 VM。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;训练或评测客户端&quot;] --&gt; G[&quot;AENV Gateway&quot;]
+    G --&gt; S[&quot;AENV Scheduler&quot;]
+    S --&gt; N1[&quot;节点 A 的运行服务&quot;]
+    S --&gt; N2[&quot;节点 B 的运行服务&quot;]
+    N1 --&gt; V1[&quot;MicroVM 1&quot;]
+    N1 --&gt; V2[&quot;MicroVM 2&quot;]
+    N2 --&gt; V3[&quot;MicroVM 3&quot;]
+    N1 --&gt; D[&quot;共享镜像与快照存储&quot;]
+    N2 --&gt; D</pre></div>
+<p><em>图 7　Kubernetes 负责运行节点服务，AENV 再决定每个沙箱的位置。新建一台 VM 通常不需要再申请一个 Pod。</em></p>
+<p>这项设计把一部分运维责任交给运行服务。它需要知道节点还能接收多少任务、如何回收退出的 VM，以及如何在节点故障后找到快照。标准部署还需要工作节点提供 KVM 等底层能力，官方示例中的运行服务使用特权 Pod。评估时要先确认集群能提供这些条件。</p>
+<h3 id="大量镜像怎样放进有限的磁盘">大量镜像怎样放进有限的磁盘</h3>
+<p>普通容器镜像可以先理解为一组按层组织的文件。OCI 是常用的镜像规范。AENV 支持通过 OCI 镜像冷启动，也能提前从镜像或 Dockerfile 构建模板，后续从模板快照启动。</p>
+<p>它使用 OverlayBD 组织分层块设备，通过 Linux 的 <code>ublk</code> 让用户态程序处理块 I/O。Guest 看到的是虚拟磁盘。举例来说，Python 只需要读取某几个库文件时，底层可以按需取回相应的数据块，并缓存到本机。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;Guest 读取虚拟磁盘&quot;] --&gt; B[&quot;分层块设备&quot;]
+    B --&gt; C{&quot;本实例写过该块吗&quot;}
+    C --&gt;|&quot;写过&quot;| D[&quot;读取私有写入层&quot;]
+    C --&gt;|&quot;没有&quot;| E{&quot;只读基础块在缓存中吗&quot;}
+    E --&gt;|&quot;命中&quot;| F[&quot;读取本地缓存&quot;]
+    E --&gt;|&quot;未命中&quot;| G[&quot;取回远端数据块并缓存&quot;]</pre></div>
+<p><em>图 8　写时复制与按需读取的简化逻辑。各实例读取相同的基础数据，写入自己的修改。图中省略了内核页缓存等细节。</em></p>
+<p>如果一份 15 GB 的镜像只会访问少量文件，按需加载能减少第一次命令前的传输量。如果启动脚本马上遍历全部文件，等待大多会转移到第一次业务操作上。两种情况应分开压测。</p>
+<h3 id="暂停、快照和-Fork-分别解决什么问题">暂停、快照和 Fork 分别解决什么问题</h3>
+<p>回到最初的编程题。假设安装依赖需要 40 秒，而每个候选补丁只要 2 秒就能测完。最合适的分叉点往往在<strong>依赖安装完成、第一份候选补丁写入之前</strong>。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    B[&quot;准备仓库和测试依赖&quot;] --&gt; P[&quot;捕获共同起点&quot;]
+    P --&gt; A[&quot;独立 VM A&quot;]
+    P --&gt; C[&quot;独立 VM B&quot;]
+    P --&gt; D[&quot;独立 VM C&quot;]
+    A --&gt; R1[&quot;补丁 A · 单测失败&quot;]
+    C --&gt; R2[&quot;补丁 B · 单测通过&quot;]
+    D --&gt; R3[&quot;补丁 C · 执行超时&quot;]
+    R1 --&gt; J[&quot;收集三条轨迹&quot;]
+    R2 --&gt; J
+    R3 --&gt; J</pre></div>
+<p><em>图 9　在同一检查点上并行探索。每个分支的本地修改互相独立，外部数据库、对象存储等仍可能共享。</em></p>
+<table>
+<thead>
+<tr>
+<th>需求</th>
+<th>应该保留什么</th>
+<th>对应机制</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>明天继续修改同一份代码</td>
+<td>目录和文件</td>
+<td>持久卷</td>
+</tr>
+<tr>
+<td>等模型返回时暂时释放计算资源</td>
+<td>当前环境的运行状态</td>
+<td>暂停后恢复同一个沙箱</td>
+</tr>
+<tr>
+<td>反复从“刚装好依赖”开始</td>
+<td>可复用的内存、磁盘和机器状态</td>
+<td>完整快照</td>
+</tr>
+<tr>
+<td>同时探索多个修复方案</td>
+<td>共享起点和各自的私有改动</td>
+<td>Fork 或从快照创建多个实例</td>
+</tr>
+</tbody>
+</table>
+<p><a target="_blank" rel="noopener" href="https://kvcache-ai.github.io/AgentENV/latest/concepts/snapshots/index.html">AENV 的快照</a>可以包含运行中的进程和文件系统状态。这里的 Fork 作用于整个环境，Linux <code>fork()</code> 则创建子进程。两者的复制范围不同。</p>
+<p>快照也有边界。暂停一台 VM 无法暂停远端数据库或外部计时器，之前建立的网络连接可能需要重连。制作共享模板前，还应检查环境变量、磁盘和内存中是否留有用户凭证。多个分支若共用同一外部写入路径，也可能相互覆盖结果。</p>
+<h2 id="06-OpenSandbox-如何接入-Fast-Sandbox">06　OpenSandbox 如何接入 Fast Sandbox</h2>
+<p><a target="_blank" rel="noopener" href="https://github.com/opensandbox-group/OpenSandbox">OpenSandbox</a> 对应用提供创建、命令执行、文件操作、网络访问和回收等接口。<a target="_blank" rel="noopener" href="https://github.com/opensandbox-group/fast-sandbox">Fast Sandbox</a> 则为它提供基于 Kubernetes 和 Firecracker 的后端。理解两者关系，先看请求里带的是什么。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;Agent 或评测框架&quot;] --&gt; O[&quot;OpenSandbox Server&quot;]
+    O --&gt; D[&quot;本地 Docker 后端&quot;]
+    O --&gt; K[&quot;Kubernetes 部署&quot;]
+    K --&gt;|&quot;按镜像创建&quot;| B[&quot;BatchSandbox 或 Agent Sandbox&quot;]
+    K --&gt;|&quot;按已构建模板创建&quot;| F[&quot;Fast Sandbox&quot;]
+    B --&gt; P[&quot;工作负载 Pod&quot;]
+    F --&gt; V[&quot;Firecracker MicroVM&quot;]
+    P --&gt; E[&quot;环境内由 execd 执行命令&quot;]
+    V --&gt; E</pre></div>
+<p><em>图 10　OpenSandbox 的典型后端关系。容器侧可配置 Agent Sandbox。启用 Fast Sandbox 后，模板请求可以走 MicroVM 路径。最下方表示各环境分别运行自己的执行服务。</em></p>
+<p>这解释了为什么可以同时看到 OpenSandbox 和 Agent Sandbox。前者提供应用接口，后者可以作为它的 Kubernetes 工作负载提供方。走 Pod 路径时，还能通过集群配置选用 <a target="_blank" rel="noopener" href="https://open-sandbox.ai/guides/secure-container">gVisor 或 Kata</a>。</p>
+<h3 id="Fast-Sandbox-预热的是哪一层">Fast Sandbox 预热的是哪一层</h3>
+<p>在 <a target="_blank" rel="noopener" href="https://open-sandbox.ai/architecture/fast-sandbox/">Fast Sandbox 的设计</a>里，<code>SandboxPool</code> 维护一批已启动的 Fastlet Pod。一个 Fastlet 可以接纳多个沙箱。节点上的 Runtime Agent 负责对接具体虚拟机运行操作。模板构建阶段已经准备好根磁盘、内核、执行服务和初始状态。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant O as OpenSandbox
+    participant F as Fast-Path
+    participant K as Kubernetes API
+    participant L as Fastlet
+    participant R as 节点运行服务
+    O-&gt;&gt;F: 用模板申请沙箱
+    F-&gt;&gt;K: 写入沙箱期望状态
+    F-&gt;&gt;L: 选择已有容量并请求创建
+    L-&gt;&gt;L: 再检查本地剩余容量
+    L-&gt;&gt;R: 请求从模板恢复 MicroVM
+    R--&gt;&gt;L: 返回运行结果
+    L--&gt;&gt;F: 报告实例状态
+    F--&gt;&gt;O: 返回创建结果</pre></div>
+<p><em>图 11　简化的创建时序。Kubernetes 仍保存期望状态，控制器在后台核对实际结果。图中省略重试、路由发布和应用就绪探测。</em></p>
+<p>为什么调度器选了节点，Fastlet 还要再看一次容量？假设某节点只剩最后一个位置，两个创建请求同时读到了这条信息。本地必须把“确认有位置”和“占用这个位置”作为一个不可分割的操作完成，才能避免两个请求一起挤进去。另一个请求需要重新选位置或等容量释放。</p>
+<p>这条路径节省了每个请求重新调度 Pod、启动容器和准备部分网络资源的时间。代价是需要提前决定哪些环境值得做模板。按<a target="_blank" rel="noopener" href="https://open-sandbox.ai/architecture/fast-sandbox/templates">官方模板约束</a>，使用 <code>templateId</code> 创建时不能再临时覆盖 <code>image</code>、<code>entrypoint</code> 或 <code>volumes</code>。</p>
+<p>举个例子，500 次尝试只换一段 Python 代码，可以通过文件接口把每段代码送进去。500 道题各有一份镜像，还要求临时挂载不同的数据卷，就应该先验证常规 Pod 路径，或把模板准备时间纳入总耗时。</p>
+<h2 id="07-五类任务如何选后端">07　五类任务如何选后端</h2>
+<p>用五种典型需求检查前面的结论。表中是方案评估的起点，最终选择还要结合实际硬件、驱动、镜像和信任边界。</p>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>任务的关键约束</th>
+<th>优先验证的方案</th>
+<th>第一个验收指标</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>S1　Isaac 仿真与视觉 rollout</td>
+<td>Vulkan 渲染、一卡多实例、只读数据集、10 GB 以上镜像</td>
+<td>支持图形栈的 GPU Pod，可由 Agent Sandbox 等编排</td>
+<td>多实例并发时，每张卡每分钟完成的有效轨迹数</td>
+</tr>
+<tr>
+<td>S2　Harbor 批量代码评测</td>
+<td>每题可能有独立镜像，几十到几百并发，要读已有数据集</td>
+<td>OpenSandbox 或 Agent Sandbox 的 Pod 路径，配合 Kata 或 gVisor</td>
+<td>新镜像下首条测试成功率与耗时</td>
+</tr>
+<tr>
+<td>S3　高并发 CPU rollout</td>
+<td>几百并发，几秒到几分钟，不依赖动态目录挂载</td>
+<td>AENV 或 OpenSandbox + Fast Sandbox</td>
+<td>从申请到首条工具结果的 P99，持续完成量</td>
+</tr>
+<tr>
+<td>S4　不完全可信的 CUDA 计算</td>
+<td>整卡、无需渲染，隔离要求高</td>
+<td>在已验证驱动组合上评估 gVisor + nvproxy</td>
+<td>目标 CUDA 程序通过率及未授权设备访问是否受限</td>
+</tr>
+<tr>
+<td>S5　常驻 Agent</td>
+<td>需要持久目录、Secret、HTTP 入口和异常重启</td>
+<td>Agent Sandbox + Kata，按需要接入 OpenSandbox</td>
+<td>重建后工作目录、会话与服务恢复情况</td>
+</tr>
+</tbody>
+</table>
+<p>把三种架构放在同一批 100 个任务上，更容易看出区别。下表假定每个任务都要求独立环境，且有足够的机器容量。</p>
+<table>
+<thead>
+<tr>
+<th>方案</th>
+<th>100 个任务如何落到机器上</th>
+<th>需要提前准备什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Agent Sandbox</td>
+<td>通常由 100 个 Pod 承载，已预热的可以直接分配</td>
+<td>对应模板的就绪实例，或可供冷启动的节点资源</td>
+</tr>
+<tr>
+<td>AgentENV</td>
+<td>运行服务在多台工作节点上管理 100 台 MicroVM</td>
+<td>能运行虚拟机的节点、镜像数据或已有快照</td>
+</tr>
+<tr>
+<td>OpenSandbox + Fast Sandbox</td>
+<td>若干 Fastlet Pod 共同接纳 100 台 MicroVM</td>
+<td>Fastlet 的可用容量和已构建模板</td>
+</tr>
+</tbody>
+</table>
+<h3 id="S1-和-S4-都用-GPU，先测什么">S1 和 S4 都用 GPU，先测什么</h3>
+<p>S1 最容易误判的检查是只跑 <code>nvidia-smi</code> 或 <code>torch.cuda.is_available()</code>。它们无法证明相机成功渲染。应让真实场景加载资产，渲染并读取一帧图像，再增加同卡实例数，观察显存峰值、帧耗时和失败率。普通容器共享宿主机内核，是否采用这条路径还要看任务来源是否可信。</p>
+<p>“一张卡分四份”也要问清楚份额的含义。例如 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/25.3.4/gpu-sharing.html">NVIDIA 的时间片共享</a>允许多个工作负载轮流使用 GPU，不能据此承诺每个沙箱拥有四分之一的独立显存或故障隔离。</p>
+<p>S4 关心未知代码能够接触哪些宿主机驱动接口。<a target="_blank" rel="noopener" href="https://gvisor.dev/docs/user_guide/gpu/">gVisor 的 nvproxy</a> 会转换并转发支持的 NVIDIA 设备请求给宿主机驱动。它也支持部分图形工作负载，选型时仍要实测具体驱动版本和目标程序。整卡分配能减少同卡竞争，宿主机驱动仍然在信任边界内。</p>
+<h3 id="S2-和-S3-都跑代码，为什么会走不同的路">S2 和 S3 都跑代码，为什么会走不同的路</h3>
+<p><a target="_blank" rel="noopener" href="https://docs.harborframework.com/tasks/overview">Harbor 的一个任务</a>通常包含题目、环境和测试。S2 的主要难题可能是环境差异。某道题要编译 Go，下一道要启动数据库，再下一道要挂载一份已有的数据集。若镜像很多且远程块存储合适，也可以评估 AENV 的按需加载。</p>
+<p>S3 的典型题型则更像开头的 <code>clamp</code>。可以让很多任务共享同一份准备好的 Python 环境，只替换代码和输入。每次都重新初始化解释器、网络和依赖会很贵。相同模板多次恢复、同一起点并行分叉，才有机会把准备成本摊薄。</p>
+<h3 id="S5-的“恢复成功”至少要检查三件事">S5 的“恢复成功”至少要检查三件事</h3>
+<p>先让一个工作区写文件、记录会话进度并启动 HTTP 服务，再在测试环境中重建 Pod。检查文件是否还在、上层 Agent 是否知道上一轮执行到了哪里、客户端能否重连。持久卷、会话存储、控制器和网络入口分别负责其中的一部分。仅看到 Pod 再次变为 <code>Running</code>，无法回答这三个问题。</p>
+<h2 id="08-如何公平比较三种方案">08　如何公平比较三种方案</h2>
+<p>假设你有 100 个并发名额，每个任务实际执行 5 秒。如果从占用名额到能运行任务平均还要 5 秒，且忽略排队和回收，理想完成率约为 <code>100 ÷ (5 + 5) = 10</code> 个任务每秒。若准备只需 0.2 秒，则约为 <code>100 ÷ (5 + 0.2) ≈ 19.2</code> 个任务每秒。</p>
+<p>以上数字用于演算。若外部模型服务每秒只产生足够 6 个任务使用的动作，继续把沙箱启动时间压低，整个系统仍可能每秒只完成约 6 个任务。排查时需要把模型服务和执行环境分开计时。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;开始压测&quot;] --&gt; B{&quot;输入是否包含模型生成&quot;}
+    B --&gt;|&quot;回放固定动作&quot;| C[&quot;只测沙箱环境&quot;]
+    B --&gt;|&quot;在线调用模型&quot;| D[&quot;测完整 rollout&quot;]
+    C --&gt; E[&quot;记录首条工具结果&quot;]
+    D --&gt; F[&quot;分别记录推理与工具等待&quot;]
+    E --&gt; G[&quot;比较延迟、吞吐量和失败率&quot;]
+    F --&gt; G</pre></div>
+<p><em>图 12　先回放同一批动作，再接回真实推理服务。两轮之间的差异能帮助定位瓶颈。</em></p>
+<p>建议对每次请求记录以下时间点，使用同一客户端的单调时钟，减少不同机器时钟偏差带来的误差。</p>
+<table>
+<thead>
+<tr>
+<th>时间点</th>
+<th>观测事件</th>
+<th>它能说明什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>t0</td>
+<td>发出申请</td>
+<td>开始计时</td>
+</tr>
+<tr>
+<td>t1</td>
+<td>创建接口返回</td>
+<td>平台已返回创建结果，具体语义依 API 而定</td>
+</tr>
+<tr>
+<td>t2</td>
+<td>沙箱内第一条探测命令返回</td>
+<td>命令通道可用</td>
+</tr>
+<tr>
+<td>t3</td>
+<td>第一个真实业务结果返回</td>
+<td>例如第一组测试输出或首帧图像已经可用</td>
+</tr>
+<tr>
+<td>t4</td>
+<td>任务结束，开始清理</td>
+<td>可以计算实际任务耗时</td>
+</tr>
+<tr>
+<td>t5</td>
+<td>资源重新可分配</td>
+<td>可以检查回收是否拖慢下一批任务</td>
+</tr>
+</tbody>
+</table>
+<p>比较启动体验时看 <code>t3 − t0</code>。将结果从小到大排列，P50 代表中位数，P99 反映最慢约 1% 的请求边界。单独列失败数和超时数，避免慢请求因超时被排除后，延迟数字反而显得更好。</p>
+<p>实际压测可以从三组输入开始。</p>
+<ol>
+<li><strong>相同模板、缓存已热。</strong> 固定任务内容，逐步增加并发，观察预热池耗尽和节点容量不足时的表现。</li>
+<li><strong>大量不同镜像、节点缓存冷。</strong> 记录镜像准备耗时、远程读取量和首次业务访问。需要预构建的模板单独计入准备成本。</li>
+<li><strong>持续创建和销毁。</strong> 连续运行多轮，检查成功任务数、内存与磁盘占用、未回收实例和回收延迟。</li>
+</ol>
+<p><a target="_blank" rel="noopener" href="https://github.com/opensandbox-group/fast-sandbox/blob/main/docs/guides/performance.md">Fast Sandbox 的性能说明</a>专门区分了创建、运行时就绪和数据面就绪。看项目公布的“几十毫秒”时，先找它的计时终点，再决定能否横向比较。</p>
+<h2 id="09-回到开头的-100-次尝试">09　回到开头的 100 次尝试</h2>
+<p>假设所有尝试都只运行普通 Python 测试，推理由外部 GPU 服务承担。现在可以给出一个具体方案。</p>
+<ul>
+<li><strong>每个尝试保留什么？</strong> 同一条轨迹的几轮修改共用自己的工作区。不同轨迹从干净的共同起点派生，各自写文件。</li>
+<li><strong>一定要创建 100 个新 Pod 吗？</strong> Agent Sandbox 可以预先准备匹配的 Pod。AENV 和 Fast Sandbox 可以在已有运行节点或 Fastlet 容量上创建多台 MicroVM。</li>
+<li><strong>需要给每个沙箱分配 GPU 吗？</strong> 这个例子不需要。把测试改成验证 CUDA 内核或生成机器人相机画面，就要重新考虑环境侧的 GPU。</li>
+</ul>
+<p>给项目做技术选型时，我会先画出第一张图，再把“写文件并执行测试”换成真实的业务动作。只要知道这一步需要什么硬件、能复用哪些状态、失败后要恢复到哪里，就能判断该把工程精力放在 GPU 兼容、Pod 编排、镜像加载，还是虚拟机快照上。</p>
+<h3 id="源码阅读路线">源码阅读路线</h3>
+<table>
+<thead>
+<tr>
+<th>想追的问题</th>
+<th>建议从这里开始</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>一次远程命令如何进入虚拟机？</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/e2b-dev/runtime#how-it-fits-together">E2B Runtime 的架构与组件</a></td>
+</tr>
+<tr>
+<td>一个申请如何拿到预热实例？</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/kubernetes-sigs/agent-sandbox/blob/main/examples/warmpool-quickstart/sandbox-claim.yaml">Agent Sandbox 的预热池申请示例</a></td>
+</tr>
+<tr>
+<td>一份镜像如何变成可复制的运行环境？</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/kvcache-ai/AgentENV/blob/main/docs/src/concepts/overview.md">AgentENV 的环境与请求流程</a></td>
+</tr>
+<tr>
+<td>一套接口如何选择多个后端？</td>
+<td><a target="_blank" rel="noopener" href="https://open-sandbox.ai/getting-started/configuration">OpenSandbox 配置与工作负载提供方</a></td>
+</tr>
+<tr>
+<td>哪些工作需要同步完成，哪些可以留给控制器？</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/opensandbox-group/fast-sandbox#architecture-and-scope-boundary">Fast Sandbox 的架构与职责划分</a></td>
+</tr>
+</tbody>
+</table>
+<p><em>文档核对日期为 2026 年 12 月 23 日。架构图和流程图按公开文档简化，数字示例用于演算，未在同一集群实测各项目的性能。</em></p>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/23/2026-12-23-agent-sandbox-architecture/">https://roger-lv.github.io/2026/12/23/2026-12-23-agent-sandbox-architecture/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Agent/">Agent</a><a class="post-meta__tags" href="/tags/Kubernetes/">Kubernetes</a><a class="post-meta__tags" href="/tags/Firecracker/">Firecracker</a><a class="post-meta__tags" href="/tags/gVisor/">gVisor</a><a class="post-meta__tags" href="/tags/Kata-Containers/">Kata Containers</a><a class="post-meta__tags" href="/tags/Rollout/">Rollout</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/23/2026-12-23-gpu-container-driver-mounts-and-debugging/" rel="prev"><span class="post-index-label">Previous</span><span class="post-index-title">为什么 PyTorch 能用 GPU，Isaac Sim 却启动失败？</span></a><a class="post-index-row" href="/2026/12/23/2026-12-23-postgresql-row-lock-snapshot/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">拿到了 PostgreSQL 行锁，为什么还会删掉最后一位管理员？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/08/27/2026-08-27-%E4%BB%8E%E5%86%AF%E8%AF%BA%E4%BE%9D%E6%9B%BC%E5%88%B0Agent%E6%B2%99%E7%AE%B1%E8%99%9A%E6%8B%9F%E5%8C%96%E9%9A%94%E7%A6%BB%E6%8A%80%E6%9C%AF%E6%A0%88%E6%8B%86%E8%A7%A3/"><time class="post-index-label" datetime="2026-08-26T16:00:00.000Z">2026-08-27</time><span class="post-index-title">从冯·诺依曼到 Agent 沙箱:虚拟化隔离技术栈的一次完整拆解</span></a></li><li><a class="post-index-row" href="/2026/08/10/2026-08-10-OpenSandbox%E9%A1%B9%E7%9B%AE%E5%AD%A6%E4%B9%A0/"><time class="post-index-label" datetime="2026-08-09T16:00:00.000Z">2026-08-10</time><span class="post-index-title">OpenSandbox 项目学习</span></a></li><li><a class="post-index-row" href="/2026/08/27/2026-08-27-OpenSandbox%E5%8D%8F%E8%AE%AE%E4%BC%98%E5%85%88%E7%9A%84%E6%B2%99%E7%AE%B1%E6%89%A7%E8%A1%8C%E6%A1%86%E6%9E%B6/"><time class="post-index-label" datetime="2026-08-26T16:00:00.000Z">2026-08-27</time><span class="post-index-title">协议优先的沙箱执行框架:OpenSandbox 架构拆解</span></a></li><li><a class="post-index-row" href="/2026/08/27/2026-08-27-Agent-Sandbox%E6%8E%A7%E5%88%B6%E9%9D%A2%E6%95%B0%E6%8D%AE%E9%9D%A2%E4%B8%8E%E5%8F%A5%E6%9F%84%E6%9C%BA%E5%88%B6%E8%AF%A6%E8%A7%A3/"><time class="post-index-label" datetime="2026-08-26T16:00:00.000Z">2026-08-27</time><span class="post-index-title">一次 create_sandbox 调用背后:Agent Sandbox 的控制面、数据面与句柄机制详解</span></a></li><li><a class="post-index-row" href="/2026/12/17/2026-12-17-agent-platform-architecture/"><time class="post-index-label" datetime="2026-12-17T11:04:00.000Z">2026-12-17</time><span class="post-index-title">一次 GPU 排障请求，怎样跑完整个 Agent 平台？</span></a></li><li><a class="post-index-row" href="/2026/11/04/2026-11-04-%E5%85%B7%E8%BA%AB%E6%99%BA%E8%83%BD%E4%BB%BF%E7%9C%9F%E5%9C%BA%E6%99%AF%E7%9A%84%E6%B2%99%E7%9B%92%E9%80%89%E5%9E%8B/"><time class="post-index-label" datetime="2026-11-03T16:00:00.000Z">2026-11-04</time><span class="post-index-title">具身智能仿真场景的沙盒选型：为什么主力是裸金属容器，而不是 microVM</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#01-%E4%B8%80%E6%AC%A1-rollout-%E5%88%B0%E5%BA%95%E5%9C%A8%E5%93%AA%E5%84%BF%E8%BF%90%E8%A1%8C"><span class="toc-text">01　一次 rollout 到底在哪儿运行</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E8%AE%A9%E6%A8%A1%E5%9E%8B%E4%BF%AE%E4%B8%80%E4%B8%AA%E6%9C%89%E8%BE%B9%E7%95%8C%E6%9D%A1%E4%BB%B6%E7%9A%84%E5%87%BD%E6%95%B0"><span class="toc-text">让模型修一个有边界条件的函数</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%B8%BA%E4%BB%80%E4%B9%88%E6%9C%BA%E5%99%A8%E4%BA%BA-rollout-%E8%BF%98%E5%BE%97%E7%94%A8-GPU"><span class="toc-text">为什么机器人 rollout 还得用 GPU</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#02-%E9%9A%94%E7%A6%BB%E8%BE%B9%E7%95%8C%E5%9C%A8%E5%93%AA%E9%87%8C"><span class="toc-text">02　隔离边界在哪里</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#03-E2B-%E5%A6%82%E4%BD%95%E6%8A%8A%E4%B8%80%E5%8F%B0%E8%99%9A%E6%8B%9F%E6%9C%BA%E5%8F%98%E6%88%90%E5%8F%AF%E8%B0%83%E7%94%A8%E7%9A%84%E6%B2%99%E7%AE%B1"><span class="toc-text">03　E2B 如何把一台虚拟机变成可调用的沙箱</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#04-%E7%94%A8-Agent-Sandbox-%E7%AE%A1%E7%90%86%E7%8B%AC%E7%AB%8B%E5%B7%A5%E4%BD%9C%E5%8C%BA"><span class="toc-text">04　用 Agent Sandbox 管理独立工作区</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E9%A2%84%E7%83%AD%E6%B1%A0%E6%80%8E%E6%A0%B7%E7%BC%A9%E7%9F%AD%E7%AD%89%E5%BE%85%E6%97%B6%E9%97%B4"><span class="toc-text">预热池怎样缩短等待时间</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#05-AgentENV-%E5%A6%82%E4%BD%95%E4%BB%8E%E5%90%8C%E4%B8%80%E8%B5%B7%E7%82%B9%E6%B4%BE%E7%94%9F%E5%A4%9A%E4%B8%AA%E7%8E%AF%E5%A2%83"><span class="toc-text">05　AgentENV 如何从同一起点派生多个环境</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E8%B0%81%E6%9D%A5%E5%86%B3%E5%AE%9A%E4%B8%80%E5%8F%B0%E8%99%9A%E6%8B%9F%E6%9C%BA%E6%94%BE%E5%9C%A8%E5%93%AA%E5%84%BF"><span class="toc-text">谁来决定一台虚拟机放在哪儿</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%A4%A7%E9%87%8F%E9%95%9C%E5%83%8F%E6%80%8E%E6%A0%B7%E6%94%BE%E8%BF%9B%E6%9C%89%E9%99%90%E7%9A%84%E7%A3%81%E7%9B%98"><span class="toc-text">大量镜像怎样放进有限的磁盘</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E6%9A%82%E5%81%9C%E3%80%81%E5%BF%AB%E7%85%A7%E5%92%8C-Fork-%E5%88%86%E5%88%AB%E8%A7%A3%E5%86%B3%E4%BB%80%E4%B9%88%E9%97%AE%E9%A2%98"><span class="toc-text">暂停、快照和 Fork 分别解决什么问题</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#06-OpenSandbox-%E5%A6%82%E4%BD%95%E6%8E%A5%E5%85%A5-Fast-Sandbox"><span class="toc-text">06　OpenSandbox 如何接入 Fast Sandbox</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#Fast-Sandbox-%E9%A2%84%E7%83%AD%E7%9A%84%E6%98%AF%E5%93%AA%E4%B8%80%E5%B1%82"><span class="toc-text">Fast Sandbox 预热的是哪一层</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#07-%E4%BA%94%E7%B1%BB%E4%BB%BB%E5%8A%A1%E5%A6%82%E4%BD%95%E9%80%89%E5%90%8E%E7%AB%AF"><span class="toc-text">07　五类任务如何选后端</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#S1-%E5%92%8C-S4-%E9%83%BD%E7%94%A8-GPU%EF%BC%8C%E5%85%88%E6%B5%8B%E4%BB%80%E4%B9%88"><span class="toc-text">S1 和 S4 都用 GPU，先测什么</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S2-%E5%92%8C-S3-%E9%83%BD%E8%B7%91%E4%BB%A3%E7%A0%81%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E4%BC%9A%E8%B5%B0%E4%B8%8D%E5%90%8C%E7%9A%84%E8%B7%AF"><span class="toc-text">S2 和 S3 都跑代码，为什么会走不同的路</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#S5-%E7%9A%84%E2%80%9C%E6%81%A2%E5%A4%8D%E6%88%90%E5%8A%9F%E2%80%9D%E8%87%B3%E5%B0%91%E8%A6%81%E6%A3%80%E6%9F%A5%E4%B8%89%E4%BB%B6%E4%BA%8B"><span class="toc-text">S5 的“恢复成功”至少要检查三件事</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#08-%E5%A6%82%E4%BD%95%E5%85%AC%E5%B9%B3%E6%AF%94%E8%BE%83%E4%B8%89%E7%A7%8D%E6%96%B9%E6%A1%88"><span class="toc-text">08　如何公平比较三种方案</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#09-%E5%9B%9E%E5%88%B0%E5%BC%80%E5%A4%B4%E7%9A%84-100-%E6%AC%A1%E5%B0%9D%E8%AF%95"><span class="toc-text">09　回到开头的 100 次尝试</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E6%BA%90%E7%A0%81%E9%98%85%E8%AF%BB%E8%B7%AF%E7%BA%BF"><span class="toc-text">源码阅读路线</span></a></li></ol></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>

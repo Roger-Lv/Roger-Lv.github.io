@@ -1,0 +1,665 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>从 NVIDIA_DRIVER_CAPABILITIES 到 mount(2)：一个环境变量如何把驱动库带进容器 | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="只给容器多配一个 video，编码库怎么就出现了？从 OCI 配置追到 mount(2)，再比较 legacy 与 CDI 两条驱动注入路径。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="从 NVIDIA_DRIVER_CAPABILITIES 到 mount(2)：一个环境变量如何把驱动库带进容器">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/23/2026-12-23-nvidia-driver-capabilities-from-oci-to-mount/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="只给容器多配一个 video，编码库怎么就出现了？从 OCI 配置追到 mount(2)，再比较 legacy 与 CDI 两条驱动注入路径。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-23T07:20:03.000Z">
+<meta property="article:modified_time" content="2026-12-23T07:20:23.594Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Linux">
+<meta property="article:tag" content="NVIDIA">
+<meta property="article:tag" content="OCI">
+<meta property="article:tag" content="源码分析">
+<meta property="article:tag" content="容器运行时">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "从 NVIDIA_DRIVER_CAPABILITIES 到 mount(2)：一个环境变量如何把驱动库带进容器",
+  "url": "https://roger-lv.github.io/2026/12/23/2026-12-23-nvidia-driver-capabilities-from-oci-to-mount/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-23T07:20:03.000Z",
+  "dateModified": "2026-12-23T07:20:23.594Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/23/2026-12-23-nvidia-driver-capabilities-from-oci-to-mount/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '从 NVIDIA_DRIVER_CAPABILITIES 到 mount(2)：一个环境变量如何把驱动库带进容器',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">414</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">552</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">从 NVIDIA_DRIVER_CAPABILITIES 到 mount(2)：一个环境变量如何把驱动库带进容器</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-subject" style="font-size:min(1em,5.15vw)"><span class="technical-term">从 NVIDIA_<wbr>DRIVER_<wbr>CAPABILITIES</span> <span class="technical-term">到 mount(2)</span><span class="title-stop">：</span></span><span class="title-deck">一个环境变量如何把驱动库带进容器</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-23T07:20:03.000Z" title="Published 2026-12-23 15:20:03">2026-12-23</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p><strong>GPU 容器源码笔记 · 2026-12-23</strong></p>
+<p>假设我们在一台 GPU 服务器上，用相同的镜像创建两个容器，给它们分配同一张卡。两份启动配置只有一个词的差别。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># A</span></span><br><span class="line">NVIDIA_DRIVER_CAPABILITIES=compute,utility</span><br><span class="line"></span><br><span class="line"><span class="comment"># B</span></span><br><span class="line">NVIDIA_DRIVER_CAPABILITIES=compute,utility,video</span><br></pre></td></tr></table></figure>
+<p>在传统 NVIDIA Runtime 的 legacy 模式下，如果宿主机安装了匹配的编码驱动，镜像本身也没有捆绑这些库，B 通常会多出一个文件，比如 <code>libnvidia-encode.so.550.90.07</code>。</p>
+<p><strong>谁把 <code>video</code> 这个单词翻译成了文件名？谁知道文件应该放到哪个目录？为什么同一组配置换个运行时，两边却都能看到这个文件？</strong></p>
+<p><a href="/2026/12/23/2026-12-23-gpu-container-driver-mounts-and-debugging/">上一篇</a>从“CUDA 能用，Vulkan 却失败”讲到了怎么检查挂载。这次我们追踪一个文件的来历。先读 NVIDIA Container Toolkit 的 Go 代码，再进入 libnvidia-container 的 C 代码，最后看 Linux 的 <code>setns(2)</code> 和 <code>mount(2)</code>。文末有一个不用 GPU 就能复现的源码实验。</p>
+<blockquote>
+<p><strong>阅读范围</strong>　本文固定在 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/tree/v1.20.0">NVIDIA Container Toolkit v1.20.0</a> 和 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/tree/v1.20.0">libnvidia-container v1.20.0</a>，以 Linux x86-64 独立显卡为例。正文先走 <strong>legacy</strong> 分支，因为它能完整展示从字符串到系统调用的过程。第 6 节单独讲 <strong>JIT-CDI 与原生 CDI</strong>。源码链接均固定到对应标签，摘录中用省略号跳过无关分支，伪代码另行标明。</p>
+</blockquote>
+<h2 id="1-环境变量在哪个时刻生效">1. 环境变量在哪个时刻生效</h2>
+<p>先把容器启动过程分成两个时刻。</p>
+<ul>
+<li><strong>创建容器时</strong>，运行时准备进程要使用的文件系统、设备和命名空间。NVIDIA 组件可以在这里读取配置，给容器补上驱动文件。</li>
+<li><strong>执行应用时</strong>，程序从已经准备好的文件系统里加载库。此时再改环境变量，先前的创建过程不会重跑。</li>
+</ul>
+<p>以 Docker 为例，下面两条命令都可以让新进程打印出含 <code>video</code> 的值，但它们发生在不同阶段。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 在已注册 nvidia 运行时的测试机上，创建一个新容器</span></span><br><span class="line">docker run --<span class="built_in">rm</span> --runtime=nvidia \</span><br><span class="line">  -e NVIDIA_VISIBLE_DEVICES=0 \</span><br><span class="line">  -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,video \</span><br><span class="line">  ubuntu:24.04 <span class="built_in">printenv</span> NVIDIA_DRIVER_CAPABILITIES</span><br><span class="line"></span><br><span class="line"><span class="comment"># 在另一个已运行的容器 sim 中，只给新进程设置环境变量</span></span><br><span class="line">docker <span class="built_in">exec</span> -e NVIDIA_DRIVER_CAPABILITIES=compute,utility,video \</span><br><span class="line">  sim <span class="built_in">printenv</span> NVIDIA_DRIVER_CAPABILITIES</span><br></pre></td></tr></table></figure>
+<p>这里 <code>--runtime=nvidia</code> 选择 NVIDIA 的运行时入口。节点采用哪种注入模式还要看运行时配置。<code>NVIDIA_VISIBLE_DEVICES=0</code> 选择设备，<code>NVIDIA_DRIVER_CAPABILITIES</code> 描述需要的驱动功能。两者各自回答一个问题。</p>
+<p>真正解释时间差的代码在 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/internal/runtime/runtime_factory.go#L33-L66">runtime_factory.go</a>。<code>newNVIDIAContainerRuntime()</code> 发现命令不包含 <code>create</code> 时，直接返回底层运行时。只有进入创建路径，才会加载和修改 OCI 运行时配置。Docker 的 <a target="_blank" rel="noopener" href="https://docs.docker.com/reference/cli/docker/container/exec/#env">exec 文档</a> 也明确了 <code>-e</code> 只作用于本次新进程。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;镜像 ENV、docker run -e 或 Pod env&quot;] --&gt; B[&quot;创建配置中的 process.env&quot;]
+    B --&gt; C[&quot;NVIDIA Runtime 处理 create&quot;]
+    C --&gt; D[&quot;按选定模式准备设备与挂载&quot;]
+    D --&gt; E[&quot;容器已有的文件系统视图&quot;]
+    E --&gt; F[&quot;应用启动并加载驱动库&quot;]
+    G[&quot;docker exec -e&quot;] --&gt; H[&quot;另一个进程的环境变量&quot;]
+    E --&gt; I[&quot;新进程使用已有挂载&quot;]
+    H --&gt; I</pre></div>
+<p>同理，把 <code>export NVIDIA_DRIVER_CAPABILITIES=all</code> 放到镜像的 <code>ENTRYPOINT</code> 脚本里，也已经晚了。放到 Dockerfile 的 <code>ENV</code>、<code>docker run -e</code> 或 Pod 的 <code>env</code> 中，才有机会让创建阶段的组件读到。</p>
+<h2 id="2-业务进程都没启动，Hook-怎么读到它的环境变量">2. 业务进程都没启动，Hook 怎么读到它的环境变量</h2>
+<p>答案藏在两个不同的输入里。一个来自运行时通过标准输入发来的<strong>容器状态</strong>，另一个来自磁盘上的<strong>容器配置</strong>。</p>
+<h3 id="2-1-先准备好配置，再运行-Hook">2.1 先准备好配置，再运行 Hook</h3>
+<p>OCI 是一套描述容器如何创建和运行的规范。运行时使用的配置目录叫 bundle，里面有 <code>config.json</code>。下面省略了与示例无关的字段。</p>
+<figure class="highlight json"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br></pre></td><td class="code"><pre><span class="line"><span class="punctuation">&#123;</span></span><br><span class="line">  <span class="attr">&quot;root&quot;</span><span class="punctuation">:</span> <span class="punctuation">&#123;</span> <span class="attr">&quot;path&quot;</span><span class="punctuation">:</span> <span class="string">&quot;rootfs&quot;</span> <span class="punctuation">&#125;</span><span class="punctuation">,</span></span><br><span class="line">  <span class="attr">&quot;process&quot;</span><span class="punctuation">:</span> <span class="punctuation">&#123;</span></span><br><span class="line">    <span class="attr">&quot;args&quot;</span><span class="punctuation">:</span> <span class="punctuation">[</span><span class="string">&quot;/app/recorder&quot;</span><span class="punctuation">]</span><span class="punctuation">,</span></span><br><span class="line">    <span class="attr">&quot;env&quot;</span><span class="punctuation">:</span> <span class="punctuation">[</span></span><br><span class="line">      <span class="string">&quot;NVIDIA_VISIBLE_DEVICES=0&quot;</span><span class="punctuation">,</span></span><br><span class="line">      <span class="string">&quot;NVIDIA_DRIVER_CAPABILITIES=compute,utility,video&quot;</span></span><br><span class="line">    <span class="punctuation">]</span></span><br><span class="line">  <span class="punctuation">&#125;</span></span><br><span class="line"><span class="punctuation">&#125;</span></span><br></pre></td></tr></table></figure>
+<p>在 NVIDIA Runtime 的 legacy 分支，<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/internal/modifier/stable.go#L48-L72">stableRuntimeModifier.Modify()</a> 检查是否已有 NVIDIA 的 <code>prestart</code> Hook。缺少时，它会向 OCI 配置登记这个辅助程序。之后 <code>runc</code> 按配置创建容器。</p>
+<p><a target="_blank" rel="noopener" href="https://github.com/opencontainers/runtime-spec/blob/main/config.md#posix-platform-hooks">OCI 规范</a>给出了重要的时序。运行 <code>prestart</code> 时，容器的命名空间已经创建，应用程序还没有执行。Hook 从运行时一侧启动，可以拿到目标进程的 PID。规范已经将该 Hook 标记为弃用，这里描述的是仍使用它的 legacy 实现。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant N as NVIDIA Runtime
+    participant R as runc
+    participant H as NVIDIA Hook
+    participant C as NVIDIA CLI
+    participant P as 容器初始进程
+    N-&gt;&gt;R: 交付带 prestart 的 OCI 配置
+    R-&gt;&gt;P: 建立命名空间并等待
+    R-&gt;&gt;H: 在标准输入传入状态
+    H-&gt;&gt;H: 读取 bundle 下的 config.json
+    H-&gt;&gt;C: exec 替换当前程序
+    C-&gt;&gt;C: 进入挂载命名空间并准备驱动
+    C--&gt;&gt;R: 返回退出状态
+    R-&gt;&gt;P: 完成后续启动，执行应用</pre></div>
+<p>图中将 <code>create</code> 和后续 <code>start</code> 合并展示。Hook 和 CLI 之间的 <code>exec</code> 会用 CLI 程序替换当前进程映像，图里分两列是为了看清职责。</p>
+<h3 id="2-2-两个输入如何汇合">2.2 两个输入如何汇合</h3>
+<p>假设运行时传给 Hook 的状态包含这些字段。路径和 PID 都是示例。</p>
+<figure class="highlight json"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="punctuation">&#123;</span></span><br><span class="line">  <span class="attr">&quot;pid&quot;</span><span class="punctuation">:</span> <span class="number">23456</span><span class="punctuation">,</span></span><br><span class="line">  <span class="attr">&quot;bundle&quot;</span><span class="punctuation">:</span> <span class="string">&quot;/run/example/bundle&quot;</span></span><br><span class="line"><span class="punctuation">&#125;</span></span><br></pre></td></tr></table></figure>
+<p>打开 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/cmd/nvidia-container-runtime-hook/container_config.go#L219-L264">container_config.go 的 getContainerConfig()</a>，按下面这段代码读就能抓住主线。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 原码节选，省略错误处理、路径兼容和其他选项</span></span><br><span class="line">d := json.NewDecoder(os.Stdin)</span><br><span class="line"><span class="comment">// ... d.Decode(&amp;h) 后取出 h.Bundle</span></span><br><span class="line">s := loadSpec(path.Join(b, <span class="string">&quot;config.json&quot;</span>))</span><br><span class="line"><span class="comment">// ... 构造镜像配置时传入</span></span><br><span class="line">image.WithEnv(s.Process.Env)</span><br></pre></td></tr></table></figure>
+<table>
+<thead>
+<tr>
+<th>Hook 要回答的问题</th>
+<th>从哪里拿到</th>
+<th>这个例子中的值</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>目标进程是谁</td>
+<td>状态中的 <code>pid</code></td>
+<td><code>23456</code></td>
+</tr>
+<tr>
+<td>到哪里取配置</td>
+<td>状态中的 <code>bundle</code></td>
+<td><code>/run/example/bundle/config.json</code></td>
+</tr>
+<tr>
+<td>容器根目录在哪里</td>
+<td>配置中的 <code>root.path</code></td>
+<td>相对 bundle 的 <code>rootfs</code></td>
+</tr>
+<tr>
+<td>容器请求哪些驱动组件</td>
+<td>配置中的 <code>process.env</code></td>
+<td><code>compute,utility,video</code></td>
+</tr>
+</tbody>
+</table>
+<p>常见的误解是以为 Hook 直接对自己的进程执行 <code>getenv()</code>，或去读业务程序的 <code>/proc/.../environ</code>。源码里传入 <code>image.WithEnv()</code> 的值来自 <strong>OCI 配置的 <code>process.env</code></strong>。业务程序甚至还没有机会执行第一行代码。</p>
+<h3 id="2-3-默认值、显式值和错误值">2.3 默认值、显式值和错误值</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/cmd/nvidia-container-runtime-hook/container_config.go#L177-L215">同一文件中的 getNvidiaConfig()</a> 先解析设备请求。如果解析得到的设备列表为空，它直接返回，后面不会仅靠 capabilities 把一张 GPU 分配进来。</p>
+<p>接着看 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/cmd/nvidia-container-runtime-hook/container_config.go#L151-L175">getDriverCapabilities()</a>。把运行时允许的能力记作 <code>supported</code>，用户显式给出的集合记作 <code>requested</code>，可以把这个函数读成下面的伪代码。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">起点 = supported 与默认集合 {compute, utility} 的交集</span><br><span class="line">若变量未声明，且镜像符合旧版 CUDA 镜像规则：返回 supported</span><br><span class="line">若变量不存在或值为空：返回起点</span><br><span class="line">若请求 all：返回 supported</span><br><span class="line">若请求中存在不支持的项：报错</span><br><span class="line">其余情况：返回 supported 与 requested 的交集</span><br></pre></td></tr></table></figure>
+<p>这里有两个容易忽略的细节。</p>
+<ol>
+<li>显式传 <code>video</code> 会替换默认集合。后面 C 层仍可能为它选入计算库，第 3 节会看到原因。</li>
+<li><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/internal/config/image/cuda_image.go#L98-L105">旧版 CUDA 镜像判定</a>看的是 <code>CUDA_VERSION</code> 有值且 <code>NVIDIA_REQUIRE_CUDA</code> 为空。它和运行时的 <code>legacy</code> 模式是两个不同维度。变量“未声明”和“声明为空”在这个兼容分支里结果也不同。</li>
+</ol>
+<h3 id="2-4-Go-代码如何把请求交给-C-程序">2.4 Go 代码如何把请求交给 C 程序</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/cmd/nvidia-container-runtime-hook/capabilities.go#L7-L26">capabilityToCLI()</a> 将单个能力翻译成 CLI 参数。<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/cmd/nvidia-container-runtime-hook/main.go#L115-L155">doPrestart()</a> 组装参数，最后调用 <code>syscall.Exec</code>。</p>
+<p>例如，前面的配置可以近似还原成下面的参数列表。这里省略了日志、动态链接器等选项，<strong>用于读源码，无需手工执行</strong>。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">nvidia-container-cli configure</span><br><span class="line">    --device=0</span><br><span class="line">    --compute --utility --video</span><br><span class="line">    --pid=23456</span><br><span class="line">    /run/example/bundle/rootfs</span><br></pre></td></tr></table></figure>
+<p>现在有三类信息到达了 CLI。<code>--video</code> 参与决定哪些文件需要挂载，<code>--pid</code> 用来定位哪一套挂载视图需要改变，最后的 <code>rootfs</code> 参数决定目标文件应该落在哪里。</p>
+<h2 id="3-从一个单词到一个具体的文件名">3. 从一个单词到一个具体的文件名</h2>
+<p>切换到 C 仓库。这里有两个独立的数据来源。一边是容器请求的能力，另一边是节点上实际安装的文件。它们在 <code>mount_files()</code> 里汇合。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    subgraph Request[&quot;容器想要什么&quot;]
+        A[&quot;CLI 参数 --video&quot;] --&gt; B[&quot;查 container_opts 表&quot;]
+        B --&gt; C[&quot;合并到 cnt 的 flags&quot;]
+    end
+    subgraph Installed[&quot;驱动目录里有什么&quot;]
+        D[&quot;驱动库名称表&quot;] --&gt; E[&quot;查源端动态链接器缓存&quot;]
+        E --&gt; F[&quot;校验版本，得到候选路径&quot;]
+    end
+    C --&gt; G{&quot;候选文件名与标志匹配？&quot;}
+    F --&gt; G
+    G --&gt;|&quot;否&quot;| H[&quot;跳过此文件&quot;]
+    G --&gt;|&quot;是&quot;| I[&quot;构造挂载源路径和目标路径&quot;]</pre></div>
+<h3 id="3-1-容器请求变成位标志">3.1 容器请求变成位标志</h3>
+<p>在 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/cli/configure.c#L109-L128">configure.c</a> 中，CLI 处理 <code>--video</code> 时会把 <code>video</code> 加入 <code>container_flags</code>。随后 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_container.c#L221-L259">nvc_container_new()</a> 调用 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/options.c#L14-L44">options_parse()</a>，查表并用按位或 <code>|</code> 合并每一项对应的标志。</p>
+<p>最有意思的是 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/options.h#L58-L98">src/options.h 里的 container_opts 表</a>。下面只保留和本文有关的映射。</p>
+<table>
+<thead>
+<tr>
+<th>传给 CLI 的参数</th>
+<th>选中的内部标志</th>
+<th>含义</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--utility</code></td>
+<td><code>OPT_UTILITY_BINS</code> 和 <code>OPT_UTILITY_LIBS</code></td>
+<td>管理工具和管理库</td>
+</tr>
+<tr>
+<td><code>--compute</code></td>
+<td><code>OPT_COMPUTE_BINS</code> 和 <code>OPT_COMPUTE_LIBS</code></td>
+<td>计算相关程序和库</td>
+</tr>
+<tr>
+<td><code>--video</code></td>
+<td><code>OPT_VIDEO_LIBS</code> 和 <code>OPT_COMPUTE_LIBS</code></td>
+<td>视频库与计算库</td>
+</tr>
+<tr>
+<td><code>--graphics</code></td>
+<td><code>OPT_GRAPHICS_LIBS</code></td>
+<td>图形库</td>
+</tr>
+<tr>
+<td><code>--display</code></td>
+<td><code>OPT_DISPLAY</code> 和 <code>OPT_GRAPHICS_LIBS</code></td>
+<td>显示相关功能和图形库</td>
+</tr>
+</tbody>
+</table>
+<p>以 <code>video</code> 为例，计算库标志位为 <code>1 &lt;&lt; 6</code>，视频库标志位为 <code>1 &lt;&lt; 8</code>，都是在一个整数里用单独一位记录“是否启用”。合并后是 <code>0x0040 | 0x0100 = 0x0140</code>。之后只需做一次按位与 <code>&amp;</code>，就能判断某一位有没有被选中。</p>
+<p>这可以解释一句看似矛盾的话。<strong>显式写 <code>video</code> 替换了默认的能力集合，但 C 层仍会选中计算库。</strong> 前者发生在 Go 层，决定发出哪些参数。后者发生在 C 层，决定每个参数要带上哪些依赖。只写 <code>video</code> 并没有选中 <code>OPT_UTILITY_BINS</code>，因此不能由此推断容器会得到 <code>nvidia-smi</code>。</p>
+<h3 id="3-2-从节点上找出候选文件">3.2 从节点上找出候选文件</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_info.c#L60-L141">库名表</a> 中写的是 <code>libnvidia-encode.so</code> 这样的名称前缀。磁盘上的真实文件可能叫 <code>libnvidia-encode.so.550.90.07</code>。版本号由节点上的驱动决定。</p>
+<p>在这里追三个函数就够了。</p>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_info.c#L390-L411">lookup_libraries()</a> 合并需要查找的库名，包括计算、视频、图形等类别。这时得到的是候选名字。</li>
+<li><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_info.c#L210-L244">find_library_paths()</a> 读取驱动根目录下的动态链接器缓存，按架构查找相应路径。常规宿主机安装时，驱动根目录通常为 <code>/</code>。</li>
+<li><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_info.c#L144-L183">select_libraries()</a> 对发现的文件做进一步筛选，包括检查真实库名的驱动版本后缀。</li>
+</ol>
+<p>因此，工具日志中出现 <code>selecting ...libnvidia-encode.so...</code>，只能说明候选发现阶段选中了它。后面还有一次面向具体容器的判断。</p>
+<h3 id="3-3-哪些候选文件会被跳过">3.3 哪些候选文件会被跳过</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_mount.c#L127-L145">这里是 mount_files() 的循环</a>。下面直接摘出决定“跳过还是继续”的三行。</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">file = basename(paths[i]);</span><br><span class="line"><span class="keyword">if</span> (!match_binary_flags(file, cnt-&gt;flags) &amp;&amp; !match_library_flags(file, cnt-&gt;flags))</span><br><span class="line">        <span class="keyword">continue</span>;</span><br></pre></td></tr></table></figure>
+<p><code>basename()</code> 去掉目录，只保留文件名。两次匹配都失败才跳过。对于 <code>libnvidia-encode.so.550.90.07</code>，关键判断在 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_info.c#L776-L794">match_library_flags()</a>，可以简化成下面的伪代码。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">如果 flags 中包含 OPT_VIDEO_LIBS</span><br><span class="line">并且文件名以 video_libs 表中的某个前缀开头</span><br><span class="line">    允许这个候选文件进入后续挂载流程</span><br></pre></td></tr></table></figure>
+<p>于是，A 和 B 两个容器即使共用一份候选清单，也能得到不同的结果。</p>
+<table>
+<thead>
+<tr>
+<th>假设源端已经找到的文件</th>
+<th>A · <code>compute,utility</code></th>
+<th>B · <code>compute,utility,video</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>nvidia-smi</code></td>
+<td>选中</td>
+<td>选中</td>
+</tr>
+<tr>
+<td><code>libcuda.so.550.90.07</code></td>
+<td>选中</td>
+<td>选中</td>
+</tr>
+<tr>
+<td><code>libnvidia-encode.so.550.90.07</code></td>
+<td>跳过</td>
+<td>选中</td>
+</tr>
+<tr>
+<td><code>libGLX_nvidia.so.550.90.07</code></td>
+<td>跳过</td>
+<td>跳过</td>
+</tr>
+</tbody>
+</table>
+<p>这张表只预测本次 legacy 筛选会选择什么。镜像自带的文件、额外的卷挂载和其他组件添加的文件仍可能出现在最终容器里。</p>
+<h2 id="4-追踪一次绑定挂载，文件到底放在哪里">4. 追踪一次绑定挂载，文件到底放在哪里</h2>
+<p>现在只跟着 B 容器里的编码库往下走。先看 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/cli/configure.c#L410-L472">CLI 的 configure 主流程</a>。它依次调用驱动挂载、逐卡设备挂载和目标容器的链接器缓存更新。把调用关系与 Linux 对象放在一起看，就能解释为什么前面需要同时传进 PID 和 rootfs。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    subgraph Host[&quot;运行时一侧&quot;]
+        A[&quot;目标 PID 23456&quot;] --&gt; B[&quot;&#x2F;proc&#x2F;23456&#x2F;ns&#x2F;mnt&quot;]
+        C[&quot;驱动根目录和候选路径&quot;] --&gt; D[&quot;源文件 src&quot;]
+        E[&quot;rootfs 和容器库目录&quot;] --&gt; F[&quot;目标路径 dst&quot;]
+    end
+    B --&gt; G[&quot;setns 加入目标挂载命名空间&quot;]
+    G --&gt; H[&quot;在目标视图中执行绑定挂载&quot;]
+    D --&gt; H
+    F --&gt; H
+    subgraph Container[&quot;业务进程最终看到的视图&quot;]
+        H --&gt; I[&quot;带版本号的驱动库文件&quot;]
+        I --&gt; J[&quot;链接与动态链接器缓存&quot;]
+        J --&gt; K[&quot;应用请求 libnvidia-encode.so.1&quot;]
+    end</pre></div>
+<h3 id="4-1-PID-决定修改谁的挂载表">4.1 PID 决定修改谁的挂载表</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_container.c#L50-L59">find_namespace_path()</a> 使用目标 PID 拼出命名空间路径。对于 Hook 传入 PID 的普通受管容器，可以把接下来的 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_mount.c#L693-L709">nvc_driver_mount()</a> 和 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/utils.c#L336-L354">ns_enter()</a> 理解成下面两行。</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 示意代码，省略错误处理和文件描述符清理</span></span><br><span class="line"><span class="type">int</span> fd = open(<span class="string">&quot;/proc/23456/ns/mnt&quot;</span>, O_RDONLY);</span><br><span class="line">setns(fd, CLONE_NEWNS);</span><br></pre></td></tr></table></figure>
+<p>这里 <code>CLONE_NEWNS</code> 表示挂载命名空间类型。传给 <code>setns</code> 时，执行调用的线程加入文件描述符指向的已有命名空间。随后发出的挂载操作就能作用于目标挂载视图。</p>
+<p>还有一个很容易混淆的细节。<strong>加入挂载命名空间与切换进程根目录是两件事。</strong> 这也解释了为什么程序还要保留 <code>rootfs</code>，并专门计算目标路径。挂载完成后，库会<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_mount.c#L798-L810">切回原来的挂载命名空间</a>。</p>
+<h3 id="4-2-rootfs-决定文件在容器里的落点">4.2 rootfs 决定文件在容器里的落点</h3>
+<p>假设宿主机驱动文件在 <code>/usr/lib64</code>，容器采用 Debian 系 x86-64 文件布局。源码在 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_container.c#L150-L180">copy_config()</a> 检查容器根目录下的 <code>/etc/debian_version</code>，并按<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/common.h#L22-L37">架构常量</a>选择默认库目录。实际部署还可以指定其他目录。</p>
+<table>
+<thead>
+<tr>
+<th>视角</th>
+<th>本例对应的路径</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>源端真实文件</td>
+<td><code>/usr/lib64/libnvidia-encode.so.550.90.07</code></td>
+</tr>
+<tr>
+<td>示例容器根目录</td>
+<td><code>/run/example/bundle/rootfs</code></td>
+</tr>
+<tr>
+<td>容器内选定的库目录</td>
+<td><code>/usr/lib/x86_64-linux-gnu</code></td>
+</tr>
+<tr>
+<td>挂载时解析出的目标路径示意</td>
+<td><code>/run/example/bundle/rootfs/usr/lib/x86_64-linux-gnu/libnvidia-encode.so.550.90.07</code></td>
+</tr>
+<tr>
+<td>应用看见的文件</td>
+<td><code>/usr/lib/x86_64-linux-gnu/libnvidia-encode.so.550.90.07</code></td>
+</tr>
+</tbody>
+</table>
+<p>表中的路径用于演示映射关系。实际代码会解析根目录和符号链接。关键是它保留了源文件的基本名，同时按照<strong>目标容器的目录布局</strong>选择落点。宿主机和容器里的绝对路径可以不同。</p>
+<h3 id="4-3-为什么-mount-要调用两次">4.3 为什么 mount 要调用两次</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_mount.c#L69-L101">mount_in_root() 与 mount_with_flags()</a> 会解析目标路径，准备挂载点，再分两步操作。下面用标准系统调用写成等价示意，实际项目通过 <code>xmount</code> 封装错误处理。</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 第一步，将同一个源文件绑定到目标路径</span></span><br><span class="line">mount(src, dst, <span class="literal">NULL</span>, MS_BIND, <span class="literal">NULL</span>);</span><br><span class="line"></span><br><span class="line"><span class="comment">// 第二步，给这个绑定挂载设置属性</span></span><br><span class="line">mount(<span class="literal">NULL</span>, dst, <span class="literal">NULL</span>,</span><br><span class="line">      MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NODEV | MS_NOSUID,</span><br><span class="line">      <span class="literal">NULL</span>);</span><br></pre></td></tr></table></figure>
+<ul>
+<li>第一次建立路径映射。应用读目标文件时访问同一份底层内容，镜像无需额外打包一份驱动库。</li>
+<li>第二次设置这个挂载点的属性。<code>MS_RDONLY</code> 使它在该挂载点只读，<code>MS_NODEV</code> 和 <code>MS_NOSUID</code> 限制设备文件和特殊权限位的解释。这些是这里挂载<strong>普通库文件</strong>时使用的标志。</li>
+</ul>
+<p>如果原镜像的目标位置已经有文件，挂载会遮住它。于是同一个镜像，带 GPU 启动和无 GPU 启动时，同一路径可能读到不同内容。可对照 Linux <a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man2/mount.2.html">mount(2)</a> 中的 bind 和 remount 语义。</p>
+<h3 id="4-4-库文件、设备节点、链接器缓存各做一件事">4.4 库文件、设备节点、链接器缓存各做一件事</h3>
+<p><strong>库文件</strong>携带用户态驱动代码。<strong>设备节点</strong>给进程提供访问内核驱动的入口。<strong>动态链接器缓存</strong>帮助程序按名字找到磁盘上的库。它们各有独立的处理步骤。</p>
+<p>例如，挂载的真实文件名带完整驱动版本，程序请求的通常是 <code>libnvidia-encode.so.1</code>。在常见 glibc 环境中，<code>ldconfig</code> 可以根据共享库中的 SONAME（库向外声明的兼容名称）维护相应的链接和缓存。源码还有<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_mount.c#L541-L562">针对部分特殊库名的补链逻辑</a>，例如为使用 <code>libcuda.so</code> 这个名字的程序准备链接。</p>
+<p>回头看第 3 节，能发现一次容器创建中出现了两份容易混淆的缓存。</p>
+<table>
+<thead>
+<tr>
+<th>发生阶段</th>
+<th>缓存属于谁</th>
+<th>目的</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_info.c#L210-L244">发现候选库</a></td>
+<td>源端驱动环境</td>
+<td>找到可提供的实际文件</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_ldcache.c#L462-L500">更新链接器缓存</a></td>
+<td>目标容器</td>
+<td>让容器内的程序能按库名查找文件</td>
+</tr>
+</tbody>
+</table>
+<p>设备则另走一路。<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_mount.c#L594-L616">device_mount_native()</a> 根据配置准备具体 GPU 的设备节点，并在启用设备访问控制时配置相应规则。<code>/dev/nvidia0</code> 是字符设备，不能照搬普通库文件的 <code>MS_NODEV</code> 挂载标志。<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/libnvidia-container/blob/v1.20.0/src/nvc_mount.c#L210-L240">mount_device()</a> 中还会核对设备号。</p>
+<h3 id="4-5-怎样验证容器和宿主机读的是同一个文件">4.5 怎样验证容器和宿主机读的是同一个文件</h3>
+<p>可以利用 Linux 文件系统的一个性质。在同一内核下，普通文件的文件系统设备号 <code>st_dev</code> 和 inode 编号 <code>st_ino</code> 放在一起，可以用来判断两个路径是否指向同一个底层文件。只比较文件大小、文件名或者文件内容，无法区分绑定挂载和复制。</p>
+<p>假设 Docker 容器 <code>sim</code> 已在本机运行，沿用第 4.2 节的示例布局。先把两个路径换成节点上的<strong>真实版本文件</strong>，再在宿主机执行。这里的 <code>jq</code> 用来取出容器初始进程在宿主机上的 PID。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br></pre></td><td class="code"><pre><span class="line">container=sim</span><br><span class="line">src=/usr/lib64/libnvidia-encode.so.550.90.07</span><br><span class="line">dst=/usr/lib/x86_64-linux-gnu/libnvidia-encode.so.550.90.07</span><br><span class="line">pid=$(docker inspect <span class="string">&quot;<span class="variable">$container</span>&quot;</span> | jq -er <span class="string">&#x27;.[0].State.Pid | select(. &gt; 0)&#x27;</span>)</span><br><span class="line"></span><br><span class="line"><span class="keyword">if</span> [ -n <span class="string">&quot;<span class="variable">$pid</span>&quot;</span> ]; <span class="keyword">then</span></span><br><span class="line">    <span class="built_in">sudo</span> <span class="built_in">stat</span> -Lc <span class="string">&#x27;dev=%d inode=%i path=%n&#x27;</span> <span class="string">&quot;<span class="variable">$src</span>&quot;</span> <span class="string">&quot;/proc/<span class="variable">$pid</span>/root<span class="variable">$dst</span>&quot;</span></span><br><span class="line">    <span class="built_in">sudo</span> awk -v path=<span class="string">&quot;<span class="variable">$dst</span>&quot;</span> <span class="string">&#x27;$5 == path &#123;print $4, $5, $6&#125;&#x27;</span> <span class="string">&quot;/proc/<span class="variable">$pid</span>/mountinfo&quot;</span></span><br><span class="line"><span class="keyword">fi</span></span><br></pre></td></tr></table></figure>
+<p><a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man5/proc_pid_root.5.html"><code>/proc/$pid/root</code></a> 给出目标进程看到的文件系统视图。<code>stat -L</code> 跟随链接，<code>%d</code> 和 <code>%i</code> 分别输出文件系统设备号和 inode。这里的设备号与显卡设备号无关。</p>
+<p>若两行的 <code>dev</code> 和 <code>inode</code> 都相同，且挂载表第 5 列正好是 <code>dst</code>，就同时看到了<strong>同一个底层文件</strong>和<strong>独立的目标挂载点</strong>。如果只有前者成立，也可能是目录级挂载或其他路径别名。若两者不同，先检查两端是否选中了同一份驱动文件、容器是否已经重启，或有无其他挂载覆盖了目标路径。</p>
+<h2 id="5-graphics-的两条路径，分别处理图形库和配置文件">5. graphics 的两条路径，分别处理图形库和配置文件</h2>
+<p>假设我们接下来要解释 <code>/etc/vulkan/icd.d/nvidia_icd.json</code> 的来源。只在 <code>video_libs</code> 旁边的 <code>graphics_libs</code> 表中找这个文件，会一无所获。它是一份让 Vulkan 加载器发现厂商驱动的 JSON 清单，来源与 <code>.so</code> 文件不同。</p>
+<p>在<strong>使用 NVIDIA Runtime 包装器的 legacy 路径</strong>上，<code>graphics</code> 会被两处代码消费。下面画的是职责分工。时间上，Go 包装器修改 OCI 配置在前，prestart Hook 执行在后。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;OCI process.env 含 graphics&quot;] --&gt; B[&quot;NVIDIA Runtime 的 Go 修改器&quot;]
+    B --&gt; C[&quot;检查设备请求与图形能力&quot;]
+    C --&gt; D[&quot;查找 Vulkan 清单、图形配置和 DRM 节点&quot;]
+    D --&gt; E[&quot;加入 OCI 的挂载或设备配置&quot;]
+    A --&gt; F[&quot;prestart Hook 再读 OCI 配置&quot;]
+    F --&gt; G[&quot;CLI 接收 --graphics&quot;]
+    G --&gt; H[&quot;C 层筛选图形库&quot;]
+    H --&gt; I[&quot;挂载 libGLX_nvidia 等文件&quot;]
+    E --&gt; J[&quot;容器获得清单和图形库&quot;]
+    I --&gt; J</pre></div>
+<h3 id="5-1-跟踪一份-JSON-清单">5.1 跟踪一份 JSON 清单</h3>
+<p>按下面的次序打开三个 Go 文件。</p>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/internal/modifier/graphics.go#L27-L76">internal/modifier/graphics.go</a> 中的 <code>requiresGraphicsModifier()</code> 检查有没有设备请求，以及是否请求了 <code>graphics</code> 或 <code>display</code>。满足条件后，<code>newGraphicsModifier()</code> 会组合图形挂载与 DRM 设备发现逻辑。</li>
+<li><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/internal/discover/graphics.go#L51-L110">internal/discover/graphics.go</a> 中的 <code>newVulkanConfigsDiscover()</code> 搜索 <code>vulkan/icd.d/nvidia_icd.json</code> 等候选相对路径，也处理部分发行版带架构名的文件。该发现器把容器目标根目录设为 <code>/etc</code>。</li>
+<li><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/internal/discover/mounts-to-container-path.go#L43-L78">mounts-to-container-path.go</a> 选取找到的源文件，将目标根目录和相对路径拼起来。没有找到候选文件时，这段代码会记录提示并继续查找其他项。</li>
+</ol>
+<p>举个例子，若发现器在宿主机 <code>/usr/share</code> 下找到了清单，生成的挂载可以近似表示为下面这条 OCI 配置。</p>
+<figure class="highlight json"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="punctuation">&#123;</span></span><br><span class="line">  <span class="attr">&quot;source&quot;</span><span class="punctuation">:</span> <span class="string">&quot;/usr/share/vulkan/icd.d/nvidia_icd.json&quot;</span><span class="punctuation">,</span></span><br><span class="line">  <span class="attr">&quot;destination&quot;</span><span class="punctuation">:</span> <span class="string">&quot;/etc/vulkan/icd.d/nvidia_icd.json&quot;</span><span class="punctuation">,</span></span><br><span class="line">  <span class="attr">&quot;type&quot;</span><span class="punctuation">:</span> <span class="string">&quot;bind&quot;</span><span class="punctuation">,</span></span><br><span class="line">  <span class="attr">&quot;options&quot;</span><span class="punctuation">:</span> <span class="punctuation">[</span><span class="string">&quot;ro&quot;</span><span class="punctuation">,</span> <span class="string">&quot;nosuid&quot;</span><span class="punctuation">,</span> <span class="string">&quot;nodev&quot;</span><span class="punctuation">,</span> <span class="string">&quot;rbind&quot;</span><span class="punctuation">,</span> <span class="string">&quot;rprivate&quot;</span><span class="punctuation">]</span></span><br><span class="line"><span class="punctuation">&#125;</span></span><br></pre></td></tr></table></figure>
+<p>这也解释了为什么检查 <code>config.json</code> 的 <code>mounts</code> 时，可能看见 Vulkan JSON，却找不到每一条由 CLI 在 prestart 阶段直接执行的库挂载。前者在运行前写进了配置，后者要到运行期间才能从实际挂载表中观察到。</p>
+<h3 id="5-2-一个空格能让两处判断不一致">5.2 一个空格能让两处判断不一致</h3>
+<p>下面两种写法，肉眼看起来差别很小。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">compute,utility,graphics</span><br><span class="line">compute,utility, graphics</span><br></pre></td></tr></table></figure>
+<p>对比 v1.20.0 的两个函数就能发现问题。</p>
+<table>
+<thead>
+<tr>
+<th>读取位置</th>
+<th>对逗号后空格的处理</th>
+<th>第二行中的最后一项</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Hook 使用的 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/internal/config/image/capabilities.go#L50-L63">NewDriverCapabilities()</a></td>
+<td>分割后执行 <code>strings.TrimSpace</code></td>
+<td><code>&quot;graphics&quot;</code></td>
+</tr>
+<tr>
+<td>图形修改器使用的 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/internal/config/image/cuda_image.go#L181-L191">GetDriverCapabilities()</a></td>
+<td>分割后直接用原字符串当键</td>
+<td><code>&quot; graphics&quot;</code></td>
+</tr>
+</tbody>
+</table>
+<p>如果原字符串未经其他组件清理就传到了这两处，Hook 能识别 <code>graphics</code>，而图形修改器按精确名称查询 <code>graphics</code> 时可能匹配失败。于是库筛选通过，额外图形配置却可能缺失。</p>
+<p>这是对<strong>指定版本、指定调用路径</strong>的源码推导。真实容器还有镜像自带文件等其他来源。实际写配置时直接用 <code>compute,utility,graphics</code>，逗号两侧都不加空格。</p>
+<h2 id="6-为什么在另一台机器上，删掉-video-也能找到编码库">6. 为什么在另一台机器上，删掉 video 也能找到编码库</h2>
+<p>到目前为止，所有按 <code>OPT_VIDEO_LIBS</code> 筛选文件的分析，都以进入 legacy 的 <code>nvidia-container-cli configure</code> 路径为前提。要把这个结论用于一台真实机器，首先要确认它走了哪条路。</p>
+<p>从 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/1.18.0/release-notes.html">Toolkit 1.18.0</a> 起，NVIDIA Runtime 调整了默认模式。在本文分析的 v1.20.0 中，<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/internal/info/auto.go#L87-L135">自动选择逻辑</a> 会考虑设备名和平台。普通 NVML 平台使用 NVIDIA Runtime、<code>mode = &quot;auto&quot;</code> 且请求普通 GPU 编号时，通常进入 JIT-CDI。已经使用完整 CDI 设备名的请求，还可能进入读取现有规格的 CDI 路径。</p>
+<p>CDI（Container Device Interface）用一份设备规格描述容器需要增加的设备节点、挂载、环境变量和 Hook。其中 <code>containerEdits</code> 可以理解成一组要应用到 OCI 配置上的修改。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;GPU 设备请求&quot;] --&gt; B{&quot;哪个组件处理请求？&quot;}
+    B --&gt;|&quot;NVIDIA Runtime&quot;| C{&quot;运行模式&quot;}
+    C --&gt;|&quot;legacy&quot;| D[&quot;登记 NVIDIA prestart Hook&quot;]
+    D --&gt; E[&quot;CLI 按能力标志逐个筛选文件&quot;]
+    C --&gt;|&quot;jit-cdi&quot;| F[&quot;内存里生成 CDI 规格&quot;]
+    C --&gt;|&quot;cdi&quot;| G[&quot;按设备名查已有规格&quot;]
+    B --&gt;|&quot;容器引擎原生 CDI&quot;| G
+    F --&gt; H[&quot;合并 containerEdits&quot;]
+    G --&gt; H
+    H --&gt; I[&quot;低层运行时应用 OCI 配置&quot;]
+    E --&gt; J[&quot;最终挂载视图&quot;]
+    I --&gt; J</pre></div>
+<h3 id="6-1-源码里的分岔点">6.1 源码里的分岔点</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/internal/modifier/mode.go#L10-L35">internal/modifier/mode.go</a> 很短，却比从头搜索环境变量名更能解释差别。<code>supportedModifierTypes()</code> 对 CDI 和 JIT-CDI 选择移除旧 NVIDIA Hook 的修改器及当前模式的修改器。legacy 分支才会单独选择上一节讲的图形修改器，再登记传统 Hook。</p>
+<p>沿着 JIT-CDI 往下读，还能找到以下实现。</p>
+<table>
+<thead>
+<tr>
+<th>源码位置</th>
+<th>这一层在做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/internal/modifier/cdi.go#L175-L224">newAutomaticCDISpecModifier()</a></td>
+<td>根据请求的设备生成内存规格，并把结果交给 CDI 修改器</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/pkg/nvcdi/lib-nvml.go#L36-L44">GetCommonEdits()</a></td>
+<td>准备多个 GPU 可以共用的配置</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/pkg/nvcdi/common-nvml.go#L25-L49">newCommonNVMLDiscoverer()</a></td>
+<td>组合控制设备、图形挂载、驱动文件和应用配置 Hook</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/pkg/nvcdi/driver-nvml.go#L289-L308">getVersionLibs()</a></td>
+<td>其中一组库按 <code>*.so.&lt;驱动版本&gt;</code> 查找</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.20.0/internal/edits/edits.go#L66-L109">FromDiscoverer()</a></td>
+<td>将发现的设备、环境变量、挂载和 Hook 转成 <code>containerEdits</code></td>
+</tr>
+</tbody>
+</table>
+<p>回到开篇的编码库。<code>libnvidia-encode.so.550.90.07</code> 既符合传统路径中视频库的文件名前缀，又可能符合 CDI 路径中版本后缀的匹配规则。两条路径选到同一个文件，依据却不同。</p>
+<p><strong>在上面这条 v1.20.0 NVML JIT-CDI 路径中，不能用 legacy 的 <code>match_library_flags()</code> 预测最终文件集合。</strong> 即使没有显式写 <code>video</code>，版本匹配的编码库也可能被共同发现。在原生 CDI 下，设备规格可能早在容器创建之前就已经生成了。环境变量即使出现在业务进程中，也不能据此认定它参与了清单筛选。</p>
+<h3 id="6-2-判断当前节点走哪条路">6.2 判断当前节点走哪条路</h3>
+<p>在运行容器的节点上，可以先做三项只读检查。路径以常规软件包安装为例。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">nvidia-ctk --version</span><br><span class="line">grep -A 10 <span class="string">&#x27;^\[nvidia-container-runtime\]&#x27;</span> /etc/nvidia-container-runtime/config.toml</span><br><span class="line">nvidia-ctk cdi list</span><br></pre></td></tr></table></figure>
+<p>把这三项看成线索即可。<code>auto</code> 是选择策略，<code>cdi list</code> 反映持久化规格。JIT-CDI 可以在内存中生成规格，单凭磁盘上存在或缺少某份 YAML 都不能确定某个容器实际使用了它。</p>
+<p>若节点已经启用了 NVIDIA Runtime 的日志，在同一次创建记录中查找 <code>Auto-detected mode as</code> 或 <code>Using requested mode</code>。前者来自自动选择，后者对应显式配置。引擎直接处理原生 CDI 时，也可能完全绕过 NVIDIA Runtime 包装器。</p>
+<p>对于容器平台开发者，还有一个设计上的直接结论。<strong>不要把 <code>NVIDIA_DRIVER_CAPABILITIES</code> 当成跨运行时的设备隔离策略。</strong> 哪些设备被分配、哪些设备允许打开、哪些文件进入容器，分别需要在各自的配置和运行结果里核实。</p>
+<h2 id="7-动手实验：没有-GPU，也能跑一遍-NVIDIA-的文件筛选代码">7. 动手实验：没有 GPU，也能跑一遍 NVIDIA 的文件筛选代码</h2>
+<p>如果只想验证哪一类文件会被选中，完全可以先把驱动发现和实际挂载拿掉。给筛选函数提供四个假设已经找到的候选文件名，再观察结果。</p>
+<p>我在没有 NVIDIA 设备的 Linux 环境中，使用 GCC 14.2 从 v1.20.0 源文件提取选项表、文件名前缀表和原始匹配函数，编译了一个小程序。下面是四次运行的实际输出。左边的十六进制数只包含传给小程序的能力标志。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">0x1860  nvidia-smi  libcuda.so.550.90.07</span><br><span class="line">0x1960  nvidia-smi  libcuda.so.550.90.07  libnvidia-encode.so.550.90.07</span><br><span class="line">0x0140  libcuda.so.550.90.07  libnvidia-encode.so.550.90.07</span><br><span class="line">0x0200  libGLX_nvidia.so.550.90.07</span><br></pre></td></tr></table></figure>
+<p>四行依次对应 <code>compute utility</code>、<code>compute utility video</code>、<code>video</code>、<code>graphics</code>。这里故意传独立的参数，因为实验从 C 层的能力名开始，跳过了 Go Hook 对逗号分隔字符串的解析。</p>
+<ul>
+<li>前两行相差的标志位是 <code>0x0100</code>。<code>compute</code> 已经带上了计算库，新增 <code>video</code> 时只有视频库这一位从 0 变为 1。</li>
+<li>第三行单独传 <code>video</code>，仍能选中 <code>libcuda.so</code>，但没有 <code>nvidia-smi</code>。这正是 <code>options.h</code> 中复合标志的效果。</li>
+<li>最后一行只在四个候选中选中了 <code>libGLX_nvidia.so</code>。实验并未运行 Go 图形修改器，所以这里无法观察 Vulkan JSON 的挂载。</li>
+</ul>
+<h3 id="复现方法">复现方法</h3>
+<p>需要 Git、支持 C11 的 C 编译器和常用 Linux 命令。用一个新目录检出指定版本。已有该版本源码时，直接进入仓库根目录即可。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">git <span class="built_in">clone</span> --depth 1 --branch v1.20.0 \</span><br><span class="line">  https://github.com/NVIDIA/libnvidia-container.git</span><br><span class="line"><span class="built_in">cd</span> libnvidia-container</span><br></pre></td></tr></table></figure>
+<p>以下脚本按<strong>固定版本的行号</strong>抽取代码片段，因此请勿直接切换到其他标签运行。它保留 NVIDIA 的 <code>match_binary_flags()</code> 和 <code>match_library_flags()</code>，自己写了一个小入口来查表、合并有效选项并打印结果。所有候选文件名都是字符串，脚本不访问 GPU、不请求挂载权限，也不会修改系统驱动。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br><span class="line">23</span><br><span class="line">24</span><br><span class="line">25</span><br><span class="line">26</span><br><span class="line">27</span><br><span class="line">28</span><br><span class="line">29</span><br><span class="line">30</span><br><span class="line">31</span><br><span class="line">32</span><br><span class="line">33</span><br><span class="line">34</span><br><span class="line">35</span><br><span class="line">36</span><br><span class="line">37</span><br><span class="line">38</span><br><span class="line">39</span><br><span class="line">40</span><br><span class="line">41</span><br><span class="line">42</span><br><span class="line">43</span><br><span class="line">44</span><br><span class="line">45</span><br><span class="line">46</span><br><span class="line">47</span><br></pre></td><td class="code"><pre><span class="line">(</span><br><span class="line"><span class="built_in">set</span> -eu</span><br><span class="line"><span class="built_in">test</span> -f src/options.h</span><br><span class="line">work=$(<span class="built_in">mktemp</span> -d)</span><br><span class="line"><span class="built_in">trap</span> <span class="string">&#x27;rm -f &quot;$work/probe.c&quot; &quot;$work/probe&quot;; rmdir &quot;$work&quot;&#x27;</span> EXIT</span><br><span class="line"></span><br><span class="line">&#123;</span><br><span class="line">    <span class="built_in">cat</span> &lt;&lt;<span class="string">&#x27;C&#x27;</span></span><br><span class="line"><span class="comment">#include &lt;stdbool.h&gt;</span></span><br><span class="line"><span class="comment">#include &lt;stdint.h&gt;</span></span><br><span class="line"><span class="comment">#include &lt;stdio.h&gt;</span></span><br><span class="line"><span class="comment">#include &lt;string.h&gt;</span></span><br><span class="line"><span class="comment">#define nitems(x) (sizeof(x) / sizeof((x)[0]))</span></span><br><span class="line">C</span><br><span class="line">    sed -n <span class="string">&#x27;12,15p;59,98p&#x27;</span> src/options.h</span><br><span class="line">    sed -n <span class="string">&#x27;140,144p;152,156p;174,182p&#x27;</span> src/utils.c</span><br><span class="line">    sed -n <span class="string">&#x27;60,141p;766,794p&#x27;</span> src/nvc_info.c</span><br><span class="line">    <span class="built_in">cat</span> &lt;&lt;<span class="string">&#x27;C&#x27;</span></span><br><span class="line">int main(int argc, char **argv) &#123;</span><br><span class="line">    int32_t flags = 0;</span><br><span class="line">    <span class="keyword">for</span> (int a = 1; a &lt; argc; a++) &#123;</span><br><span class="line">        size_t i = 0;</span><br><span class="line">        <span class="keyword">while</span> (i &lt; nitems(container_opts) &amp;&amp;</span><br><span class="line">               strcmp(argv[a], container_opts[i].name) != 0) i++;</span><br><span class="line">        <span class="keyword">if</span> (i == nitems(container_opts)) <span class="built_in">return</span> 2;</span><br><span class="line">        flags |= container_opts[i].value;</span><br><span class="line">    &#125;</span><br><span class="line">    <span class="built_in">printf</span>(<span class="string">&quot;0x%04x&quot;</span>, (unsigned)flags);</span><br><span class="line">    const char *files[] = &#123;<span class="string">&quot;nvidia-smi&quot;</span>, <span class="string">&quot;libcuda.so.550.90.07&quot;</span>,</span><br><span class="line">        <span class="string">&quot;libnvidia-encode.so.550.90.07&quot;</span>, <span class="string">&quot;libGLX_nvidia.so.550.90.07&quot;</span>&#125;;</span><br><span class="line">    <span class="keyword">for</span> (size_t i = 0; i &lt; nitems(files); i++) &#123;</span><br><span class="line">        <span class="keyword">if</span> (match_binary_flags(files[i], flags) ||</span><br><span class="line">            match_library_flags(files[i], flags))</span><br><span class="line">            <span class="built_in">printf</span>(<span class="string">&quot;  %s&quot;</span>, files[i]);</span><br><span class="line">    &#125;</span><br><span class="line">    puts(<span class="string">&quot;&quot;</span>);</span><br><span class="line">    <span class="built_in">return</span> 0;</span><br><span class="line">&#125;</span><br><span class="line">C</span><br><span class="line">&#125; &gt; <span class="string">&quot;<span class="variable">$work</span>/probe.c&quot;</span></span><br><span class="line"></span><br><span class="line">cc -std=c11 <span class="string">&quot;<span class="variable">$work</span>/probe.c&quot;</span> -o <span class="string">&quot;<span class="variable">$work</span>/probe&quot;</span></span><br><span class="line"><span class="string">&quot;<span class="variable">$work</span>/probe&quot;</span> compute utility</span><br><span class="line"><span class="string">&quot;<span class="variable">$work</span>/probe&quot;</span> compute utility video</span><br><span class="line"><span class="string">&quot;<span class="variable">$work</span>/probe&quot;</span> video</span><br><span class="line"><span class="string">&quot;<span class="variable">$work</span>/probe&quot;</span> graphics</span><br><span class="line">)</span><br></pre></td></tr></table></figure>
+<p>这组实验验证的是“候选文件能否通过能力筛选”。它没有验证源端文件是否存在、挂载是否成功、应用能否初始化 GPU。将这些问题拆开，就能用普通开发机先验证其中一段真实代码。</p>
+<h2 id="8-回到最初的那个文件">8. 回到最初的那个文件</h2>
+<p>再看到 <code>libnvidia-encode.so.1</code> 时，可以沿着下面这条路径解释它的来源。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;运行时选择了哪条路径？&quot;] --&gt;|&quot;legacy&quot;| B[&quot;请求中有 video 吗？&quot;]
+    B --&gt; C[&quot;源端是否发现了匹配版本的编码库？&quot;]
+    C --&gt; D[&quot;文件名前缀和能力位是否同时命中？&quot;]
+    A --&gt;|&quot;CDI&quot;| E[&quot;最终设备规格是否包含编码库挂载？&quot;]
+    D --&gt; F[&quot;目标路径上是否真的出现了挂载？&quot;]
+    E --&gt; F
+    F --&gt; G[&quot;程序能否通过 .so.1 找到实际文件？&quot;]</pre></div>
+<p>对开篇的 A、B 两个容器，legacy 下最关键的差别发生在 <code>mount_files()</code> 的那条 <code>continue</code>。两边都可能已经找到了同一个源文件，一边跳过它，另一边继续执行绑定挂载。换到 CDI 路径，同一个文件还可能由设备规格直接提供。</p>
+<p><strong>理解这个环境变量，最有用的办法是找到读取它的程序、读取发生的时刻，以及读取结果具体改变了什么。</strong> 这三个问题也能解释为什么容器里打印出了正确的值，挂载却没有发生变化。</p>
+<h3 id="延伸阅读">延伸阅读</h3>
+<ul>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/1.20.0/docker-specialized.html">NVIDIA Container Toolkit 1.20.0 · 设备选择与驱动能力</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/1.20.0/cdi-support.html">NVIDIA Container Toolkit 1.20.0 · CDI 与 JIT-CDI</a></li>
+<li><a target="_blank" rel="noopener" href="https://github.com/opencontainers/runtime-spec/blob/main/runtime.md#lifecycle">OCI Runtime Specification · 容器生命周期</a></li>
+<li><a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man2/setns.2.html">Linux setns(2) · 加入既有命名空间</a></li>
+<li><a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man8/ldconfig.8.html">Linux ldconfig(8) · 链接与缓存</a></li>
+</ul>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/23/2026-12-23-nvidia-driver-capabilities-from-oci-to-mount/">https://roger-lv.github.io/2026/12/23/2026-12-23-nvidia-driver-capabilities-from-oci-to-mount/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Linux/">Linux</a><a class="post-meta__tags" href="/tags/NVIDIA/">NVIDIA</a><a class="post-meta__tags" href="/tags/OCI/">OCI</a><a class="post-meta__tags" href="/tags/%E6%BA%90%E7%A0%81%E5%88%86%E6%9E%90/">源码分析</a><a class="post-meta__tags" href="/tags/%E5%AE%B9%E5%99%A8%E8%BF%90%E8%A1%8C%E6%97%B6/">容器运行时</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/23/2026-12-23-gpu-container-driver-mounts-and-debugging/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">为什么 PyTorch 能用 GPU，Isaac Sim 却启动失败？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/11/27/2026-11-27-runc-microvm-kernel-isolation/"><time class="post-index-label" datetime="2026-11-26T16:00:00.000Z">2026-11-27</time><span class="post-index-title">从 runc 到 microVM：容器里的内核失守后，宿主机为什么还能守住？</span></a></li><li><a class="post-index-row" href="/2026/12/23/2026-12-23-gpu-container-driver-mounts-and-debugging/"><time class="post-index-label" datetime="2026-12-23T07:20:02.000Z">2026-12-23</time><span class="post-index-title">为什么 PyTorch 能用 GPU，Isaac Sim 却启动失败？</span></a></li><li><a class="post-index-row" href="/2024/07/19/2024-07-19-Linux%E7%B3%BB%E7%BB%9F%E4%B8%AD%E5%8D%B8%E8%BD%BDanaconda/"><time class="post-index-label" datetime="2024-07-18T16:00:00.000Z">2024-07-19</time><span class="post-index-title">Linux系统中卸载anaconda</span></a></li><li><a class="post-index-row" href="/2025/09/01/2025-09-01-Linux-%E4%BA%91%E6%9C%8D%E5%8A%A1%E5%99%A8%E6%A0%B9%E5%88%86%E5%8C%BA%E6%89%A9%E5%AE%B9%E6%B5%81%E7%A8%8B(ext4-%E7%A4%BA%E4%BE%8B)/"><time class="post-index-label" datetime="2025-08-31T16:00:00.000Z">2025-09-01</time><span class="post-index-title">Linux 云服务器根分区扩容流程(ext4 示例)</span></a></li><li><a class="post-index-row" href="/2025/09/15/2025-09-15-%E5%A6%82%E4%BD%95%E9%80%9A%E8%BF%87Pod%E8%BF%9B%E5%85%A5%E5%88%B0%E5%AE%BF%E4%B8%BB%E6%9C%BA%EF%BC%9F/"><time class="post-index-label" datetime="2025-09-14T16:00:00.000Z">2025-09-15</time><span class="post-index-title">如何通过Pod进入到宿主机?</span></a></li><li><a class="post-index-row" href="/2025/09/15/2025-09-15-k8s-informer%E9%80%9A%E4%BF%97%E6%98%93%E6%87%82%E8%AF%A6%E8%A7%A3/"><time class="post-index-label" datetime="2025-09-14T16:00:00.000Z">2025-09-15</time><span class="post-index-title">k8s informer通俗易懂详解</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E7%8E%AF%E5%A2%83%E5%8F%98%E9%87%8F%E5%9C%A8%E5%93%AA%E4%B8%AA%E6%97%B6%E5%88%BB%E7%94%9F%E6%95%88"><span class="toc-text">1. 环境变量在哪个时刻生效</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E4%B8%9A%E5%8A%A1%E8%BF%9B%E7%A8%8B%E9%83%BD%E6%B2%A1%E5%90%AF%E5%8A%A8%EF%BC%8CHook-%E6%80%8E%E4%B9%88%E8%AF%BB%E5%88%B0%E5%AE%83%E7%9A%84%E7%8E%AF%E5%A2%83%E5%8F%98%E9%87%8F"><span class="toc-text">2. 业务进程都没启动，Hook 怎么读到它的环境变量</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E5%85%88%E5%87%86%E5%A4%87%E5%A5%BD%E9%85%8D%E7%BD%AE%EF%BC%8C%E5%86%8D%E8%BF%90%E8%A1%8C-Hook"><span class="toc-text">2.1 先准备好配置，再运行 Hook</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E4%B8%A4%E4%B8%AA%E8%BE%93%E5%85%A5%E5%A6%82%E4%BD%95%E6%B1%87%E5%90%88"><span class="toc-text">2.2 两个输入如何汇合</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-3-%E9%BB%98%E8%AE%A4%E5%80%BC%E3%80%81%E6%98%BE%E5%BC%8F%E5%80%BC%E5%92%8C%E9%94%99%E8%AF%AF%E5%80%BC"><span class="toc-text">2.3 默认值、显式值和错误值</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-4-Go-%E4%BB%A3%E7%A0%81%E5%A6%82%E4%BD%95%E6%8A%8A%E8%AF%B7%E6%B1%82%E4%BA%A4%E7%BB%99-C-%E7%A8%8B%E5%BA%8F"><span class="toc-text">2.4 Go 代码如何把请求交给 C 程序</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E4%BB%8E%E4%B8%80%E4%B8%AA%E5%8D%95%E8%AF%8D%E5%88%B0%E4%B8%80%E4%B8%AA%E5%85%B7%E4%BD%93%E7%9A%84%E6%96%87%E4%BB%B6%E5%90%8D"><span class="toc-text">3. 从一个单词到一个具体的文件名</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E5%AE%B9%E5%99%A8%E8%AF%B7%E6%B1%82%E5%8F%98%E6%88%90%E4%BD%8D%E6%A0%87%E5%BF%97"><span class="toc-text">3.1 容器请求变成位标志</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-%E4%BB%8E%E8%8A%82%E7%82%B9%E4%B8%8A%E6%89%BE%E5%87%BA%E5%80%99%E9%80%89%E6%96%87%E4%BB%B6"><span class="toc-text">3.2 从节点上找出候选文件</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-3-%E5%93%AA%E4%BA%9B%E5%80%99%E9%80%89%E6%96%87%E4%BB%B6%E4%BC%9A%E8%A2%AB%E8%B7%B3%E8%BF%87"><span class="toc-text">3.3 哪些候选文件会被跳过</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E8%BF%BD%E8%B8%AA%E4%B8%80%E6%AC%A1%E7%BB%91%E5%AE%9A%E6%8C%82%E8%BD%BD%EF%BC%8C%E6%96%87%E4%BB%B6%E5%88%B0%E5%BA%95%E6%94%BE%E5%9C%A8%E5%93%AA%E9%87%8C"><span class="toc-text">4. 追踪一次绑定挂载，文件到底放在哪里</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-PID-%E5%86%B3%E5%AE%9A%E4%BF%AE%E6%94%B9%E8%B0%81%E7%9A%84%E6%8C%82%E8%BD%BD%E8%A1%A8"><span class="toc-text">4.1 PID 决定修改谁的挂载表</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-rootfs-%E5%86%B3%E5%AE%9A%E6%96%87%E4%BB%B6%E5%9C%A8%E5%AE%B9%E5%99%A8%E9%87%8C%E7%9A%84%E8%90%BD%E7%82%B9"><span class="toc-text">4.2 rootfs 决定文件在容器里的落点</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-3-%E4%B8%BA%E4%BB%80%E4%B9%88-mount-%E8%A6%81%E8%B0%83%E7%94%A8%E4%B8%A4%E6%AC%A1"><span class="toc-text">4.3 为什么 mount 要调用两次</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-4-%E5%BA%93%E6%96%87%E4%BB%B6%E3%80%81%E8%AE%BE%E5%A4%87%E8%8A%82%E7%82%B9%E3%80%81%E9%93%BE%E6%8E%A5%E5%99%A8%E7%BC%93%E5%AD%98%E5%90%84%E5%81%9A%E4%B8%80%E4%BB%B6%E4%BA%8B"><span class="toc-text">4.4 库文件、设备节点、链接器缓存各做一件事</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-5-%E6%80%8E%E6%A0%B7%E9%AA%8C%E8%AF%81%E5%AE%B9%E5%99%A8%E5%92%8C%E5%AE%BF%E4%B8%BB%E6%9C%BA%E8%AF%BB%E7%9A%84%E6%98%AF%E5%90%8C%E4%B8%80%E4%B8%AA%E6%96%87%E4%BB%B6"><span class="toc-text">4.5 怎样验证容器和宿主机读的是同一个文件</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-graphics-%E7%9A%84%E4%B8%A4%E6%9D%A1%E8%B7%AF%E5%BE%84%EF%BC%8C%E5%88%86%E5%88%AB%E5%A4%84%E7%90%86%E5%9B%BE%E5%BD%A2%E5%BA%93%E5%92%8C%E9%85%8D%E7%BD%AE%E6%96%87%E4%BB%B6"><span class="toc-text">5. graphics 的两条路径，分别处理图形库和配置文件</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E8%B7%9F%E8%B8%AA%E4%B8%80%E4%BB%BD-JSON-%E6%B8%85%E5%8D%95"><span class="toc-text">5.1 跟踪一份 JSON 清单</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E4%B8%80%E4%B8%AA%E7%A9%BA%E6%A0%BC%E8%83%BD%E8%AE%A9%E4%B8%A4%E5%A4%84%E5%88%A4%E6%96%AD%E4%B8%8D%E4%B8%80%E8%87%B4"><span class="toc-text">5.2 一个空格能让两处判断不一致</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%9C%A8%E5%8F%A6%E4%B8%80%E5%8F%B0%E6%9C%BA%E5%99%A8%E4%B8%8A%EF%BC%8C%E5%88%A0%E6%8E%89-video-%E4%B9%9F%E8%83%BD%E6%89%BE%E5%88%B0%E7%BC%96%E7%A0%81%E5%BA%93"><span class="toc-text">6. 为什么在另一台机器上，删掉 video 也能找到编码库</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-%E6%BA%90%E7%A0%81%E9%87%8C%E7%9A%84%E5%88%86%E5%B2%94%E7%82%B9"><span class="toc-text">6.1 源码里的分岔点</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-%E5%88%A4%E6%96%AD%E5%BD%93%E5%89%8D%E8%8A%82%E7%82%B9%E8%B5%B0%E5%93%AA%E6%9D%A1%E8%B7%AF"><span class="toc-text">6.2 判断当前节点走哪条路</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E5%8A%A8%E6%89%8B%E5%AE%9E%E9%AA%8C%EF%BC%9A%E6%B2%A1%E6%9C%89-GPU%EF%BC%8C%E4%B9%9F%E8%83%BD%E8%B7%91%E4%B8%80%E9%81%8D-NVIDIA-%E7%9A%84%E6%96%87%E4%BB%B6%E7%AD%9B%E9%80%89%E4%BB%A3%E7%A0%81"><span class="toc-text">7. 动手实验：没有 GPU，也能跑一遍 NVIDIA 的文件筛选代码</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%A4%8D%E7%8E%B0%E6%96%B9%E6%B3%95"><span class="toc-text">复现方法</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-%E5%9B%9E%E5%88%B0%E6%9C%80%E5%88%9D%E7%9A%84%E9%82%A3%E4%B8%AA%E6%96%87%E4%BB%B6"><span class="toc-text">8. 回到最初的那个文件</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%BB%B6%E4%BC%B8%E9%98%85%E8%AF%BB"><span class="toc-text">延伸阅读</span></a></li></ol></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>

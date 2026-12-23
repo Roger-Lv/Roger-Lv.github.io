@@ -1,0 +1,812 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>为什么 PyTorch 能用 GPU，Isaac Sim 却启动失败？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="同一个容器里，PyTorch 能用 GPU，Isaac Sim 却无法创建设备。沿着驱动挂载和 Vulkan 加载过程，逐步排查 Docker 与 Kubernetes 中的图形故障。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="为什么 PyTorch 能用 GPU，Isaac Sim 却启动失败？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/23/2026-12-23-gpu-container-driver-mounts-and-debugging/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="同一个容器里，PyTorch 能用 GPU，Isaac Sim 却无法创建设备。沿着驱动挂载和 Vulkan 加载过程，逐步排查 Docker 与 Kubernetes 中的图形故障。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-23T07:20:02.000Z">
+<meta property="article:modified_time" content="2026-12-23T07:23:01.989Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Linux">
+<meta property="article:tag" content="NVIDIA">
+<meta property="article:tag" content="容器">
+<meta property="article:tag" content="Kubernetes">
+<meta property="article:tag" content="IsaacSim">
+<meta property="article:tag" content="Vulkan">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "为什么 PyTorch 能用 GPU，Isaac Sim 却启动失败？",
+  "url": "https://roger-lv.github.io/2026/12/23/2026-12-23-gpu-container-driver-mounts-and-debugging/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-23T07:20:02.000Z",
+  "dateModified": "2026-12-23T07:23:01.989Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/23/2026-12-23-gpu-container-driver-mounts-and-debugging/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '为什么 PyTorch 能用 GPU，Isaac Sim 却启动失败？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/posts/ops-index.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">414</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">552</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">为什么 PyTorch 能用 GPU，Isaac Sim 却启动失败？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">为什么 PyTorch 能用 GPU，Isaac Sim 却启动失败？</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-23T07:20:02.000Z" title="Published 2026-12-23 15:20:02">2026-12-23</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%85%B7%E8%BA%AB%E6%99%BA%E8%83%BD/">Embodied AI</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p><strong>从一块 GPU 到一个容器，读懂 NVIDIA 驱动挂载、Vulkan 加载与 Docker / Kubernetes 排障。</strong><br>
+2026-12-23 · Linux · 容器 · 具身智能</p>
+<p>假设你接手了一个机器人仿真任务。训练容器里能查到 RTX 4090，PyTorch 在这张卡上做矩阵乘法也成功了。换成同一容器里的 Isaac Sim，程序却在创建渲染设备时退出。你试着关掉窗口，错误依旧。</p>
+<p>此时，最有用的下一条命令是 <strong>在报错的容器里执行 <code>vulkaninfo --summary</code>，看它能否枚举出那张 NVIDIA GPU</strong>。如果连这个工具都没有，先看第 5 节的备用方法。重新安装 PyTorch 很难解释这次故障。</p>
+<p>这篇文章用这个假设案例串起一次完整排查。文中的 FFmpeg 和 Vulkan 失败日志来自无 NVIDIA 设备的 Linux 环境，已单独标明。其余输出示例用于说明判断方法。</p>
+<blockquote>
+<p><strong>适用范围</strong>　以共享宿主机内核的 Linux 容器、NVIDIA 独立显卡和常规整卡分配为例。Kata 等带独立内核的虚拟机沙箱还要检查设备是否进入虚拟机，以及虚拟机内的驱动是否正常。本文不展开 GPU 直通、MIG 和 vGPU 的配置。</p>
+</blockquote>
+<h2 id="快速定位">快速定位</h2>
+<table class="ops-index">
+<thead>
+<tr>
+<th>你观察到的现象</th>
+<th>先在哪里查</th>
+<th>下一步</th>
+<th>章节</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Pod 一直 Pending，或还没创建容器</td>
+<td>管理机</td>
+<td><code>kubectl describe pod</code>，看调度和创建事件</td>
+<td><a aria-label="跳到第 8 章" href="#8-换成-Kubernetes，应该从哪一层查？">8</a></td>
+</tr>
+<tr>
+<td>节点能看到卡，容器里没有设备</td>
+<td>宿主机、目标容器</td>
+<td>核对实际 GPU 请求、设备节点和运行时</td>
+<td><a aria-label="跳到第 2 章" href="#2-容器里的驱动从哪里来？">2</a>、<a aria-label="跳到第 4 章" href="#4-在故障容器中，逐层找证据">4</a>、<a aria-label="跳到第 8 章" href="#8-换成-Kubernetes，应该从哪一层查？">8</a></td>
+</tr>
+<tr>
+<td><code>nvidia-smi</code> 成功，PyTorch 无法计算</td>
+<td>目标容器</td>
+<td>检查 PyTorch 构建、<code>libcuda.so.1</code> 和设备可见性</td>
+<td><a aria-label="跳到第 4 章" href="#4-在故障容器中，逐层找证据">4</a></td>
+</tr>
+<tr>
+<td>CUDA 正常，Vulkan 只列出 CPU 或找不到驱动</td>
+<td>目标容器</td>
+<td>检查 Loader、ICD 清单和清单指向的库</td>
+<td><a aria-label="跳到第 5 章" href="#5-CUDA-通过后，沿-Vulkan-的加载过程排查">5</a></td>
+</tr>
+<tr>
+<td>只在某个镜像里失败</td>
+<td>同一节点</td>
+<td>比较挂载、链接器搜索路径和实际加载的库</td>
+<td><a aria-label="跳到第 4 章" href="#4-在故障容器中，逐层找证据">4</a>、<a aria-label="跳到第 6 章" href="#6-Docker-对照实验，验证-graphics-到底有没有影响">6</a></td>
+</tr>
+<tr>
+<td>能渲染，却无法录屏</td>
+<td>目标容器</td>
+<td>先合成 30 帧，直接验证编码器</td>
+<td><a aria-label="跳到第 7 章" href="#7-能生成图像，为什么录不了视频？">7</a></td>
+</tr>
+<tr>
+<td>Vulkan 能看到 NVIDIA，Isaac Sim 仍失败</td>
+<td>目标容器</td>
+<td>核对 RTX 支持、所选设备、驱动版本和实际相机输出</td>
+<td><a aria-label="跳到第 9 章" href="#9-回到开头，怎样确认仿真真的修好了？">9</a></td>
+</tr>
+</tbody>
+</table>
+<h2 id="1-从机械臂抓杯子看-GPU-的分工">1. 从机械臂抓杯子看 GPU 的分工</h2>
+<p>想象机械臂面前有一个杯子。物理引擎知道杯子的位置和朝向，视觉模型却需要一张图片。要生成这张图片，渲染器要从虚拟相机的位置出发，计算哪些表面可见、光照如何落在杯子上，以及每个像素应该是什么颜色。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;机械臂执行动作&quot;] --&gt; B[&quot;物理引擎更新物体位姿&quot;]
+    B --&gt; C[&quot;RTX 渲染器生成相机画面&quot;]
+    C --&gt; D[&quot;RGB 或深度图&quot;]
+    D --&gt; E[&quot;策略模型推理&quot;]
+    E --&gt; F[&quot;下一步动作&quot;]
+    F --&gt; A
+    D --&gt;|&quot;可选：录制&quot;| G[&quot;NVENC 编码&quot;]
+    G --&gt; H[&quot;存储或推流&quot;]
+    H --&gt;|&quot;回放训练数据&quot;| I[&quot;NVDEC 解码&quot;]
+    I --&gt; J[&quot;图像预处理与训练&quot;]</pre></div>
+<p>图中有三个可以独立验证的步骤。生成图像叫<strong>渲染</strong>，把图像序列压成 H.264 码流叫<strong>编码</strong>，把码流还原成图像帧叫<strong>解码</strong>。模型直接读取显存里的相机图像时，可以完全跳过编码和解码。</p>
+<p><strong>Headless 表示不打开交互窗口。</strong> 只要视觉策略还需要虚拟相机，渲染器就得在屏幕之外生成图像，这叫离屏渲染。只读取关节角度、速度等状态的任务往往能省掉相机渲染，但框架本身可能仍会初始化图形后端。</p>
+<h3 id="一块卡上的硬件与软件接口">一块卡上的硬件与软件接口</h3>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    G[&quot;一块具备这些单元的 RTX GPU&quot;] --&gt; S[&quot;SM 流式多处理器&quot;]
+    G --&gt; R[&quot;RT Core&quot;]
+    G --&gt; V[&quot;视频编解码引擎&quot;]
+    G --&gt; M[&quot;显存&quot;]
+    S --&gt; C[&quot;通用算术与着色器计算&quot;]
+    S --&gt; T[&quot;Tensor Core 矩阵运算&quot;]
+    R --&gt; H[&quot;加速光线与场景求交&quot;]
+    V --&gt; EN[&quot;NVENC 编码&quot;]
+    V --&gt; DE[&quot;NVDEC 解码&quot;]
+    M --&gt; B[&quot;模型参数、纹理和图像帧&quot;]</pre></div>
+<p>这张图按功能分组。一次渲染可以同时用到 SM、RT Core 和显存。CUDA、Vulkan、OpenGL 是软件与 GPU 交互的方式，NVENC 和 NVDEC 则是专用硬件引擎。不同型号的 GPU 拥有的硬件单元也不同。</p>
+<table>
+<thead>
+<tr>
+<th>名称</th>
+<th>在仿真任务里承担什么工作</th>
+<th>一个典型调用方</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CUDA</td>
+<td>运行通用并行计算，例如模型推理、矩阵运算</td>
+<td>PyTorch</td>
+</tr>
+<tr>
+<td>Vulkan</td>
+<td>提交图形或计算命令，显式管理资源和同步</td>
+<td>Linux 上使用 Vulkan 的 RTX 渲染后端</td>
+</tr>
+<tr>
+<td>OpenGL</td>
+<td>通过另一套图形 API 绘制场景，驱动代管较多状态</td>
+<td>传统三维可视化应用</td>
+</tr>
+<tr>
+<td>NVENC / NVDEC</td>
+<td>压缩图像帧，或从压缩码流恢复图像帧</td>
+<td>FFmpeg、视频数据管线</td>
+</tr>
+<tr>
+<td>NVML（NVIDIA 管理库）</td>
+<td>查询显存、温度、进程和设备状态</td>
+<td><code>nvidia-smi</code>、监控程序</td>
+</tr>
+</tbody>
+</table>
+<h2 id="2-容器里的驱动从哪里来？">2. 容器里的驱动从哪里来？</h2>
+<p>先拆开三个容易混淆的名字。<strong>NVIDIA 驱动</strong>让进程能操作 GPU。<strong>CUDA Toolkit</strong> 提供开发 CUDA 程序用的编译器、头文件和库。<strong>NVIDIA Container Toolkit</strong> 帮助容器运行时把宿主机的 GPU 设备和驱动组件提供给容器。</p>
+<p>以普通 Linux 容器为例，容器进程与宿主机共用一个内核。进程有自己的文件系统视图，宿主机装好的驱动文件不会自动出现在容器的根目录里。要让应用用上显卡，需要把用户态库接到内核驱动上。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    subgraph App[&quot;容器进程及其能看到的文件&quot;]
+        P[&quot;PyTorch&quot;] --&gt; U[&quot;CUDA Runtime &#x2F; cuBLAS&quot;]
+        U --&gt; C[&quot;libcuda.so.1&quot;]
+        S[&quot;nvidia-smi&quot;] --&gt; N[&quot;libnvidia-ml.so.1&quot;]
+        I[&quot;Isaac Sim&quot;] --&gt; L[&quot;Vulkan Loader&quot;]
+        L --&gt;|&quot;读取 ICD 清单&quot;| D[&quot;NVIDIA 图形驱动库&quot;]
+        F[&quot;FFmpeg&quot;] --&gt; V[&quot;编解码驱动库&quot;]
+        C --&gt; X[&quot;设备节点与访问权限&quot;]
+        N --&gt; X
+        D --&gt; X
+        V --&gt; X
+    end
+    subgraph Host[&quot;宿主机内核与硬件&quot;]
+        K[&quot;NVIDIA 内核模块&quot;] --&gt; G[&quot;物理 GPU&quot;]
+    end
+    X --&gt;|&quot;打开设备并发出驱动请求&quot;| K</pre></div>
+<p>图中的四条路径共享底层设备，上半段却各有依赖。<code>nvidia-smi</code> 成功说明管理路径可用。即使图形驱动库完全缺失，管理路径仍可能正常。</p>
+<h3 id="2-1-谁负责提供哪些文件">2.1 谁负责提供哪些文件</h3>
+<table>
+<thead>
+<tr>
+<th>组件</th>
+<th>常见来源</th>
+<th>如何理解</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>nvidia</code>、<code>nvidia_uvm</code> 等内核模块</td>
+<td>宿主机内核</td>
+<td>负责真正的设备控制与内存管理</td>
+</tr>
+<tr>
+<td><code>/dev/nvidia0</code>、<code>/dev/nvidiactl</code>、<code>/dev/nvidia-uvm</code></td>
+<td>宿主机设备，由运行时开放</td>
+<td>进程通过这些字符设备与驱动通信，所需节点随任务而异</td>
+</tr>
+<tr>
+<td><code>libcuda.so.1</code>、<code>libnvidia-ml.so.1</code></td>
+<td>通常由宿主机驱动提供</td>
+<td>分别对应 CUDA Driver API 和 NVML</td>
+</tr>
+<tr>
+<td>NVIDIA 图形驱动库、Vulkan ICD 清单</td>
+<td>通常由宿主机驱动和运行时提供</td>
+<td>让 Vulkan 找到并加载厂商实现</td>
+</tr>
+<tr>
+<td><code>libnvidia-encode.so.1</code>、<code>libnvcuvid.so.1</code></td>
+<td>通常由宿主机驱动提供</td>
+<td>分别供硬件编码和硬件解码使用</td>
+</tr>
+<tr>
+<td>PyTorch、<code>libcudart</code>、cuBLAS、cuDNN</td>
+<td>镜像、软件包或应用自身</td>
+<td>由应用选择合适的用户态计算依赖</td>
+</tr>
+<tr>
+<td><code>libvulkan.so.1</code>、<code>vulkaninfo</code>、FFmpeg</td>
+<td>通常由镜像或应用提供</td>
+<td>分别是通用加载器、诊断工具和视频程序</td>
+</tr>
+</tbody>
+</table>
+<p>最容易看混的是 <code>libcuda</code> 和 <code>libcudart</code>。前者属于驱动，后者是 CUDA 运行时库。普通预编译的 PyTorch 程序通常不需要容器里有 <code>nvcc</code>。<code>nvidia-smi</code> 显示的 CUDA 版本描述驱动支持能力，不能据此认定镜像里安装了某个版本的 Toolkit。CUDA 前向兼容包等特殊部署也会影响实际加载的库，排障时以进程为准。</p>
+<h3 id="2-2-“挂载驱动”到底做了什么">2.2 “挂载驱动”到底做了什么</h3>
+<p>假设宿主机上有一个带版本号的真实文件 <code>libcuda.so.XXX.YY</code>。运行时可以通过<strong>绑定挂载</strong>（bind mount），把同一个文件放进容器进程可见的路径。Linux 在容器的挂载命名空间中建立这条映射，镜像层本身保持不变。</p>
+<p>容器启动时还需要完成三件事。</p>
+<ol>
+<li><strong>开放设备。</strong> 让容器看到分配给它的设备节点，并让设备访问规则和文件权限允许应用进程打开它们。只看到文件名无法证明进程有权使用设备。</li>
+<li><strong>准备文件。</strong> 提供驱动库、必要的工具、厂商清单等。具体实现可以挂载文件或目录，也可能生成配置。</li>
+<li><strong>让进程找到库。</strong> 创建必要的符号链接、更新动态链接器缓存等。应用请求 <code>libcuda.so.1</code> 时，链接器要能解析到真正的库。</li>
+</ol>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;宿主机驱动文件&quot;] --&gt;|&quot;绑定挂载&quot;| B[&quot;容器内带版本号的库&quot;]
+    C[&quot;符号链接与链接器缓存&quot;] --&gt; B
+    D[&quot;程序请求 libcuda.so.1&quot;] --&gt; E[&quot;动态链接器查找&quot;]
+    E --&gt; C
+    B --&gt; F[&quot;映射进应用进程&quot;]
+    F --&gt; G[&quot;打开获准访问的 GPU 设备&quot;]
+    G --&gt; H[&quot;宿主机内核驱动&quot;]</pre></div>
+<p>如果镜像中某个目录被另一处挂载覆盖，原来放在该目录的文件就会被遮住。反过来，应用自带的旧库也可能因为搜索路径靠前而被优先加载。<strong>文件存在、程序能加载、设备能工作，分别需要证据。</strong></p>
+<h2 id="3-容器启动时，谁负责把这些文件放进去？">3. 容器启动时，谁负责把这些文件放进去？</h2>
+<p>容器引擎会准备一份 OCI 运行时配置。把它理解为启动说明书即可，里面写着要执行的进程、文件系统挂载、设备、环境变量以及在特定阶段运行的辅助程序（hook）。NVIDIA 的工具可以通过不同途径补充这份配置。</p>
+<h3 id="3-1-传统方式与-CDI">3.1 传统方式与 CDI</h3>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    Q[&quot;Docker 或 kubelet 请求 GPU&quot;] --&gt; A{&quot;谁解释设备请求？&quot;}
+    A --&gt;|&quot;NVIDIA Runtime&quot;| B{&quot;采用哪种模式？&quot;}
+    B --&gt;|&quot;legacy&quot;| C[&quot;加入 prestart hook&quot;]
+    C --&gt; D[&quot;hook 调用 nvidia-container-cli&quot;]
+    D --&gt; E[&quot;准备设备、库及配置&quot;]
+    B --&gt;|&quot;JIT-CDI&quot;| F[&quot;按需生成内存中的 CDI 规格&quot;]
+    A --&gt;|&quot;原生 CDI 引擎&quot;| G[&quot;读取已有 CDI 规格文件&quot;]
+    F --&gt; H[&quot;将设备、挂载、hook 写入 OCI 配置&quot;]
+    G --&gt; H
+    H --&gt; I[&quot;低层运行时应用配置&quot;]
+    I --&gt; E
+    E --&gt; J[&quot;启动应用进程&quot;]</pre></div>
+<ul>
+<li><strong>传统 legacy 模式。</strong> 在典型的 NVIDIA Runtime 路径中，运行时为 OCI 配置加入预启动 hook，并补充部分挂载。低层运行时（例如 <code>runc</code>）在应用进程启动前执行 hook。它调用 <code>nvidia-container-cli</code>，由底层库完成相应的驱动配置。</li>
+<li><strong>原生 CDI。</strong> CDI 全称 Container Device Interface。设备厂商把“申请这张卡时需要做什么”写成规格文件，容器引擎按设备名读取。打开规格会看到 <code>deviceNodes</code>、<code>mounts</code>、<code>hooks</code> 等字段，它们描述如何修改 OCI 配置。</li>
+<li><strong>JIT-CDI。</strong> NVIDIA Runtime 在创建容器时按需生成一份内存中的 CDI 规格，再修改 OCI 配置。这个过程不依赖预先写好的那份设备清单。</li>
+</ul>
+<p>图中省略了其他入口，例如 NVIDIA Runtime 也能显式使用已有 CDI 规格。自 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/1.18.0/release-notes.html">NVIDIA Container Toolkit 1.18.0</a> 起，NVIDIA Runtime 的默认模式发生变化。常见支持 NVML 的 Linux 节点上，<code>auto</code> 可选择 JIT-CDI。仅凭 Docker 命令里出现 <code>--gpus</code>，不能确定节点实际走了哪条路径。</p>
+<p>这也解释了一个常见现象。进入容器后再执行 <code>export NVIDIA_DRIVER_CAPABILITIES=all</code>，只会影响当前 shell 及后续子进程的环境变量。<strong>容器创建阶段已经过去，之前缺失的挂载不会凭空出现。</strong> 需要更改注入配置时，应通过容器启动参数或工作负载模板创建新容器。</p>
+<h3 id="3-2-哪张卡、哪组库、进程选哪张卡">3.2 哪张卡、哪组库、进程选哪张卡</h3>
+<table>
+<thead>
+<tr>
+<th>配置位置</th>
+<th>回答的问题</th>
+<th>例子</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Docker / Kubernetes 资源请求</td>
+<td>为这个容器申请什么设备</td>
+<td><code>--gpus '&quot;device=0&quot;'</code>、<code>nvidia.com/gpu: 1</code></td>
+</tr>
+<tr>
+<td>NVIDIA Runtime 或 CDI</td>
+<td>把已选择的哪些设备提供给容器</td>
+<td><code>NVIDIA_VISIBLE_DEVICES=0</code>、CDI 名称 <code>nvidia.com/gpu=0</code></td>
+</tr>
+<tr>
+<td>按驱动能力筛选的 NVIDIA 注入路径</td>
+<td>要提供哪些驱动组件</td>
+<td><code>NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics</code></td>
+</tr>
+<tr>
+<td>应用进程</td>
+<td>CUDA 程序看见哪些设备、以什么顺序编号</td>
+<td><code>CUDA_VISIBLE_DEVICES=0</code></td>
+</tr>
+</tbody>
+</table>
+<p>宿主机上的 GPU 3 可能是容器中唯一的卡，于是程序把它叫作 <code>cuda:0</code>。跨环境对照优先看 UUID 或 PCI 总线地址。<code>CUDA_VISIBLE_DEVICES</code> 作用于 CUDA 枚举，不能用来判断 Vulkan 会选择哪张卡。</p>
+<h3 id="3-3-训练容器和仿真容器如何选择驱动组件">3.3 训练容器和仿真容器如何选择驱动组件</h3>
+<p>在按驱动能力筛选组件的路径中，<code>NVIDIA_DRIVER_CAPABILITIES</code> 未设置或为空时，文档给出的默认组合是 <code>compute,utility</code>。<strong>显式传值会替换默认组合</strong>，所以给训练容器增加图形能力时要保留原有项。</p>
+<table>
+<thead>
+<tr>
+<th>值</th>
+<th>需要的驱动功能</th>
+<th>常见用途</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>compute</code></td>
+<td>CUDA、OpenCL</td>
+<td>训练、推理</td>
+</tr>
+<tr>
+<td><code>utility</code></td>
+<td>NVML、<code>nvidia-smi</code></td>
+<td>查询和监控</td>
+</tr>
+<tr>
+<td><code>graphics</code></td>
+<td>Vulkan、OpenGL、EGL 图形驱动支持</td>
+<td>离屏渲染</td>
+</tr>
+<tr>
+<td><code>video</code></td>
+<td>NVIDIA 视频编解码驱动</td>
+<td>硬件录制、视频解码</td>
+</tr>
+<tr>
+<td><code>display</code></td>
+<td>窗口显示相关支持</td>
+<td>桌面应用，仍需可访问的显示服务</td>
+</tr>
+<tr>
+<td><code>compat32</code></td>
+<td>32 位驱动组件</td>
+<td>运行旧程序</td>
+</tr>
+<tr>
+<td><code>all</code></td>
+<td>当前可用的全部驱动能力</td>
+<td>对照诊断</td>
+</tr>
+</tbody>
+</table>
+<p>普通训练常用 <code>compute,utility</code>。加上视觉仿真时常用 <code>compute,utility,graphics</code>。如果还需要 NVENC 录制，再加 <code>video</code>。Vulkan 这个 API 本身并不要求同时使用 CUDA 和 NVML，后两项是这个综合任务的需要。</p>
+<p>这里的 capabilities 指 NVIDIA 驱动功能，和 Linux 的 <code>CAP_SYS_ADMIN</code> 等进程权限是两件事。增加进程权限无法为镜像补上缺失的图形库。</p>
+<p><strong>先确认运行时是否按这个变量筛选。</strong> 原生 CDI 的设备、挂载和 hook 由规格描述，JIT-CDI 要看运行时生成的配置。不能把 legacy 的变量当成所有路径都生效的开关。CDI 容器里甚至可能出现 <code>NVIDIA_VISIBLE_DEVICES=void</code>，用来避免重复注入。看到它时先查实际设备与挂载。</p>
+<h2 id="4-在故障容器中，逐层找证据">4. 在故障容器中，逐层找证据</h2>
+<p>下面的命令按执行位置分组。先保存原始错误，尽量选择与应用相同的容器、用户、Python 环境和启动参数。Docker 用户可用 <code>docker exec -it sim sh</code> 进入名为 <code>sim</code> 的运行中容器。Kubernetes 用户先看第 8 节的 <code>kubectl exec</code> 示例。另开一个带齐了驱动工具的调试容器，最多能说明那个调试容器的情况。</p>
+<h3 id="4-1-宿主机和容器分别看到了哪张卡">4.1 宿主机和容器分别看到了哪张卡</h3>
+<p><strong>在 GPU 宿主机上执行</strong>，记录型号、UUID、PCI 地址和驱动版本。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">nvidia-smi --query-gpu=name,uuid,pci.bus_id,driver_version --format=csv</span><br></pre></td></tr></table></figure>
+<p>已确认节点安装了管理工具但仍然无法正常查询时，先处理节点驱动、设备状态或管理库问题。宿主机计算正常也不保证装齐了图形组件。如果宿主机提供 <code>vulkaninfo</code>，可以在同一张卡上再测一次 <code>vulkaninfo --summary</code>，记录结果供对照。</p>
+<p><strong>在目标容器内执行</strong>，先检查能看到什么。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">id</span></span><br><span class="line"><span class="built_in">ls</span> -l /dev/nvidia*</span><br><span class="line">nvidia-smi --query-gpu=name,uuid,pci.bus_id,driver_version --format=csv</span><br><span class="line"><span class="built_in">env</span> | grep -E <span class="string">&#x27;^(NVIDIA_VISIBLE_DEVICES|NVIDIA_DRIVER_CAPABILITIES|CUDA_VISIBLE_DEVICES|LD_LIBRARY_PATH)=&#x27;</span></span><br></pre></td></tr></table></figure>
+<ul>
+<li><code>nvidia-smi: command not found</code> 说明当前 shell 没找到该工具。检查 <code>PATH</code>、工具和 <code>utility</code> 组件，继续做应用测试。</li>
+<li>宿主机正常、容器没有相应设备节点时，退回容器创建环节，查设备分配和注入。此时修改模型代码通常没有帮助。</li>
+<li>设备存在但应用报 <code>Permission denied</code> 时，看应用用户、设备权限、设备访问规则及安全策略。不要直接把容器改成特权模式来掩盖原因。</li>
+<li>输出中没有某个环境变量，只能说明当前进程没有该变量。镜像入口脚本、设备插件和 CDI 都会影响最终环境。</li>
+</ul>
+<h3 id="4-2-文件真的挂进来了吗">4.2 文件真的挂进来了吗</h3>
+<p><strong>在目标容器内执行。</strong> Linux 的 <code>/proc/self/mountinfo</code> 记录当前进程所在挂载命名空间的挂载信息。第 4 列是该挂载在源文件系统中的根，第 5 列是进程看到的挂载点，第 6 列是挂载选项。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">awk <span class="string">&#x27;$5 ~ /(nvidia|libcuda|libnvcuvid|vulkan|glvnd)/ &#123;</span></span><br><span class="line"><span class="string">  print &quot;root=&quot; $4, &quot;target=&quot; $5, &quot;options=&quot; $6</span></span><br><span class="line"><span class="string">&#125;&#x27;</span> /proc/self/mountinfo</span><br></pre></td></tr></table></figure>
+<p>可能出现类似的记录，版本号与路径已简化。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">root=/usr/lib/.../libcuda.so.XXX.YY target=/usr/lib/.../libcuda.so.XXX.YY options=ro,relatime</span><br></pre></td></tr></table></figure>
+<p>这说明容器里该路径有独立挂载，<code>ro</code> 代表只读。第 4 列不能直接当作宿主机绝对路径。<strong>这里没搜到某个库，也不能断言它不存在。</strong> 如果运行时挂载了上层目录，或者库来自镜像，挂载表里就未必有它的单独条目。</p>
+<p>接着查动态链接器缓存，并定位它列出的第一个 <code>libcuda.so.1</code>。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line">ldconfig -p | grep -E <span class="string">&#x27;libcuda\.so|libnvidia-ml|libvulkan|libGLX_nvidia|libEGL_nvidia|libnvidia-encode|libnvcuvid&#x27;</span></span><br><span class="line"></span><br><span class="line">lib=$(ldconfig -p | awk <span class="string">&#x27;$1==&quot;libcuda.so.1&quot; &#123;print $NF; exit&#125;&#x27;</span>)</span><br><span class="line"><span class="keyword">if</span> [ -n <span class="string">&quot;<span class="variable">$lib</span>&quot;</span> ]; <span class="keyword">then</span></span><br><span class="line">    real=$(<span class="built_in">readlink</span> -f <span class="string">&quot;<span class="variable">$lib</span>&quot;</span>)</span><br><span class="line">    <span class="built_in">printf</span> <span class="string">&#x27;resolved=%s\n&#x27;</span> <span class="string">&quot;<span class="variable">$real</span>&quot;</span></span><br><span class="line">    findmnt -T <span class="string">&quot;<span class="variable">$real</span>&quot;</span> -o TARGET,FSTYPE</span><br><span class="line"><span class="keyword">fi</span></span><br></pre></td></tr></table></figure>
+<p><code>ldconfig -p</code> 只读缓存。<code>readlink -f</code> 追到符号链接最终指向的文件。<code>findmnt -T</code> 找出覆盖该文件的挂载点。若挂载点就是库文件本身，符合单文件挂载的特征。若只显示 <code>/</code> 或 <code>/usr</code>，就要继续看实际文件来自哪一层。精简镜像可能没有这些工具，可从下一步的进程映射入手。</p>
+<h3 id="4-3-应用到底加载了哪个库">4.3 应用到底加载了哪个库</h3>
+<p>Linux 动态链接器还会考虑应用内置的搜索路径、<code>LD_LIBRARY_PATH</code> 等。缓存里的第一个候选，未必是进程实际加载的库。</p>
+<p>有 Python 3 时，可以在容器内做一次加载实验。它会检查多类库，训练容器缺少视频相关库很正常。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br></pre></td><td class="code"><pre><span class="line">python3 - &lt;&lt;<span class="string">&#x27;PY&#x27;</span></span><br><span class="line">import ctypes</span><br><span class="line"></span><br><span class="line"><span class="keyword">for</span> name <span class="keyword">in</span> (<span class="string">&quot;libcuda.so.1&quot;</span>, <span class="string">&quot;libnvidia-ml.so.1&quot;</span>, <span class="string">&quot;libvulkan.so.1&quot;</span>,</span><br><span class="line">             <span class="string">&quot;libnvidia-encode.so.1&quot;</span>, <span class="string">&quot;libnvcuvid.so.1&quot;</span>):</span><br><span class="line">    try:</span><br><span class="line">        ctypes.CDLL(name)</span><br><span class="line">        <span class="built_in">print</span>(<span class="string">&quot;能加载&quot;</span>, name)</span><br><span class="line">    except OSError as error:</span><br><span class="line">        <span class="built_in">print</span>(<span class="string">&quot;加载失败&quot;</span>, name, error)</span><br><span class="line">PY</span><br></pre></td></tr></table></figure>
+<p>它只证明这个 Python 进程能否载入某个库。要确认<strong>业务进程已经映射了哪份文件</strong>，在它执行过相关操作后，用容器内的实际 PID 查看。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">pid=1234  <span class="comment"># 换成业务进程在当前 PID 命名空间里的编号</span></span><br><span class="line">awk <span class="string">&#x27;/libcuda\.so|libnvidia|libvulkan|libGLX|libEGL|libnvcuvid/ &#123;</span></span><br><span class="line"><span class="string">    print $NF</span></span><br><span class="line"><span class="string">&#125;&#x27;</span> <span class="string">&quot;/proc/<span class="variable">$pid</span>/maps&quot;</span> | <span class="built_in">sort</span> -u</span><br></pre></td></tr></table></figure>
+<p><code>/proc/self/maps</code> 里的 <code>self</code> 指读取文件的进程。例如用 <code>cat /proc/self/maps</code>，看到的是 <code>cat</code> 自己，无法借此判断 Isaac Sim 加载了什么。业务进程已退出时，可在可控的复现环境中用 glibc 的 <code>LD_DEBUG=libs</code> 观察命令启动时尝试过的库路径。读取其他进程的映射也可能受到权限限制。</p>
+<h3 id="4-4-用一次真实计算验证-CUDA">4.4 用一次真实计算验证 CUDA</h3>
+<p>如果镜像带有 PyTorch，请使用业务环境的 Python。下面的测试会分配显存、运行矩阵乘法、等待 GPU 完成并读回结果。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br></pre></td><td class="code"><pre><span class="line">python3 - &lt;&lt;<span class="string">&#x27;PY&#x27;</span></span><br><span class="line">import torch</span><br><span class="line"></span><br><span class="line"><span class="built_in">print</span>(<span class="string">&quot;PyTorch:&quot;</span>, torch.__version__, <span class="string">&quot;CUDA build:&quot;</span>, torch.version.cuda)</span><br><span class="line"><span class="built_in">print</span>(<span class="string">&quot;available:&quot;</span>, torch.cuda.is_available())</span><br><span class="line"><span class="keyword">if</span> not torch.cuda.is_available():</span><br><span class="line">    raise SystemExit(<span class="string">&quot;CUDA unavailable&quot;</span>)</span><br><span class="line"><span class="built_in">print</span>(<span class="string">&quot;device:&quot;</span>, torch.cuda.get_device_name(0))</span><br><span class="line">x = torch.ones((<span class="number">64</span>, <span class="number">64</span>), device=&quot;cuda&quot;)</span><br><span class="line">y = x @ x</span><br><span class="line">torch.cuda.synchronize()</span><br><span class="line">print(&quot;result:&quot;, y[<span class="number">0</span>, <span class="number">0</span>].item())  <span class="comment"># 期望 64.0</span></span><br><span class="line">PY</span><br></pre></td></tr></table></figure>
+<p>在 NVIDIA 场景中，<code>torch.version.cuda</code> 为 <code>None</code> 时先核对安装的 PyTorch 构建。结果为 <code>64.0</code> 时，说明这个环境完成了一次 CUDA 计算。现在如果问题只出在渲染，就沿图形路径继续查。</p>
+<h2 id="5-CUDA-通过后，沿-Vulkan-的加载过程排查">5. CUDA 通过后，沿 Vulkan 的加载过程排查</h2>
+<h3 id="5-1-为什么已经有-libvulkan-so-1，还会找不到驱动">5.1 为什么已经有 <code>libvulkan.so.1</code>，还会找不到驱动</h3>
+<p>Vulkan 支持多家 GPU 厂商。应用通常先调用通用的 <strong>Vulkan Loader</strong>（Linux 上常见为 <code>libvulkan.so.1</code>）。Loader 要发现厂商的驱动实现，通常会查找称为 ICD（Installable Client Driver）的驱动清单。JSON 清单像一条索引，里面的 <code>library_path</code> 指向真正要加载的库。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;应用调用 Vulkan&quot;] --&gt; B{&quot;能加载通用 Loader？&quot;}
+    B --&gt;|&quot;否&quot;| C[&quot;查镜像依赖和搜索路径&quot;]
+    B --&gt;|&quot;是&quot;| D{&quot;发现 NVIDIA ICD 清单？&quot;}
+    D --&gt;|&quot;否&quot;| E[&quot;查清单挂载和环境变量&quot;]
+    D --&gt;|&quot;是&quot;| F{&quot;能加载清单指定的驱动库？&quot;}
+    F --&gt;|&quot;否&quot;| G[&quot;查库文件和依赖项&quot;]
+    F --&gt;|&quot;是&quot;| H{&quot;枚举到目标 NVIDIA GPU？&quot;}
+    H --&gt;|&quot;否&quot;| I[&quot;查设备分配、权限与驱动&quot;]
+    H --&gt;|&quot;是&quot;| J[&quot;验证应用要求的功能和相机画面&quot;]</pre></div>
+<p><strong>第一步，在目标容器里看完整的设备列表。</strong></p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">vulkaninfo --summary</span><br></pre></td></tr></table></figure>
+<table>
+<thead>
+<tr>
+<th>输出或错误</th>
+<th>怎么解读</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>vulkaninfo: command not found</code></td>
+<td>先确认诊断工具是否安装。Debian / Ubuntu 常见包名为 <code>vulkan-tools</code>，工具缺失本身说明不了驱动状态</td>
+</tr>
+<tr>
+<td><code>libvulkan.so.1: cannot open shared object file</code></td>
+<td>进程连通用加载器都没找到。检查镜像中的 Loader 和链接器搜索路径</td>
+</tr>
+<tr>
+<td><code>Found no drivers!</code></td>
+<td>Loader 没有找到能使用的厂商驱动，继续查清单搜索和库加载日志</td>
+</tr>
+<tr>
+<td><code>VK_ERROR_INCOMPATIBLE_DRIVER</code></td>
+<td>可能由多种原因触发，回看它前面的第一条具体错误</td>
+</tr>
+<tr>
+<td>仅有 <code>llvmpipe</code>、<code>deviceType = ...CPU</code></td>
+<td>找到的是 CPU 软件实现。若另有 NVIDIA 设备，还要确认应用选中了哪一块</td>
+</tr>
+<tr>
+<td>有 NVIDIA 型号和对应的设备 UUID</td>
+<td>Vulkan 枚举成功。RTX 所需扩展、显存和实际渲染仍需单独验证</td>
+</tr>
+</tbody>
+</table>
+<p>无桌面环境可能提示没有 <code>DISPLAY</code>、跳过窗口表面检查。先看后面有没有目标 GPU。离屏渲染与创建桌面窗口要分别验证。</p>
+<p><strong>第二步，看 Loader 实际搜索了哪里。</strong></p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">env</span> | grep -E <span class="string">&#x27;^(VK_DRIVER_FILES|VK_ICD_FILENAMES|VK_ADD_DRIVER_FILES|VK_LOADER_DRIVERS_SELECT|VK_LOADER_DRIVERS_DISABLE)=&#x27;</span></span><br><span class="line">grep -H <span class="string">&#x27;&quot;library_path&quot;&#x27;</span> /etc/vulkan/icd.d/*.json /usr/share/vulkan/icd.d/*.json 2&gt;/dev/null</span><br><span class="line">VK_LOADER_DEBUG=error,warn,driver vulkaninfo --summary</span><br></pre></td></tr></table></figure>
+<p>上面只列了两个常见目录。系统还可能搜索其他位置，最终以 Loader 日志为准。现代 Loader 支持 <code>VK_DRIVER_FILES</code>，旧变量 <code>VK_ICD_FILENAMES</code> 也可能残留。它们可以替换默认的清单搜索范围。</p>
+<p>如果怀疑启动脚本把路径指向旧镜像，可以只对一次测试取消这两个覆盖值，不改变当前 shell 的配置。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">env</span> -u VK_DRIVER_FILES -u VK_ICD_FILENAMES \</span><br><span class="line">    VK_LOADER_DEBUG=error,warn,driver vulkaninfo --summary</span><br></pre></td></tr></table></figure>
+<p>若取消覆盖后目标 GPU 出现，回到 Dockerfile、入口脚本或 Pod 环境变量，找出谁设置了旧路径。不要通过删除节点上的其他厂商清单来碰运气。</p>
+<p><strong>第三步，核对清单指向的库。</strong> 例如某些 NVIDIA ICD 清单会写 <code>&quot;library_path&quot;: &quot;libGLX_nvidia.so.0&quot;</code>。此时可以按第 4 节的方法检查这个库，以实际清单内容为准。若主库存在却提示另一个 <code>.so</code> 缺失，优先查报错点名的依赖。需要详细路径时，在使用 glibc 的镜像里执行下面的命令。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">LD_DEBUG=libs vulkaninfo --summary 2&gt;&amp;1 | grep -Ei <span class="string">&#x27;libvulkan|nvidia|not found|error&#x27;</span></span><br></pre></td></tr></table></figure>
+<p>这条管道只用于筛选日志。判断命令是否成功时，直接运行未接 <code>grep</code> 的原命令，避免误读管道最后一个程序的退出码。</p>
+<h3 id="5-2-没有-vulkaninfo-时，怎样读到真实错误">5.2 没有 vulkaninfo 时，怎样读到真实错误</h3>
+<p>如果镜像内的 FFmpeg 支持 Vulkan，可以让它尝试初始化一个 Vulkan 设备。这个备用测试能触发 Loader，不能替代完整的设备列表。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">VK_LOADER_DEBUG=error,warn,driver ffmpeg -hide_banner -loglevel error \</span><br><span class="line">    -init_hw_device vulkan=vk -f lavfi -i testsrc2 \</span><br><span class="line">    -frames:v 1 -f null -</span><br></pre></td></tr></table></figure>
+<p>在一台装有 <code>libvulkan.so.1</code>、没有 NVIDIA 设备且未发现任何 ICD 清单的 Debian 13 环境中，用 FFmpeg 7.1.6 实测得到以下关键行。省略了部分搜索路径和进程地址。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">[Vulkan Loader] DRIVER:         Searching for driver manifest files</span><br><span class="line">[Vulkan Loader] DRIVER:            Found no files</span><br><span class="line">[Vulkan Loader] ERROR | DRIVER: vkCreateInstance: Found no drivers!</span><br><span class="line">Instance creation failure: VK_ERROR_INCOMPATIBLE_DRIVER</span><br></pre></td></tr></table></figure>
+<p>从最后一行往上读，最有价值的是 <code>Found no files</code>。Loader 已经运行，搜索阶段却没发现清单。此时应排查搜索路径和驱动文件来源。单凭最后一行就升级驱动，很容易走错方向。</p>
+<h2 id="6-Docker-对照实验，验证-graphics-到底有没有影响">6. Docker 对照实验，验证 graphics 到底有没有影响</h2>
+<p>使用<strong>同一节点、同一张已分配的卡、同一个镜像</strong>。下面假设测试机允许使用 GPU 0，Docker 已注册 <code>nvidia</code> 运行时。请使用有权使用的设备编号。实验只创建临时容器，不修改节点运行时配置。</p>
+<h3 id="6-1-先检查故障容器是怎样启动的">6.1 先检查故障容器是怎样启动的</h3>
+<p>在装有 JSON 查询工具 <code>jq</code> 的 Docker 宿主机执行。将 <code>sim</code> 换成现有容器名。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line">container=sim</span><br><span class="line">docker inspect <span class="string">&quot;<span class="variable">$container</span>&quot;</span> | jq <span class="string">&#x27;.[0] | &#123;</span></span><br><span class="line"><span class="string">  image: .Image,</span></span><br><span class="line"><span class="string">  runtime: .HostConfig.Runtime,</span></span><br><span class="line"><span class="string">  requests: .HostConfig.DeviceRequests,</span></span><br><span class="line"><span class="string">  devices: .HostConfig.Devices,</span></span><br><span class="line"><span class="string">  env: [.Config.Env[]? | select(test(&quot;^(NVIDIA_VISIBLE_DEVICES|NVIDIA_DRIVER_CAPABILITIES|CUDA_VISIBLE_DEVICES|VK_DRIVER_FILES|VK_ICD_FILENAMES)=&quot;))]</span></span><br><span class="line"><span class="string">&#125;&#x27;</span></span><br></pre></td></tr></table></figure>
+<p><code>DeviceRequests</code> 常用于查看 <code>--gpus</code> 请求，<code>Devices</code> 可帮助检查 <code>--device</code> 参数。这里只看到了引擎收到的配置。运行时后续附加的挂载未必全部列在 <code>docker inspect</code> 的 <code>Mounts</code> 中，因此还要对照第 4 节的挂载表。</p>
+<h3 id="6-2-同一镜像，只改一个变量">6.2 同一镜像，只改一个变量</h3>
+<p>优先选已带 <code>vulkaninfo</code> 的业务镜像。如果原镜像没有诊断工具，可用下面的 Dockerfile 构建一份单独的探测镜像。它便于验证节点能否提供图形驱动，成功后仍需回到业务镜像复测。</p>
+<figure class="highlight dockerfile"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">FROM</span> ubuntu:<span class="number">24.04</span></span><br><span class="line"><span class="keyword">RUN</span><span class="language-bash"> apt-get update &amp;&amp; apt-get install -y --no-install-recommends \</span></span><br><span class="line"><span class="language-bash">    libvulkan1 vulkan-tools libgl1 libglx0 libegl1 libxext6 libx11-xcb1 \</span></span><br><span class="line"><span class="language-bash">    &amp;&amp; <span class="built_in">rm</span> -rf /var/lib/apt/lists/*</span></span><br></pre></td></tr></table></figure>
+<p>将上面内容放在空目录里的 <code>Dockerfile</code> 中，在该目录执行以下命令。若已有诊断镜像，跳过构建并替换 <code>image</code>。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br></pre></td><td class="code"><pre><span class="line">docker build -t <span class="built_in">local</span>/vk-probe:1 .</span><br><span class="line">image=<span class="built_in">local</span>/vk-probe:1</span><br><span class="line"><span class="keyword">for</span> caps <span class="keyword">in</span> compute,utility compute,utility,graphics; <span class="keyword">do</span></span><br><span class="line">    <span class="built_in">printf</span> <span class="string">&#x27;\n=== %s ===\n&#x27;</span> <span class="string">&quot;<span class="variable">$caps</span>&quot;</span></span><br><span class="line">    docker run --<span class="built_in">rm</span> --runtime=nvidia \</span><br><span class="line">        -e NVIDIA_VISIBLE_DEVICES=0 \</span><br><span class="line">        -e NVIDIA_DRIVER_CAPABILITIES=<span class="string">&quot;<span class="variable">$caps</span>&quot;</span> \</span><br><span class="line">        --entrypoint vulkaninfo <span class="string">&quot;<span class="variable">$image</span>&quot;</span> --summary</span><br><span class="line">    <span class="built_in">printf</span> <span class="string">&#x27;exit=%s\n&#x27;</span> <span class="string">&quot;$?&quot;</span></span><br><span class="line"><span class="keyword">done</span></span><br></pre></td></tr></table></figure>
+<p><strong>比较两次输出中是否出现同一张 NVIDIA 卡。</strong> 只比较退出码可能把软件渲染当成成功。</p>
+<table>
+<thead>
+<tr>
+<th>第一组</th>
+<th>加上 <code>graphics</code> 后</th>
+<th>可得出的结论与下一步</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>看不到目标卡</td>
+<td>看到了</td>
+<td>本次环境的图形组件选择影响了结果。将配置写回工作负载，新建容器后再跑实际相机任务</td>
+</tr>
+<tr>
+<td>看到</td>
+<td>看到</td>
+<td>当前路径已经提供所需组件。查应用实际加载的库、选卡和 RTX 要求</td>
+</tr>
+<tr>
+<td>看不到</td>
+<td>看不到</td>
+<td>不足以确定是环境变量问题。对照宿主机、CDI、Loader 日志和设备权限</td>
+</tr>
+<tr>
+<td>容器尚未启动</td>
+<td>同样未启动</td>
+<td>先读 Docker 的创建错误，例如未注册该运行时、请求的设备不存在</td>
+</tr>
+</tbody>
+</table>
+<h3 id="6-3-如果走的是原生-CDI-或-JIT-CDI">6.3 如果走的是原生 CDI 或 JIT-CDI</h3>
+<p>在节点上按实际安装方式查看，不要为了复现实验强行更改集群的全局模式。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">nvidia-ctk --version</span><br><span class="line">grep -A 8 <span class="string">&#x27;^\[nvidia-container-runtime\]&#x27;</span> /etc/nvidia-container-runtime/config.toml</span><br><span class="line">nvidia-ctk --debug cdi list</span><br></pre></td></tr></table></figure>
+<p>使用<strong>原生 CDI</strong> 时，检查清单中是否有目标设备名。规格通常在 <code>/var/run/cdi/</code> 或 <code>/etc/cdi/</code> 下。若节点采用 NVIDIA 默认生成位置，可以先查看下面这些字段。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">grep -nE <span class="string">&#x27;(deviceNodes:|mounts:|hooks:|libcuda\.so|libGLX_nvidia|vulkan/icd\.d)&#x27;</span> \</span><br><span class="line">    /var/run/cdi/nvidia.yaml</span><br></pre></td></tr></table></figure>
+<p>观察 <code>hostPath</code> 和 <code>containerPath</code>，前者指向节点文件，后者是容器内的目标路径。即使清单里写了路径，也要对照第 4 节确认这次容器真的得到了它。</p>
+<p>支持 CDI 的 Docker 引擎可以使用清单实际列出的名字做单独测试，例如下面的 <code>nvidia.com/gpu=0</code>。这次无需再叠加 <code>--gpus</code> 和手写的 <code>NVIDIA_VISIBLE_DEVICES</code>。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">docker run --<span class="built_in">rm</span> --device=nvidia.com/gpu=0 \</span><br><span class="line">    --entrypoint vulkaninfo <span class="built_in">local</span>/vk-probe:1 --summary</span><br></pre></td></tr></table></figure>
+<p>原生 CDI 清单过期时，可在使用对应 systemd 服务的节点上查看生成记录。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">systemctl status nvidia-cdi-refresh.path nvidia-cdi-refresh.service --no-pager</span><br><span class="line">journalctl -u nvidia-cdi-refresh.service -n 60 --no-pager</span><br></pre></td></tr></table></figure>
+<p>该服务按需执行，最近一次正常退出后的 <code>inactive (dead)</code> 本身不代表失败。节点刚升级过驱动时，重点核对生成时间和清单里的驱动路径。若确认是持久化清单过期，由节点维护者按部署方式刷新并创建新测试容器。</p>
+<p>使用 <strong>JIT-CDI</strong> 时，<code>cdi list</code> 反映的是磁盘规格，无法展示某次启动在内存里生成的配置。应回到该次容器创建日志、容器实际挂载与进程映射。GPU Operator 管理的节点还要检查对应的 Toolkit Pod，宿主机未必安装了这一组 systemd 服务。</p>
+<h2 id="7-能生成图像，为什么录不了视频？">7. 能生成图像，为什么录不了视频？</h2>
+<p>一个容易复现的误判是看到 FFmpeg 列出了 <code>h264_nvenc</code>，就认为这台机器能进行硬件编码。</p>
+<p><strong>先看程序支持什么，再实际运行同一个编码器。</strong> 在目标容器内执行以下命令。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line">ffmpeg -hide_banner -encoders 2&gt;/dev/null | grep -w h264_nvenc</span><br><span class="line">ffmpeg -hide_banner -loglevel error \</span><br><span class="line">    -f lavfi -i <span class="string">&#x27;testsrc2=size=1280x720:rate=30&#x27;</span> \</span><br><span class="line">    -frames:v 30 -c:v h264_nvenc -f null -</span><br><span class="line"><span class="built_in">echo</span> <span class="string">&quot;exit=$?&quot;</span></span><br></pre></td></tr></table></figure>
+<p><code>testsrc2</code> 自动生成测试图，排除了输入文件和相机故障。<code>-frames:v 30</code> 限制测试长度，<code>-f null -</code> 丢弃编码后的输出，避免把文件写入问题混进来。</p>
+<p>在第 5 节同一台没有 NVIDIA 设备的机器上，第一条命令确实列出了编码器，第二条命令却失败了。实测摘录如下，省略了内存地址。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">V....D h264_nvenc           NVIDIA NVENC H.264 encoder (codec h264)</span><br><span class="line">[h264_nvenc] Cannot load libcuda.so.1</span><br><span class="line">exit=255</span><br></pre></td></tr></table></figure>
+<p>同一输入改用 CPU 编码器 <code>libx264</code>，退出码为 0。由此可以缩小范围，测试图和基本编码流程成立，硬件路径在加载 CUDA 驱动库时就失败了。此时只补 <code>video</code> 可能仍然无效。</p>
+<p>如果怀疑是<strong>读视频</strong>失败，用已经确认可以正常播放的 H.264 文件单独测解码。以下示例要求 FFmpeg 构建包含 <code>h264_cuvid</code>。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">ffmpeg -hide_banner -decoders 2&gt;/dev/null | grep -w h264_cuvid</span><br><span class="line">ffmpeg -hide_banner -loglevel error \</span><br><span class="line">    -c:v h264_cuvid -i sample.mp4 -an -frames:v 30 -f null -</span><br><span class="line"><span class="built_in">echo</span> <span class="string">&quot;exit=$?&quot;</span></span><br></pre></td></tr></table></figure>
+<p>在上述环境中，解码测试的首条关键错误为 <code>Cannot load libnvcuvid.so.1</code>。在实际 GPU 节点上，如果报错点名 <code>libnvidia-encode.so.1</code> 或 <code>libnvcuvid.so.1</code>，就查对应的驱动库。若库能加载但提示没有合适设备，再核对 GPU 型号、编解码格式、位深和驱动要求。</p>
+<h2 id="8-换成-Kubernetes，应该从哪一层查？">8. 换成 Kubernetes，应该从哪一层查？</h2>
+<p>下面以 NVIDIA Device Plugin（设备插件）为例。调度器决定 Pod 去哪个节点，节点上的 kubelet 和设备插件协作完成具体设备分配。容器运行时再根据分配结果创建容器。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant S as 调度器
+    participant K as kubelet
+    participant P as 设备插件
+    participant R as 容器运行时
+    participant A as 应用容器
+    P-&gt;&gt;K: 报告可用设备和健康状态
+    S-&gt;&gt;K: Pod 已绑定到该节点
+    K-&gt;&gt;P: Allocate 请求指定的设备
+    P--&gt;&gt;K: 返回环境变量或 CDI 设备名等
+    K-&gt;&gt;R: 通过 CRI 请求创建容器
+    R-&gt;&gt;R: 配置设备、挂载和 hook
+    R-&gt;&gt;A: 启动进程
+    A-&gt;&gt;A: 加载驱动并执行任务</pre></div>
+<p>图中的“绑定”省略了 API Server。设备插件可通过 <code>envvar</code>、<code>cdi-annotations</code>、<code>cdi-cri</code> 等策略传递分配结果。看到 Pod YAML 里没有 <code>NVIDIA_VISIBLE_DEVICES</code>，并不能判断设备插件没有工作。</p>
+<p>下面是一个<strong>工作负载容器片段</strong>，用于说明配置放在哪里。将镜像和容器名换成实际值。示例假设该环境按驱动能力筛选，并且需要渲染和硬件录制。</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">containers:</span></span><br><span class="line">  <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">simulator</span></span><br><span class="line">    <span class="attr">image:</span> <span class="string">registry.example.com/robot/simulator:1.0</span></span><br><span class="line">    <span class="attr">resources:</span></span><br><span class="line">      <span class="attr">limits:</span></span><br><span class="line">        <span class="attr">nvidia.com/gpu:</span> <span class="number">1</span></span><br><span class="line">    <span class="attr">env:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">NVIDIA_DRIVER_CAPABILITIES</span></span><br><span class="line">        <span class="attr">value:</span> <span class="string">&quot;compute,utility,graphics,video&quot;</span></span><br></pre></td></tr></table></figure>
+<p>资源请求和环境变量必须落在真正运行仿真程序的那个容器上。旁边的日志采集容器不会因为同属一个 Pod 就自动获得同一组设备。普通整卡模式下，<code>nvidia.com/gpu: 1</code> 表达数量，无法保证拿到有 RT Core 的型号。混合机型集群应按实际节点标签和调度策略约束机型。</p>
+<h3 id="8-1-在管理机上先看-Pod-走到了哪一步">8.1 在管理机上先看 Pod 走到了哪一步</h3>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br></pre></td><td class="code"><pre><span class="line">ns=robotics</span><br><span class="line">pod=sim-0</span><br><span class="line">ctr=simulator</span><br><span class="line"></span><br><span class="line">kubectl get pod -n <span class="string">&quot;<span class="variable">$ns</span>&quot;</span> <span class="string">&quot;<span class="variable">$pod</span>&quot;</span> -o wide</span><br><span class="line">kubectl describe pod -n <span class="string">&quot;<span class="variable">$ns</span>&quot;</span> <span class="string">&quot;<span class="variable">$pod</span>&quot;</span></span><br><span class="line">kubectl get pod -n <span class="string">&quot;<span class="variable">$ns</span>&quot;</span> <span class="string">&quot;<span class="variable">$pod</span>&quot;</span> -o json | jq <span class="string">&#x27;&#123;</span></span><br><span class="line"><span class="string">  node: .spec.nodeName,</span></span><br><span class="line"><span class="string">  runtimeClass: .spec.runtimeClassName,</span></span><br><span class="line"><span class="string">  containers: [.spec.containers[] | &#123;</span></span><br><span class="line"><span class="string">    name, image, gpu: .resources.limits[&quot;nvidia.com/gpu&quot;]</span></span><br><span class="line"><span class="string">  &#125;],</span></span><br><span class="line"><span class="string">  states: [.status.containerStatuses[]? | &#123;</span></span><br><span class="line"><span class="string">    name, imageID, restartCount, state, lastState</span></span><br><span class="line"><span class="string">  &#125;]</span></span><br><span class="line"><span class="string">&#125;&#x27;</span></span><br></pre></td></tr></table></figure>
+<table>
+<thead>
+<tr>
+<th>观察到的状态或事件</th>
+<th>先做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>FailedScheduling</code>，提示 <code>Insufficient nvidia.com/gpu</code></td>
+<td>看节点可分配资源、已申请数量和调度约束。容器还没创建，暂时没有容器内日志</td>
+</tr>
+<tr>
+<td>已分配节点，<code>FailedCreatePodSandBox</code> 或 <code>CreateContainerError</code></td>
+<td>先读 Events 的原始错误。区分网络、存储、运行时、设备分配和 hook 错误，确认是否真的涉及 GPU</td>
+</tr>
+<tr>
+<td><code>CrashLoopBackOff</code></td>
+<td>先取上一轮崩溃日志，找第一条驱动或渲染错误</td>
+</tr>
+<tr>
+<td><code>Running</code>，但任务失败</td>
+<td>确认容器名，进入业务容器执行第 4 至 7 节对应的最小测试</td>
+</tr>
+</tbody>
+</table>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line">kubectl logs -n <span class="string">&quot;<span class="variable">$ns</span>&quot;</span> <span class="string">&quot;<span class="variable">$pod</span>&quot;</span> -c <span class="string">&quot;<span class="variable">$ctr</span>&quot;</span> --<span class="built_in">tail</span>=150</span><br><span class="line"><span class="comment"># 只在该容器已有上一轮实例时使用</span></span><br><span class="line">kubectl logs -n <span class="string">&quot;<span class="variable">$ns</span>&quot;</span> <span class="string">&quot;<span class="variable">$pod</span>&quot;</span> -c <span class="string">&quot;<span class="variable">$ctr</span>&quot;</span> --previous --<span class="built_in">tail</span>=150</span><br><span class="line"></span><br><span class="line"><span class="comment"># 目标容器仍在运行且包含相应工具时使用</span></span><br><span class="line">kubectl <span class="built_in">exec</span> -n <span class="string">&quot;<span class="variable">$ns</span>&quot;</span> <span class="string">&quot;<span class="variable">$pod</span>&quot;</span> -c <span class="string">&quot;<span class="variable">$ctr</span>&quot;</span> -- nvidia-smi -L</span><br><span class="line">kubectl <span class="built_in">exec</span> -n <span class="string">&quot;<span class="variable">$ns</span>&quot;</span> <span class="string">&quot;<span class="variable">$pod</span>&quot;</span> -c <span class="string">&quot;<span class="variable">$ctr</span>&quot;</span> -- vulkaninfo --summary</span><br><span class="line">kubectl <span class="built_in">exec</span> -it -n <span class="string">&quot;<span class="variable">$ns</span>&quot;</span> <span class="string">&quot;<span class="variable">$pod</span>&quot;</span> -c <span class="string">&quot;<span class="variable">$ctr</span>&quot;</span> -- sh</span><br></pre></td></tr></table></figure>
+<h3 id="8-2-同一镜像只在某一台节点上失败">8.2 同一镜像只在某一台节点上失败</h3>
+<p>先对比实际的 <code>imageID</code>、设备型号、驱动版本和 <code>runtimeClassName</code>。镜像标签相同，背后的镜像内容仍可能不同。再用下面的命令定位节点、节点上的设备插件及相关组件。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line">node=$(kubectl get pod -n <span class="string">&quot;<span class="variable">$ns</span>&quot;</span> <span class="string">&quot;<span class="variable">$pod</span>&quot;</span> -o jsonpath=<span class="string">&#x27;&#123;.spec.nodeName&#125;&#x27;</span>)</span><br><span class="line"><span class="keyword">if</span> [ -n <span class="string">&quot;<span class="variable">$node</span>&quot;</span> ]; <span class="keyword">then</span></span><br><span class="line">    kubectl describe node <span class="string">&quot;<span class="variable">$node</span>&quot;</span></span><br><span class="line">    kubectl get pods -A -o wide --field-selector <span class="string">&quot;spec.nodeName=<span class="variable">$node</span>&quot;</span> \</span><br><span class="line">        | grep -Ei <span class="string">&#x27;nvidia|device-plugin|toolkit&#x27;</span></span><br><span class="line"><span class="keyword">fi</span></span><br></pre></td></tr></table></figure>
+<p><code>Allocatable</code> 是该节点能向 Pod 提供的总量，不能当作当前剩余量。还要结合已申请资源与调度事件。已确认是设备插件故障时，在管理机用实际命名空间、Pod 名和容器名查看插件日志。</p>
+<p>如果你能登录目标节点，且节点使用 systemd 与 containerd，可以按故障时间查创建过程。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">sudo</span> journalctl -u kubelet -u containerd --since <span class="string">&#x27;20 minutes ago&#x27;</span> --no-pager \</span><br><span class="line">    | grep -Ei <span class="string">&#x27;nvidia|cdi|allocate|hook|createcontainer|runc&#x27;</span></span><br></pre></td></tr></table></figure>
+<p>有些集群使用 CRI-O 或托管日志，按实际服务替换。若同一节点的多个业务容器同时失败，优先保留节点级日志和近期变更记录。单个镜像失败时，先比对镜像里的 Loader、依赖和搜索路径。</p>
+<h2 id="9-回到开头，怎样确认仿真真的修好了？">9. 回到开头，怎样确认仿真真的修好了？</h2>
+<p>假设现在收集到了以下证据。节点上的 Vulkan 能找到目标 RTX 卡，容器内的 CUDA 测试算出了 <code>64.0</code>，容器内的 Loader 却没有发现 NVIDIA 清单。对照实验中，同一镜像只在加上 <code>graphics</code> 后才出现目标卡。</p>
+<p>这组证据支持一个具体判断。<strong>该部署的容器创建配置漏掉了图形驱动组件。</strong> 可以把验证过的能力组合写回 Docker 启动参数或 Kubernetes 工作负载模板，创建新容器，再回到原来的仿真任务。</p>
+<p>如果两组都已经能枚举 NVIDIA GPU，调查方向就不同了。先检查应用选中了哪张卡，再对照 <a target="_blank" rel="noopener" href="https://docs.isaacsim.omniverse.nvidia.com/latest/installation/requirements.html">Isaac Sim 官方硬件要求</a>。例如 A100、H100 能做 CUDA 训练，却缺少 RT Core，官方将其列为不支持的型号。给容器增加驱动库无法补齐硬件。</p>
+<p>对于提供以下脚本的 Isaac Sim 版本，可在安装目录内先运行无窗口兼容性检查。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">./isaac-sim.compatibility_check.sh --/app/quitAfter=10 --no-window</span><br></pre></td></tr></table></figure>
+<p>最后做一次小规模的业务验证。选一个有光照、视野内有明显目标物的固定场景，预热后读取相机帧。让机械臂移动，再采集一帧。核对分辨率、时间戳和目标物位置变化。需要录制时，再把几秒钟的录制结果解码回放。这样能发现进程没有崩溃、相机却一直返回旧帧或黑帧的故障。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A{&quot;容器已启动？&quot;} --&gt;|&quot;否&quot;| B[&quot;查调度、设备分配与创建日志&quot;]
+    A --&gt;|&quot;是&quot;| C{&quot;对应 GPU 可访问？&quot;}
+    C --&gt;|&quot;否&quot;| D[&quot;查设备、权限和驱动注入&quot;]
+    C --&gt;|&quot;是&quot;| E{&quot;失败发生在哪一步？&quot;}
+    E --&gt;|&quot;模型计算&quot;| F[&quot;CUDA 矩阵乘法&quot;]
+    E --&gt;|&quot;相机渲染&quot;| G[&quot;Vulkan 枚举和 RTX 兼容性&quot;]
+    E --&gt;|&quot;视频处理&quot;| H[&quot;分别测试编码与解码&quot;]
+    F --&gt; I[&quot;复测原任务&quot;]
+    G --&gt; I
+    H --&gt; I
+    I --&gt; J[&quot;核对动作、画面或视频结果&quot;]</pre></div>
+<p>下次再遇到“GPU 明明能用”的问题，不妨把它改写成一条可以复核的记录。</p>
+<blockquote>
+<p>同一容器、同一张 RTX 卡上，NVML 查询成功，CUDA 矩阵乘法结果正确。Vulkan Loader 未发现 NVIDIA 清单。调整容器创建配置后，Vulkan 枚举到目标设备，相机也连续输出了随动作变化的画面。</p>
+</blockquote>
+<h3 id="把排障方法用到集群验收">把排障方法用到集群验收</h3>
+<p>在混合 GPU 集群里，训练、仿真和视频处理可以分别做验收。以下是一种按工作负载组织资源的示意，多个任务也可以共用满足条件的节点。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    P[&quot;GPU 工作负载&quot;] --&gt; T[&quot;训练与推理&quot;]
+    P --&gt; S[&quot;视觉仿真&quot;]
+    P --&gt; V[&quot;视频数据处理&quot;]
+    T --&gt; A[&quot;选择满足算力与显存要求的卡&quot;]
+    S --&gt; B[&quot;选择兼容 RTX 的卡&quot;]
+    V --&gt; C[&quot;核对目标编码或解码格式&quot;]
+    A --&gt; D[&quot;执行 CUDA 算子&quot;]
+    B --&gt; E[&quot;渲染固定场景的两帧图像&quot;]
+    C --&gt; F[&quot;编解码一段样本&quot;]
+    D --&gt; G[&quot;按任务记录通过的能力&quot;]
+    E --&gt; G
+    F --&gt; G</pre></div>
+<p>例如，训练节点更换镜像后，可以先跑小矩阵计算。仿真节点升级驱动后，则应加测离屏相机。这样，下次有人问“这张卡能不能用”，你就能回答它在哪个镜像、哪个驱动版本下完成过什么任务。</p>
+<h2 id="参考资料">参考资料</h2>
+<ul>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/arch-overview.html">NVIDIA Container Toolkit 架构</a> · <a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html">Docker 驱动能力与设备选择</a> · <a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html">CDI 规格自动刷新与 JIT-CDI</a></li>
+<li><a target="_blank" rel="noopener" href="https://github.com/cncf-tags/container-device-interface/blob/main/SPEC.md">OCI 设备配置所用的 CDI 规范</a> · <a target="_blank" rel="noopener" href="https://docs.docker.com/reference/cli/docker/container/run/#cdi-devices">Docker 的 CDI 设备参数</a> · <a target="_blank" rel="noopener" href="https://docs.docker.com/engine/storage/bind-mounts/">绑定挂载</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/deploy/cuda-compatibility/latest/why-cuda-compatibility.html">CUDA 驱动与兼容性</a> · <a target="_blank" rel="noopener" href="https://docs.nvidia.com/deploy/nvidia-smi/index.html">nvidia-smi 输出字段</a></li>
+<li><a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man5/proc_pid_mountinfo.5.html">Linux 挂载信息字段</a> · <a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man8/ld.so.8.html">动态链接器如何搜索共享库</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.vulkan.org/guide/latest/loader.html">Khronos Vulkan Loader</a> · <a target="_blank" rel="noopener" href="https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderDriverInterface.md">驱动清单及覆盖变量</a> · <a target="_blank" rel="noopener" href="https://github.com/KhronosGroup/Vulkan-Loader/blob/main/docs/LoaderDebugging.md">加载器调试日志</a></li>
+<li><a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/extend-kubernetes/compute-storage-net/device-plugins/">Kubernetes 设备插件工作流程</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin#configuration-option-details">NVIDIA Device Plugin 配置</a></li>
+<li><a target="_blank" rel="noopener" href="https://developer.nvidia.com/video-codec-sdk">NVIDIA Video Codec SDK</a> · <a target="_blank" rel="noopener" href="https://docs.nvidia.com/video-technologies/video-codec-sdk/13.0/ffmpeg-with-nvidia-gpu/index.html">FFmpeg 硬件编解码示例</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.omniverse.nvidia.com/dev-guide/latest/linux-troubleshooting.html">Omniverse Linux 排障指南</a> · <a target="_blank" rel="noopener" href="https://docs.isaacsim.omniverse.nvidia.com/latest/reference_material/rendering_modes.html">Isaac Sim 渲染模式</a> · <a target="_blank" rel="noopener" href="https://docs.isaacsim.omniverse.nvidia.com/latest/installation/install_workstation.html">Isaac Sim 兼容性检查</a></li>
+</ul>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/23/2026-12-23-gpu-container-driver-mounts-and-debugging/">https://roger-lv.github.io/2026/12/23/2026-12-23-gpu-container-driver-mounts-and-debugging/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Linux/">Linux</a><a class="post-meta__tags" href="/tags/NVIDIA/">NVIDIA</a><a class="post-meta__tags" href="/tags/%E5%AE%B9%E5%99%A8/">容器</a><a class="post-meta__tags" href="/tags/Kubernetes/">Kubernetes</a><a class="post-meta__tags" href="/tags/IsaacSim/">IsaacSim</a><a class="post-meta__tags" href="/tags/Vulkan/">Vulkan</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/23/2026-12-23-nvidia-driver-capabilities-from-oci-to-mount/" rel="prev"><span class="post-index-label">Previous</span><span class="post-index-title">从 NVIDIA_DRIVER_CAPABILITIES 到 mount(2)：一个环境变量如何把驱动库带进容器</span></a><a class="post-index-row" href="/2026/12/23/2026-12-23-agent-sandbox-architecture/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">从一次代码执行看懂 Agent 沙箱的三种架构</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2025/09/16/2025-09-16-sandbox%E5%92%8Ccontainer%E5%AF%B9%E6%AF%94/"><time class="post-index-label" datetime="2025-09-15T16:00:00.000Z">2025-09-16</time><span class="post-index-title">sandbox和container对比</span></a></li><li><a class="post-index-row" href="/2026/07/22/2026-07-22-%E5%AE%B9%E5%99%A8PID1%E4%B8%8E%E5%83%B5%E5%B0%B8%E8%BF%9B%E7%A8%8B-dumb-init-tini-pause/"><time class="post-index-label" datetime="2026-07-21T16:00:00.000Z">2026-07-22</time><span class="post-index-title">容器里的 PID 1 与僵尸进程——dumb-init / tini / k8s pause 全解</span></a></li><li><a class="post-index-row" href="/2026/11/27/2026-11-27-runc-microvm-kernel-isolation/"><time class="post-index-label" datetime="2026-11-26T16:00:00.000Z">2026-11-27</time><span class="post-index-title">从 runc 到 microVM：容器里的内核失守后，宿主机为什么还能守住？</span></a></li><li><a class="post-index-row" href="/2026/12/22/2026-12-22-linux-inode-fd-fork/"><time class="post-index-label" datetime="2026-12-22T10:38:02.000Z">2026-12-22</time><span class="post-index-title">日志删了，谁还在写？从 inode 和文件描述符讲到 fork、exec 与 wait</span></a></li><li><a class="post-index-row" href="/2026/12/23/2026-12-23-linux-kubernetes-cluster-ops/"><time class="post-index-label" datetime="2026-12-23T02:49:30.000Z">2026-12-23</time><span class="post-index-title">Linux 与 Kubernetes 集群运维入门</span></a></li><li><a class="post-index-row" href="/2026/12/23/2026-12-23-nvidia-driver-capabilities-from-oci-to-mount/"><time class="post-index-label" datetime="2026-12-23T07:20:03.000Z">2026-12-23</time><span class="post-index-title">从 NVIDIA_DRIVER_CAPABILITIES 到 mount(2)：一个环境变量如何把驱动库带进容器</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%BF%AB%E9%80%9F%E5%AE%9A%E4%BD%8D"><span class="toc-text">快速定位</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%BB%8E%E6%9C%BA%E6%A2%B0%E8%87%82%E6%8A%93%E6%9D%AF%E5%AD%90%E7%9C%8B-GPU-%E7%9A%84%E5%88%86%E5%B7%A5"><span class="toc-text">1. 从机械臂抓杯子看 GPU 的分工</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%B8%80%E5%9D%97%E5%8D%A1%E4%B8%8A%E7%9A%84%E7%A1%AC%E4%BB%B6%E4%B8%8E%E8%BD%AF%E4%BB%B6%E6%8E%A5%E5%8F%A3"><span class="toc-text">一块卡上的硬件与软件接口</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E5%AE%B9%E5%99%A8%E9%87%8C%E7%9A%84%E9%A9%B1%E5%8A%A8%E4%BB%8E%E5%93%AA%E9%87%8C%E6%9D%A5%EF%BC%9F"><span class="toc-text">2. 容器里的驱动从哪里来？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E8%B0%81%E8%B4%9F%E8%B4%A3%E6%8F%90%E4%BE%9B%E5%93%AA%E4%BA%9B%E6%96%87%E4%BB%B6"><span class="toc-text">2.1 谁负责提供哪些文件</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E2%80%9C%E6%8C%82%E8%BD%BD%E9%A9%B1%E5%8A%A8%E2%80%9D%E5%88%B0%E5%BA%95%E5%81%9A%E4%BA%86%E4%BB%80%E4%B9%88"><span class="toc-text">2.2 “挂载驱动”到底做了什么</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E5%AE%B9%E5%99%A8%E5%90%AF%E5%8A%A8%E6%97%B6%EF%BC%8C%E8%B0%81%E8%B4%9F%E8%B4%A3%E6%8A%8A%E8%BF%99%E4%BA%9B%E6%96%87%E4%BB%B6%E6%94%BE%E8%BF%9B%E5%8E%BB%EF%BC%9F"><span class="toc-text">3. 容器启动时，谁负责把这些文件放进去？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E4%BC%A0%E7%BB%9F%E6%96%B9%E5%BC%8F%E4%B8%8E-CDI"><span class="toc-text">3.1 传统方式与 CDI</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-%E5%93%AA%E5%BC%A0%E5%8D%A1%E3%80%81%E5%93%AA%E7%BB%84%E5%BA%93%E3%80%81%E8%BF%9B%E7%A8%8B%E9%80%89%E5%93%AA%E5%BC%A0%E5%8D%A1"><span class="toc-text">3.2 哪张卡、哪组库、进程选哪张卡</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-3-%E8%AE%AD%E7%BB%83%E5%AE%B9%E5%99%A8%E5%92%8C%E4%BB%BF%E7%9C%9F%E5%AE%B9%E5%99%A8%E5%A6%82%E4%BD%95%E9%80%89%E6%8B%A9%E9%A9%B1%E5%8A%A8%E7%BB%84%E4%BB%B6"><span class="toc-text">3.3 训练容器和仿真容器如何选择驱动组件</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E5%9C%A8%E6%95%85%E9%9A%9C%E5%AE%B9%E5%99%A8%E4%B8%AD%EF%BC%8C%E9%80%90%E5%B1%82%E6%89%BE%E8%AF%81%E6%8D%AE"><span class="toc-text">4. 在故障容器中，逐层找证据</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E5%AE%BF%E4%B8%BB%E6%9C%BA%E5%92%8C%E5%AE%B9%E5%99%A8%E5%88%86%E5%88%AB%E7%9C%8B%E5%88%B0%E4%BA%86%E5%93%AA%E5%BC%A0%E5%8D%A1"><span class="toc-text">4.1 宿主机和容器分别看到了哪张卡</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E6%96%87%E4%BB%B6%E7%9C%9F%E7%9A%84%E6%8C%82%E8%BF%9B%E6%9D%A5%E4%BA%86%E5%90%97"><span class="toc-text">4.2 文件真的挂进来了吗</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-3-%E5%BA%94%E7%94%A8%E5%88%B0%E5%BA%95%E5%8A%A0%E8%BD%BD%E4%BA%86%E5%93%AA%E4%B8%AA%E5%BA%93"><span class="toc-text">4.3 应用到底加载了哪个库</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-4-%E7%94%A8%E4%B8%80%E6%AC%A1%E7%9C%9F%E5%AE%9E%E8%AE%A1%E7%AE%97%E9%AA%8C%E8%AF%81-CUDA"><span class="toc-text">4.4 用一次真实计算验证 CUDA</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-CUDA-%E9%80%9A%E8%BF%87%E5%90%8E%EF%BC%8C%E6%B2%BF-Vulkan-%E7%9A%84%E5%8A%A0%E8%BD%BD%E8%BF%87%E7%A8%8B%E6%8E%92%E6%9F%A5"><span class="toc-text">5. CUDA 通过后，沿 Vulkan 的加载过程排查</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%B7%B2%E7%BB%8F%E6%9C%89-libvulkan-so-1%EF%BC%8C%E8%BF%98%E4%BC%9A%E6%89%BE%E4%B8%8D%E5%88%B0%E9%A9%B1%E5%8A%A8"><span class="toc-text">5.1 为什么已经有 libvulkan.so.1，还会找不到驱动</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E6%B2%A1%E6%9C%89-vulkaninfo-%E6%97%B6%EF%BC%8C%E6%80%8E%E6%A0%B7%E8%AF%BB%E5%88%B0%E7%9C%9F%E5%AE%9E%E9%94%99%E8%AF%AF"><span class="toc-text">5.2 没有 vulkaninfo 时，怎样读到真实错误</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-Docker-%E5%AF%B9%E7%85%A7%E5%AE%9E%E9%AA%8C%EF%BC%8C%E9%AA%8C%E8%AF%81-graphics-%E5%88%B0%E5%BA%95%E6%9C%89%E6%B2%A1%E6%9C%89%E5%BD%B1%E5%93%8D"><span class="toc-text">6. Docker 对照实验，验证 graphics 到底有没有影响</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-%E5%85%88%E6%A3%80%E6%9F%A5%E6%95%85%E9%9A%9C%E5%AE%B9%E5%99%A8%E6%98%AF%E6%80%8E%E6%A0%B7%E5%90%AF%E5%8A%A8%E7%9A%84"><span class="toc-text">6.1 先检查故障容器是怎样启动的</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-%E5%90%8C%E4%B8%80%E9%95%9C%E5%83%8F%EF%BC%8C%E5%8F%AA%E6%94%B9%E4%B8%80%E4%B8%AA%E5%8F%98%E9%87%8F"><span class="toc-text">6.2 同一镜像，只改一个变量</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-3-%E5%A6%82%E6%9E%9C%E8%B5%B0%E7%9A%84%E6%98%AF%E5%8E%9F%E7%94%9F-CDI-%E6%88%96-JIT-CDI"><span class="toc-text">6.3 如果走的是原生 CDI 或 JIT-CDI</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E8%83%BD%E7%94%9F%E6%88%90%E5%9B%BE%E5%83%8F%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E5%BD%95%E4%B8%8D%E4%BA%86%E8%A7%86%E9%A2%91%EF%BC%9F"><span class="toc-text">7. 能生成图像，为什么录不了视频？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-%E6%8D%A2%E6%88%90-Kubernetes%EF%BC%8C%E5%BA%94%E8%AF%A5%E4%BB%8E%E5%93%AA%E4%B8%80%E5%B1%82%E6%9F%A5%EF%BC%9F"><span class="toc-text">8. 换成 Kubernetes，应该从哪一层查？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#8-1-%E5%9C%A8%E7%AE%A1%E7%90%86%E6%9C%BA%E4%B8%8A%E5%85%88%E7%9C%8B-Pod-%E8%B5%B0%E5%88%B0%E4%BA%86%E5%93%AA%E4%B8%80%E6%AD%A5"><span class="toc-text">8.1 在管理机上先看 Pod 走到了哪一步</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#8-2-%E5%90%8C%E4%B8%80%E9%95%9C%E5%83%8F%E5%8F%AA%E5%9C%A8%E6%9F%90%E4%B8%80%E5%8F%B0%E8%8A%82%E7%82%B9%E4%B8%8A%E5%A4%B1%E8%B4%A5"><span class="toc-text">8.2 同一镜像只在某一台节点上失败</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#9-%E5%9B%9E%E5%88%B0%E5%BC%80%E5%A4%B4%EF%BC%8C%E6%80%8E%E6%A0%B7%E7%A1%AE%E8%AE%A4%E4%BB%BF%E7%9C%9F%E7%9C%9F%E7%9A%84%E4%BF%AE%E5%A5%BD%E4%BA%86%EF%BC%9F"><span class="toc-text">9. 回到开头，怎样确认仿真真的修好了？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E6%8A%8A%E6%8E%92%E9%9A%9C%E6%96%B9%E6%B3%95%E7%94%A8%E5%88%B0%E9%9B%86%E7%BE%A4%E9%AA%8C%E6%94%B6"><span class="toc-text">把排障方法用到集群验收</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8F%82%E8%80%83%E8%B5%84%E6%96%99"><span class="toc-text">参考资料</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
