@@ -1,0 +1,349 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>4 MiB 的权重拆成四片，为什么存出了 16 MiB？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="每片只有 1 MiB，单独保存却带上了另外三片。用同一块权重实测 torch.save、contiguous、clone 和 PyTorch DCP 的写入量，再看怎样保留共享关系。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="4 MiB 的权重拆成四片，为什么存出了 16 MiB？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/23/2026-12-23-pytorch-checkpoint-view-storage/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="每片只有 1 MiB，单独保存却带上了另外三片。用同一块权重实测 torch.save、contiguous、clone 和 PyTorch DCP 的写入量，再看怎样保留共享关系。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-23T02:32:00.000Z">
+<meta property="article:modified_time" content="2026-12-23T02:34:14.043Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="PyTorch">
+<meta property="article:tag" content="分布式存储">
+<meta property="article:tag" content="Checkpoint">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "4 MiB 的权重拆成四片，为什么存出了 16 MiB？",
+  "url": "https://roger-lv.github.io/2026/12/23/2026-12-23-pytorch-checkpoint-view-storage/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-23T02:32:00.000Z",
+  "dateModified": "2026-12-23T02:34:14.043Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/23/2026-12-23-pytorch-checkpoint-view-storage/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '4 MiB 的权重拆成四片，为什么存出了 16 MiB？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">409</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">550</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">4 MiB 的权重拆成四片，为什么存出了 16 MiB？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">4 MiB 的权重拆成四片，为什么存出了 16 MiB？</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-23T02:32:00.000Z" title="Published 2026-12-23 10:32:00">2026-12-23</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>训练结束后，你准备把一张权重表分给四个推理进程。导出脚本很简单，每行存一个文件，进程启动时各读一行。原表只有 4 MiB，拆开后每个文件居然都有 4 MiB 多一点。把四个文件读回来拼在一起，所有数值又都对得上。</p>
+<p><strong>切下一行时，PyTorch 仍让它引用整张表的内存。分别调用四次 <code>torch.save</code>，每次都会把这块内存完整保存一遍。</strong> 最终每个进程只看到自己那一行，文件里却装着四行。</p>
+<p>这个现象用一台电脑就能复现。我们把模型缩小到四行，看看多出来的 12 MiB 究竟写在了哪里。</p>
+<span id="more"></span>
+<p><a href="/2026/12/11/2026-12-11-pytorch-dcp-load-resharding/">上次做检查点恢复实验</a>时，两个进程保存、三个进程恢复，分片边界变了，同一条记录被重复读出。这次还没有启动恢复进程，文件就已经变大了。两次实验查的是读写两端不同的环节。</p>
+<h2 id="先给每个文件算一笔账">先给每个文件算一笔账</h2>
+<p>训练中途保存下来、供以后恢复的状态叫作 Checkpoint（检查点）。这次只取其中一张权重表，模拟把它拆成四个能独立加载的文件。先运行这几行。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">import</span> torch</span><br><span class="line"></span><br><span class="line">w = torch.arange(<span class="number">4</span> * <span class="number">262144</span>, dtype=torch.float32).reshape(<span class="number">4</span>, <span class="number">262144</span>)</span><br><span class="line"><span class="keyword">for</span> i <span class="keyword">in</span> <span class="built_in">range</span>(<span class="number">4</span>):</span><br><span class="line">    torch.save(w[i], <span class="string">f&quot;row-<span class="subst">&#123;i&#125;</span>.pt&quot;</span>)</span><br></pre></td></tr></table></figure>
+<p><code>float32</code> 的每个数占 4 字节。一行有 262,144 个数，正好是 1,048,576 字节，也就是 1 MiB。四行一共 4 MiB。</p>
+<p>拿第 2 号文件看。编号从 0 开始，所以它装的应该是第三行。PyTorch 默认把这些数据放进一个 ZIP 归档。用 Python 自带的 <code>zipfile</code> 就能看里面每一项有多大。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">from</span> zipfile <span class="keyword">import</span> ZipFile</span><br><span class="line"></span><br><span class="line"><span class="keyword">with</span> ZipFile(<span class="string">&quot;row-2.pt&quot;</span>) <span class="keyword">as</span> z:</span><br><span class="line">    <span class="keyword">for</span> item <span class="keyword">in</span> z.infolist():</span><br><span class="line">        <span class="built_in">print</span>(item.filename, item.file_size)</span><br></pre></td></tr></table></figure>
+<p>在 PyTorch 2.8.0 上，我看到一条记录就占了整张表的大小。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">row-2/data/0 4194304</span><br></pre></td></tr></table></figure>
+<p><code>data/0</code> 是这个归档里第一块张量数据的编号，跟权重表的行号无关。光这一条就有 4,194,304 字节。即使把文件头、对齐填充和描述信息全去掉，多出来的三行依然在里面。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/notes/serialization.html#serialized-file-format-for-torch-save">PyTorch 2.8 的归档格式</a></p>
+<h2 id="单独保存第-2-行，为什么连第-0-行也写了进去？">单独保存第 2 行，为什么连第 0 行也写了进去？</h2>
+<p>把四行连续排在内存里。PyTorch 把真正存放这些字节的那块空间叫作 <strong>storage（底层存储）</strong>。取出 <code>w[2]</code> 时，只需记住从哪里开始、取多少个数、相邻两个数隔多远，就能在原来的内存里读出这一行。这样得到的张量叫作<strong>视图</strong>。</p><div class="article-path"><path-figure src="/figures/checkpoint-view-row.json"><details><summary>跟着第 2 号分片走一遍 · 分步图解</summary><ol><li><strong>取出一行</strong>。前面两行占 2 MiB。第 2 号分片从这里开始，往后读 1 MiB。取出这行时，四行仍然共用同一块内存。</li><li><strong>记录这一行的位置</strong>。保存时要记下从哪里开始、能取多少个元素。偏移量是 524288 个元素，长度是 262144 个元素。</li><li><strong>写入底层存储</strong>。这一行引用的底层存储有 4 MiB。torch.save 把四行的数据一起写进这个分片的归档，另外还有少量描述信息。</li><li><strong>按原来的偏移还原</strong>。加载后，张量从同样的位置开始，仍然只显示一行。只看形状，发现不了文件里还带上了另外三行。</li></ol></details></path-figure></div>
+<p>可以直接问这个张量三个问题。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">row = w[<span class="number">2</span>]</span><br><span class="line"><span class="built_in">print</span>(row.numel() * row.element_size())  <span class="comment"># 1048576，能看到多少字节</span></span><br><span class="line"><span class="built_in">print</span>(row.storage_offset())              <span class="comment"># 524288，开头跳过多少个元素</span></span><br><span class="line"><span class="built_in">print</span>(row.untyped_storage().nbytes())    <span class="comment"># 4194304，底层一共有多少字节</span></span><br></pre></td></tr></table></figure>
+<p>第二行输出的单位容易读错。跳过 524,288 个数，每个数 4 字节，所以起点在整块内存的 2 MiB 处。从这里向后看 1 MiB，就得到了我们要的那一行。</p>
+<p>保存时，PyTorch 把“怎么看这块内存”和“这块内存里的字节”分开记录。恢复时，它先拿回底层存储，再根据偏移量、形状和步长重建视图。这就解释了为什么加载后的形状完全正确，数据记录却大了四倍。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/tensor_view.html">张量视图</a> · <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/notes/serialization.html#saving-and-loading-tensors-preserves-views">保存与恢复视图</a></p>
+<p>有人会先加一句 <code>row.contiguous()</code>。这个方法保证张量的内存布局符合指定的连续格式。我们的每一行本来就是连续的，因此下面两个判断都成立。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">assert</span> row.is_contiguous()</span><br><span class="line"><span class="keyword">assert</span> row.contiguous() <span class="keyword">is</span> row</span><br></pre></td></tr></table></figure>
+<p>它连张量对象都没有换，底层当然还是那 4 MiB。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/generated/torch.Tensor.contiguous.html"><code>Tensor.contiguous</code> 的返回规则</a></p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>第 0 行的偏移量为 0，数据也连续。只把 w[0] 交给一次 torch.save，这条数据记录有多大？</legend><div class="quiz-option"><input type="radio" id="quiz-contiguous-0" name="quiz-contiguous"><label for="quiz-contiguous-0">1 MiB，因为这行从最开头读</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>起点为 0 只能说明前面没有要跳过的元素。后面三行仍在同一块底层存储里。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-contiguous-1" name="quiz-contiguous"><label for="quiz-contiguous-1">4 MiB，因为这行还引用整块存储</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>四行的偏移量各不相同，引用的底层存储大小却相同。单独保存哪一行都会写入 4 MiB 数据。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-contiguous-2" name="quiz-contiguous"><label for="quiz-contiguous-2">16 MiB，因为权重被分成了四行</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>这里只调用了一次保存。分别把四行交给四次保存，才会累计到 16 MiB。</p></div></div></fieldset>
+<h2 id="只改保存那一行，结果会怎样？">只改保存那一行，结果会怎样？</h2>
+<p>同一份 <code>w</code>，同样四行。前三组各写四个文件，最后一组把四行放进列表，一次写完。每组都重新加载，按行拼回原表，逐元素比较。</p>
+<div role="group" aria-label="四种保存方法的张量数据记录总量，实测，单位 MiB" style="margin:1.6rem 0;padding:1.1rem 0;border-block:1px solid var(--site-rule);font-size:.95rem;line-height:1.5;font-variant-numeric:tabular-nums">
+<strong>四行合计写入的张量数据 · MiB</strong>
+<div style="display:grid;grid-template-columns:max-content minmax(0,1fr) 2.5ch;gap:.8rem .85rem;align-items:center;margin:1.15rem 0;text-align:right">
+<span>逐行保存</span><span style="background:#508c84;height:1rem;width:100%"></span><b>16</b>
+<span>逐行 contiguous</span><span style="background:#508c84;height:1rem;width:100%"></span><b>16</b>
+<span>逐行 clone</span><span style="background:#508c84;height:1rem;width:25%"></span><b>4</b>
+<span>四行一起保存</span><span style="background:#508c84;height:1rem;width:25%"></span><b>4</b>
+</div>
+<small>本机 CPU 实测。只加总各归档中 data/数字 记录的字节数，不计文件头与元数据。</small>
+</div>
+<table>
+<thead>
+<tr>
+<th>传给 <code>torch.save</code> 的内容</th>
+<th style="text-align:right">调用次数</th>
+<th style="text-align:right">数据记录数</th>
+<th style="text-align:right">文件合计大小（字节）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>分别传 <code>w[i]</code></td>
+<td style="text-align:right">4</td>
+<td style="text-align:right">4</td>
+<td style="text-align:right">16,783,212</td>
+</tr>
+<tr>
+<td>分别传 <code>w[i].contiguous()</code></td>
+<td style="text-align:right">4</td>
+<td style="text-align:right">4</td>
+<td style="text-align:right">16,783,212</td>
+</tr>
+<tr>
+<td>分别传 <code>w[i].clone()</code></td>
+<td style="text-align:right">4</td>
+<td style="text-align:right">4</td>
+<td style="text-align:right">4,200,300</td>
+</tr>
+<tr>
+<td>一次传 <code>[w[i] for i in range(4)]</code></td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">1</td>
+<td style="text-align:right">4,195,988</td>
+</tr>
+</tbody>
+</table>
+<p>表里的文件大小包含归档开销，文件名和版本也会影响尾数。图和表都没有测量磁盘实际写入量、网络流量或保存耗时。</p>
+<p>最后两组都是 4 MiB，原因却不同。</p>
+<p><strong>逐行复制</strong>时，<code>clone()</code> 给这一行分配独立空间。第 2 行在新空间里从头开始，重新加载后偏移量也变成 0。每个文件装 1 MiB，保留了四个进程各读一份文件的能力。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/generated/torch.clone.html"><code>torch.clone</code> 文档</a></p>
+<p><strong>一起保存</strong>时，四行仍引用同一块内存。PyTorch 在这一次保存里给底层存储编号，遇到后面三行就复用这个编号。最后只写一条 4 MiB 的数据记录，再写下四种取法。我把它们读回来，第 2 行的偏移量还是 524,288。</p>
+<p>这里可以做一个更严格的对照。只打开<strong>一个</strong>文件，连续调用<strong>四次</strong> <code>torch.save</code>，并记下每次写完后文件里的位置。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">0 → 4,195,881 → 8,391,762 → 12,587,643 → 16,783,524 字节</span><br></pre></td></tr></table></figure>
+<p>文件只剩一个，数据还是写了四遍。每次进入 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/serialization.py#L1143-L1201"><code>_save</code></a>，都会新建一张存储编号表。写入时，程序遍历本次登记的存储，按 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/serialization.py#L1234-L1268"><code>storage.nbytes()</code></a> 取长度。把文件一直开着，无法让四次调用共用这张表。</p>
+<p>这组实验把四个归档串在了一起。脚本保存了上面的边界，读取时每次只把一段交给 <code>torch.load</code>。如果需要一个可以直接加载的普通 <code>.pt</code> 文件，用上一组的列表写法就够了。</p>
+<h2 id="换成-PyTorch-DCP，还会写出四份整表吗？">换成 PyTorch DCP，还会写出四份整表吗？</h2>
+<p>训练框架经常把写文件的工作交给 PyTorch Distributed Checkpoint，简称 DCP。它会把要保存的内容拆成写入任务。<a href="/2026/12/04/2026-12-04-pytorch-dcp-save-load-source/">前一篇跟过一次写入任务从哪里来</a>。这里继续追一步，看看文件写入器最终把多大的一块内存交给 <code>torch.save</code>。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;第 2 行 · 可见 1 MiB&quot;] --&gt; B[&quot;直接保存视图&quot;]
+    A --&gt; C[&quot;DCP 串行 CPU 路径&quot;]
+    B --&gt; D[&quot;原存储 · 4 MiB&quot;]
+    C --&gt; E[&quot;发现底层比这一行大&quot;]
+    E --&gt; F[&quot;复制这一行 · 1 MiB&quot;]
+    D --&gt; G[&quot;数据记录 · 4 MiB&quot;]
+    F --&gt; H[&quot;数据记录 · 1 MiB&quot;]</pre></div>
+<p>我把四个视图分别命名为 <code>row_0</code> 到 <code>row_3</code>，交给同一个文件系统写入器。下面这段在一个新建的空目录中运行，沿用前面的 <code>w</code>。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">import</span> torch.distributed.checkpoint <span class="keyword">as</span> dcp</span><br><span class="line"></span><br><span class="line">state = &#123;<span class="string">f&quot;row_<span class="subst">&#123;i&#125;</span>&quot;</span>: w[i] <span class="keyword">for</span> i <span class="keyword">in</span> <span class="built_in">range</span>(<span class="number">4</span>)&#125;</span><br><span class="line">meta = dcp.save(state, storage_writer=dcp.FileSystemWriter(<span class="string">&quot;dcp&quot;</span>), no_dist=<span class="literal">True</span>)</span><br><span class="line"><span class="built_in">print</span>(<span class="built_in">sorted</span>(x.length <span class="keyword">for</span> x <span class="keyword">in</span> meta.storage_data.values()))</span><br></pre></td></tr></table></figure>
+<p>数据文件 <code>__0_0.distcp</code> 共 <strong>4,200,612 字节</strong>，由四段各 1,050,153 字节的记录组成。另有一个单独的 <code>.metadata</code> 索引。脚本按索引切开这四段，检查出每段里面真正的张量数据都是 <strong>1,048,576 字节</strong>，再用 DCP 加载并逐行比对，全部相同。</p>
+<p>为什么它能省下来？看 PyTorch 2.8.0 的 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/filesystem.py#L379-L408">CPU 加载器选择</a>。这次在 CPU 上走到 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/filesystem.py#L116-L136"><code>_SerialCpuLoader.values</code></a>。它发现底层存储的元素数和当前张量的元素数不同，就先复制这一行。等到<a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/filesystem.py#L315-L343">写入器调用 <code>torch.save</code></a>，手里已经只有 1 MiB。</p>
+<p>这里用 <code>no_dist=True</code> 隔离写入器的行为，四行都是普通 CPU 张量。多机任务还要看每个进程实际持有什么张量、写计划给了谁、使用哪种后端。如果某个进程拿到的本来就是独立的 1 MiB 分片，就没有另外三行可以跟着它写出去。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/distributed.checkpoint.html#torch.distributed.checkpoint.state_dict_saver.save">DCP 保存接口</a></p>
+<h2 id="能给所有分片都加上-clone-吗？">能给所有分片都加上 clone 吗？</h2>
+<p>先做一个只改一个数的实验。从同一张表里取第 0 行，再取这一行开头的 5 个数。把它们一起保存、加载，再把整行的第一个数从 0 改成 −1。短张量里的第一个数会跟着变吗？</p>
+<table>
+<thead>
+<tr>
+<th>保存前怎么准备</th>
+<th>重新加载后修改整行</th>
+<th style="text-align:right">再读短张量的第一个数（实测）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>直接保存两个视图</td>
+<td><code>row[0] = -1</code></td>
+<td style="text-align:right">−1</td>
+</tr>
+<tr>
+<td>分别复制两个视图</td>
+<td><code>row[0] = -1</code></td>
+<td style="text-align:right">0</td>
+</tr>
+</tbody>
+</table>
+<p>两组加载时都能通过数值检查。只有真的改动一次，才看得出第二组失去了共享关系。假如恢复代码依赖这两个张量互相可见，一律复制就改变了程序行为。</p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>只想留下第 0 行和它的前 5 个数。恢复后改写整行的第一个数，短张量也必须跟着变。哪种保存方式既满足要求，又能把数据记录缩到 1 MiB？</legend><div class="quiz-option"><input type="radio" id="quiz-overlap-0" name="quiz-overlap"><label for="quiz-overlap-0">分别复制整行和前 5 个数，一起保存</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>两份副本各自有一块存储。初值相同，后续修改却无法传递。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-overlap-1" name="quiz-overlap"><label for="quiz-overlap-1">直接把 w[0] 和 w[0, :5] 放在一起保存</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>两者仍能共享，但都引用最初的 4 MiB 存储，还会多带上三行。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-overlap-2" name="quiz-overlap"><label for="quiz-overlap-2">先复制第 0 行，再从副本切出前 5 个数，一起保存</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>新的底层存储只有一行。短张量引用这一行的开头，同一次保存只写一份数据，恢复后两者仍共享那 5 个数。</p></div></div></fieldset>
+<h2 id="在自己的导出脚本里怎么查？">在自己的导出脚本里怎么查？</h2>
+<p>我会先挑一个异常大的文件，顺着三个位置对账。</p>
+<ol>
+<li><strong>切片之后</strong>，同时打印 <code>numel() * element_size()</code> 和 <code>untyped_storage().nbytes()</code>。前者估算这一片的逻辑字节数，后者告诉你背后有多大一块存储。对本文的稠密浮点张量，两个数字相差四倍。</li>
+<li><strong>写入之前</strong>，数清楚有几次保存，共享关系需要保留到哪里。四个进程必须独立取文件时，可以在导出端逐片复制、写完就释放，避免把全部副本同时留在内存里。如果需要共同恢复多个视图，就考虑在一次调用中保存它们。</li>
+<li><strong>加载之后</strong>，把各片拼回去核对数值。对需要共享的部分，再像上面那样做一次受控修改，检查另一边能不能看到。用测试副本做这一步，别直接修改训练中的权重。</li>
+</ol>
+<p><a href="/examples/checkpoint-view-storage.py">下载完整实验脚本</a>。实测环境为 macOS、Python 3.12.11、PyTorch 2.8.0，使用 CPU。脚本在临时目录里完成写入和读回，不需要模型文件。准备好 Python 3.12 后运行以下命令。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">python3.12 -m venv .venv</span><br><span class="line">.venv/bin/python -m pip install torch==2.8.0 numpy</span><br><span class="line">.venv/bin/python checkpoint-view-storage.py</span><br></pre></td></tr></table></figure>
+<p>看到 <code>all checks passed</code>，说明四组导出、单文件多次写入、DCP 读回和共享关系实验都通过了。</p>
+<p>回到开头的四个推理进程。假设每个进程只需要一行，并且不依赖行与行之间的共享关系，我会保留四个文件，在导出时把每一行单独复制出来。最后的验收条件很具体，<strong>只读 <code>row-2.pt</code>，能还原第 2 行，归档里也确实只装了这一行。</strong></p>
+<script defer src="/js/path-figure.js"></script></article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/23/2026-12-23-pytorch-checkpoint-view-storage/">https://roger-lv.github.io/2026/12/23/2026-12-23-pytorch-checkpoint-view-storage/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/pytorch-mixed/">PyTorch</a><a class="post-meta__tags" href="/tags/%E5%88%86%E5%B8%83%E5%BC%8F%E5%AD%98%E5%82%A8/">分布式存储</a><a class="post-meta__tags" href="/tags/Checkpoint/">Checkpoint</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/22/2026-12-22-kvm-qemu-kata/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">宿主机上找不到 Python，它的指令是谁执行的？从 Kata 读懂 QEMU 和 KVM</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/04/2026-12-04-pytorch-dcp-checkpoint-commit/"><time class="post-index-label" datetime="2026-12-04T01:00:00.000Z">2026-12-04</time><span class="post-index-title">旧 Checkpoint 为什么读出了新权重？两进程复现 PyTorch DCP 的提交边界</span></a></li><li><a class="post-index-row" href="/2026/12/04/2026-12-04-pytorch-dcp-save-load-source/"><time class="post-index-label" datetime="2026-12-04T04:26:00.000Z">2026-12-04</time><span class="post-index-title">一次 Checkpoint 到底怎样写完？沿 PyTorch DCP 源码走一遍</span></a></li><li><a class="post-index-row" href="/2026/12/11/2026-12-11-pytorch-dcp-load-resharding/"><time class="post-index-label" datetime="2026-12-11T01:58:00.000Z">2026-12-11</time><span class="post-index-title">恢复 12 个权重，为什么 PyTorch 解出了 24 个数？</span></a></li><li><a class="post-index-row" href="/2026/12/16/2026-12-16-pytorch-dataloader-prefetch-resume/"><time class="post-index-label" datetime="2026-12-16T01:03:00.000Z">2026-12-16</time><span class="post-index-title">恢复训练后，第 9 条样本怎么变成了第 25 条？从 DataLoader 预取看检查点里的数据进度</span></a></li><li><a class="post-index-row" href="/2026/11/05/2026-11-05-%E5%88%86%E5%B8%83%E5%BC%8F%E5%AD%98%E5%82%A8%E7%89%A9%E7%90%86%E5%AD%A6%E5%AF%B9%E8%B1%A1%E5%AD%98%E5%82%A8%E5%B9%B6%E8%A1%8C%E6%96%87%E4%BB%B6%E7%B3%BB%E7%BB%9F%E4%B8%8ECheckpoint%E9%A3%8E%E6%9A%B4/"><time class="post-index-label" datetime="2026-11-04T16:00:00.000Z">2026-11-05</time><span class="post-index-title">分布式存储物理学：对象存储、POSIX 并行文件系统与 Checkpoint 存储风暴</span></a></li><li><a class="post-index-row" href="/2026/11/09/2026-11-09-%E4%B8%AD%E9%97%B4%E6%BF%80%E6%B4%BB%E5%BC%A0%E9%87%8F%E7%9A%84%E4%B8%80%E7%94%9F/"><time class="post-index-label" datetime="2026-11-08T16:00:00.000Z">2026-11-09</time><span class="post-index-title">中间激活张量的一生：显存曲线为什么是锯齿状的，以及 token 与 d 到底是什么</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%85%88%E7%BB%99%E6%AF%8F%E4%B8%AA%E6%96%87%E4%BB%B6%E7%AE%97%E4%B8%80%E7%AC%94%E8%B4%A6"><span class="toc-text">先给每个文件算一笔账</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8D%95%E7%8B%AC%E4%BF%9D%E5%AD%98%E7%AC%AC-2-%E8%A1%8C%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E8%BF%9E%E7%AC%AC-0-%E8%A1%8C%E4%B9%9F%E5%86%99%E4%BA%86%E8%BF%9B%E5%8E%BB%EF%BC%9F"><span class="toc-text">单独保存第 2 行，为什么连第 0 行也写了进去？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8F%AA%E6%94%B9%E4%BF%9D%E5%AD%98%E9%82%A3%E4%B8%80%E8%A1%8C%EF%BC%8C%E7%BB%93%E6%9E%9C%E4%BC%9A%E6%80%8E%E6%A0%B7%EF%BC%9F"><span class="toc-text">只改保存那一行，结果会怎样？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E6%8D%A2%E6%88%90-PyTorch-DCP%EF%BC%8C%E8%BF%98%E4%BC%9A%E5%86%99%E5%87%BA%E5%9B%9B%E4%BB%BD%E6%95%B4%E8%A1%A8%E5%90%97%EF%BC%9F"><span class="toc-text">换成 PyTorch DCP，还会写出四份整表吗？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E8%83%BD%E7%BB%99%E6%89%80%E6%9C%89%E5%88%86%E7%89%87%E9%83%BD%E5%8A%A0%E4%B8%8A-clone-%E5%90%97%EF%BC%9F"><span class="toc-text">能给所有分片都加上 clone 吗？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%9C%A8%E8%87%AA%E5%B7%B1%E7%9A%84%E5%AF%BC%E5%87%BA%E8%84%9A%E6%9C%AC%E9%87%8C%E6%80%8E%E4%B9%88%E6%9F%A5%EF%BC%9F"><span class="toc-text">在自己的导出脚本里怎么查？</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
