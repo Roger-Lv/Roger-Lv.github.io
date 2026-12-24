@@ -1,0 +1,747 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>从 getpid() 到 GPU ioctl，读懂 gVisor 与 nvproxy | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="容器里能看到显卡，为什么 Isaac Sim 还可能渲染失败？从 getpid() 和管道实验入手，跟踪 systrap 如何把系统调用交给 Sentry，以及 nvproxy 怎样转换 GPU 请求里的文件描述符和指针。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="从 getpid() 到 GPU ioctl，读懂 gVisor 与 nvproxy">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/24/2026-12-24-gvisor-systrap-nvproxy/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="容器里能看到显卡，为什么 Isaac Sim 还可能渲染失败？从 getpid() 和管道实验入手，跟踪 systrap 如何把系统调用交给 Sentry，以及 nvproxy 怎样转换 GPU 请求里的文件描述符和指针。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-24T11:26:11.000Z">
+<meta property="article:modified_time" content="2026-12-24T11:26:11.518Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Linux">
+<meta property="article:tag" content="GPU">
+<meta property="article:tag" content="NVIDIA">
+<meta property="article:tag" content="gVisor">
+<meta property="article:tag" content="IsaacSim">
+<meta property="article:tag" content="容器运行时">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "从 getpid() 到 GPU ioctl，读懂 gVisor 与 nvproxy",
+  "url": "https://roger-lv.github.io/2026/12/24/2026-12-24-gvisor-systrap-nvproxy/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-24T11:26:11.000Z",
+  "dateModified": "2026-12-24T11:26:11.518Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/24/2026-12-24-gvisor-systrap-nvproxy/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '从 getpid() 到 GPU ioctl，读懂 gVisor 与 nvproxy',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">421</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">558</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">从 getpid() 到 GPU ioctl，读懂 gVisor 与 nvproxy</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">从 getpid() 到 GPU ioctl，读懂 gVisor 与 nvproxy</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-24T11:26:11.000Z" title="Published 2026-12-24 19:26:11">2026-12-24</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>同一台 GPU 服务器，同一个镜像，只把容器运行时从 <code>runc</code> 换成 <code>runsc</code>。假设容器里能看到 <code>/dev/nvidia0</code>，<code>nvidia-smi</code> 也能列出显卡，为什么 Isaac Sim 还可能在相机渲染时失败？</p>
+<p>要找出故障发生在哪一层，可以从一次驱动请求入手。驱动库把命令发给一个打开的设备，沙箱需要先回答三个问题。</p>
+<ol>
+<li>应用执行 <code>syscall</code> 指令时，谁拿到了控制权？</li>
+<li>应用说的「文件描述符 7」，在宿主机上指向哪个设备？</li>
+<li>如果命令参数里还藏着另一个文件描述符，或者一个指向应用内存的指针，谁来转换它？</li>
+</ol>
+<p><strong>gVisor 的应用内核 Sentry 负责理解系统调用。Sentry 内部的 nvproxy 负责理解 NVIDIA 设备请求。最终操作 GPU 的仍是宿主机上的 NVIDIA 内核驱动。</strong></p>
+<p>本文从一次 <code>getpid()</code> 开始，经过一个不用 GPU 就能做的管道实验，最后跟踪真实的 NVIDIA 命令 <code>NV_ESC_REGISTER_FD</code>，从应用一路读到宿主机驱动。</p>
+<blockquote>
+<p><strong>阅读范围</strong>　以 Linux x86-64、gVisor <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/tree/release-20261130.0">release-20261130.0</a> 为例，驱动侧对照 NVIDIA <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/open-gpu-kernel-modules/tree/595.112.07">595.112.07</a>。文中的源码链接固定到这两个版本。示例中的 FD 数字用于解释映射关系，实际运行时由各自的文件描述符表分配。</p>
+</blockquote>
+<h2 id="1-一个容器里，谁在扮演内核？">1. 一个容器里，谁在扮演内核？</h2>
+<p>下文把运行容器的 Linux 节点称为宿主机，并用 FD（文件描述符）表示进程用来引用已打开文件或设备的编号。应用程序通过<strong>系统调用</strong>向操作系统请求服务。打开文件用 <code>openat()</code>，查询当前进程号用 <code>getpid()</code>，向设备发送控制命令常用 <code>ioctl()</code>。</p>
+<p>普通容器中的进程执行 <code>getpid()</code> 时，宿主机 Linux 会根据进程所在的 PID 命名空间返回结果。换用 gVisor 后，应用仍然调用相同的接口，计算结果的工作却交给了 <strong>Sentry</strong>。</p>
+<p>Sentry 是用 Go 编写的应用内核。它维护沙箱里的进程、线程、地址空间、文件描述符表和网络状态。对应用来说，Sentry 提供 Linux 接口。对宿主机来说，Sentry 自己也是运行在用户态、受到权限和系统调用规则约束的进程。</p>
+<h3 id="1-1-先区分创建沙箱和运行应用">1.1 先区分创建沙箱和运行应用</h3>
+<p>假设 Kubernetes 已经为 Pod 选中了使用 <code>runsc</code> 的运行时。图中虚线代表启动和配置，实线代表应用运行后可能经过的路径。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    R[&quot;containerd 与运行时 shim&quot;] -.-&gt; S[&quot;runsc 创建沙箱&quot;]
+    S -.-&gt; K
+    S -.-&gt; G[&quot;Gofer 文件系统代理&quot;]
+    subgraph Box[&quot;一个 gVisor 沙箱&quot;]
+        A[&quot;应用与用户态驱动库&quot;] --&gt; P[&quot;Platform 捕获系统调用&quot;]
+        subgraph Sent[&quot;Sentry 应用内核&quot;]
+            K[&quot;按系统调用号分发&quot;]
+            T[&quot;进程与内存管理&quot;]
+            F[&quot;虚拟文件系统 VFS&quot;]
+            N[&quot;网络协议栈 Netstack&quot;]
+            V[&quot;NVIDIA 设备代理 nvproxy&quot;]
+            K --&gt; T
+            K --&gt; F
+            K --&gt; N
+            F --&gt;|GPU 设备| V
+        end
+        P --&gt; K
+    end
+    F --&gt;|部分文件操作| G
+    G --&gt; H[&quot;宿主机 Linux&quot;]
+    N --&gt;|网络端点| H
+    V --&gt;|允许的设备请求| D[&quot;宿主机 NVIDIA 内核驱动&quot;]
+    D --&gt; GPU[&quot;物理 GPU&quot;]</pre></div>
+<p>图中把 NVIDIA 模块单独画出，便于追踪 GPU 请求。它实际运行在宿主机 Linux 内核中。图中省略了 Sentry 自身为调度、内存映射等操作使用的宿主机接口。</p>
+<table>
+<thead>
+<tr>
+<th>组件</th>
+<th>它具体做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>runsc</code></td>
+<td>gVisor 提供的容器运行时，遵循开放容器倡议（OCI）的规范。读取容器配置，负责创建、启动和停止沙箱。</td>
+</tr>
+<tr>
+<td>Platform</td>
+<td>负责切换到应用执行，捕获系统调用、缺页等事件，再把线程状态交给 Sentry。</td>
+</tr>
+<tr>
+<td>Sentry</td>
+<td>每个沙箱有自己的实例。它决定当前调用如何处理，维护应用看到的内核对象。</td>
+</tr>
+<tr>
+<td>VFS 与 Gofer</td>
+<td>VFS 根据路径或 FD 找到文件对象。Gofer 是协助访问宿主机文件的独立进程。启用 Directfs 时，Sentry 还能通过已有的宿主机目录 FD 完成部分操作。</td>
+</tr>
+<tr>
+<td>Netstack</td>
+<td>gVisor 的用户态网络协议栈，处理默认沙箱网络模式下的 TCP/IP 等协议。</td>
+</tr>
+<tr>
+<td>nvproxy</td>
+<td>Sentry 内的设备实现。负责解释 NVIDIA 设备命令、转换参数，调用宿主机驱动。</td>
+</tr>
+</tbody>
+</table>
+<p>为什么要维护这么多状态？<strong>Sentry 自己知道答案时，就可以直接回答。</strong> 例如查询进程号、读取沙箱里的管道状态。确实需要外部资源时，它会选择相应的宿主机接口。应用的一次系统调用和 Sentry 发起的宿主机系统调用没有固定的一一对应关系。</p>
+<p>延伸阅读 · <a target="_blank" rel="noopener" href="https://gvisor.dev/docs/#what-are-the-different-components">gVisor 组件说明</a> · <a target="_blank" rel="noopener" href="https://gvisor.dev/docs/user_guide/filesystem/#directfs">文件系统与 Directfs</a> · <a target="_blank" rel="noopener" href="https://gvisor.dev/docs/architecture_guide/networking/">网络架构</a></p>
+<h3 id="1-2-和-runc、Kata、Firecracker-的区别">1.2 和 runc、Kata、Firecracker 的区别</h3>
+<p>理解这些技术时，可以先看「应用的 Linux 系统调用最后由谁实现」。</p>
+<table>
+<thead>
+<tr>
+<th>运行方式</th>
+<th>谁实现应用看到的 Linux 接口</th>
+<th>如何形成隔离</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>普通 <code>runc</code> 容器</td>
+<td>宿主机 Linux</td>
+<td>使用命名空间划分资源视图，结合 cgroup、权限和 seccomp 等机制约束进程</td>
+</tr>
+<tr>
+<td>gVisor 的 <code>runsc</code></td>
+<td>Sentry</td>
+<td>每个沙箱有独立的应用内核，宿主机限制它可以使用的接口</td>
+</tr>
+<tr>
+<td>Kata Containers 的典型配置</td>
+<td>虚拟机里的 Guest Linux</td>
+<td>容器在虚拟机内运行，虚拟机有自己的 Linux 内核</td>
+</tr>
+<tr>
+<td>Firecracker 启动的 Linux microVM</td>
+<td>虚拟机里的 Guest Linux</td>
+<td>Firecracker 作为虚拟机监控器，借助 KVM 运行精简虚拟机</td>
+</tr>
+</tbody>
+</table>
+<p><a target="_blank" rel="noopener" href="https://github.com/kata-containers/kata-containers">Kata</a> 是容器运行时方案，<a target="_blank" rel="noopener" href="https://firecracker-microvm.github.io/">Firecracker</a> 是虚拟机监控器，两者的抽象层次不同。gVisor 也可以使用 KVM 来切换应用执行上下文。此时处理应用系统调用的仍然是 Sentry，无须再引导一套完整的 Guest Linux。早期的 gVisor 还曾用 <code>ptrace</code> 跟踪应用线程来拦截调用。现在的默认平台是下文要讲的 <code>systrap</code>。</p>
+<h2 id="2-应用执行-syscall-后，Sentry-怎么拿到控制权？">2. 应用执行 syscall 后，Sentry 怎么拿到控制权？</h2>
+<p>在 x86-64 上，程序通常把系统调用号和参数放进寄存器，再执行 <code>syscall</code> 指令。CPU 明明会进入宿主机内核，用户态的 Sentry 怎么还能接管它？</p>
+<p>关键在于区分<strong>进入宿主机内核</strong>和<strong>由宿主机执行应用请求的操作</strong>。Linux 可以在真正执行该操作之前，将控制权交给用户态的信号处理程序。gVisor 默认的 <a target="_blank" rel="noopener" href="https://gvisor.dev/docs/architecture_guide/platforms/#systrap">systrap</a> 平台利用了这个能力。</p>
+<h3 id="2-1-先看一次尚未优化的调用">2.1 先看一次尚未优化的调用</h3>
+<p>应用代码运行在 gVisor 准备的线程上。该线程里有一小段负责与 Sentry 通信的代码，源码称为 stub。下图中的应用和 stub 是同一个执行线程上的两段代码，Sentry 则在另一个进程中。图中的 SUD 是 Linux 的系统调用用户分发机制（Syscall User Dispatch）。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant A as 应用代码
+    participant L as 宿主机 Linux
+    participant B as stub 处理程序
+    participant S as Sentry
+    A-&gt;&gt;L: 执行 syscall 指令
+    alt SUD 可用
+        L--&gt;&gt;B: 向当前线程递送 SIGSYS
+    else 使用 seccomp 回退路径
+        L--&gt;&gt;B: TRAP 动作触发 SIGSYS
+    end
+    B-&gt;&gt;S: 通过共享上下文报告调用和寄存器状态
+    Note over S: 查表处理并写入返回值
+    S--&gt;&gt;B: 恢复这个应用上下文
+    B--&gt;&gt;A: 应用从调用之后继续运行</pre></div>
+<p>源码中可以看到三处关键动作。</p>
+<ol>
+<li><strong>决定怎样捕获调用。</strong> 在 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/platform/systrap/subprocess.go#L313-L330">subprocess.go</a> 中，gVisor 创建线程时尝试通过 <code>prctl</code> 开启 SUD。它给 stub 保留一段可执行必要系统调用的地址范围。内核不支持该机制并返回 <code>EINVAL</code> 时，代码会继续使用 seccomp 捕获。对应的 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/platform/systrap/stubfilter/stubfilter.go#L154-L198">stub 过滤规则</a> 只放行少量必要操作，默认动作为 <code>Trap</code>。seccomp 是 Linux 对系统调用进行过滤的机制，其中 <code>SECCOMP_RET_TRAP</code> 会阻止原调用执行，并向发起调用的线程递送 <code>SIGSYS</code> 信号。</li>
+<li><strong>保存应用当时的状态。</strong> 在 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/platform/systrap/sysmsg/sighandler_amd64.c#L316-L327">amd64 信号处理程序</a> 中，<code>SIGSYS</code> 会被识别为系统调用事件。stub 和 Sentry 借助 <code>sysmsg</code> 模块和共享内存中的上下文交换寄存器等信息。应用自己的 Python 代码无需安装信号处理器。</li>
+<li><strong>把执行权交回 Sentry。</strong> <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/platform/systrap/subprocess.go#L920-L975">switchToApp</a> 等待上下文状态变化，取回寄存器并识别事件。<a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/platform/systrap/systrap.go#L177-L216">Platform.Switch</a> 返回后，Sentry 就可以处理这次调用。</li>
+</ol>
+<p><strong>每次调用都要接收一个信号吗？</strong> 在 amd64 上，gVisor 可以识别某些固定的系统调用指令序列，把它们改写为到用户态处理入口的跳转。后续执行到这个位置时，可能省掉内核递送信号的开销。处理结果仍由 Sentry 决定。可对照 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/platform/systrap/systrap.go#L192-L215">PatchSyscall 调用点</a> 和 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/platform/systrap/sysmsg/sighandler_amd64.c#L447-L468">快速入口 __syshandler</a>。</p>
+<blockquote>
+<p><strong>分清拦截和隔离。</strong> 上面的机制让应用的调用回到 Sentry。另一组 seccomp 规则约束 Sentry 自己可以向宿主机发出哪些请求。Linux 的 <a target="_blank" rel="noopener" href="https://docs.kernel.org/admin-guide/syscall-user-dispatch.html">SUD 文档</a> 说明了重定向原理。单靠这种重定向无法构成完整的沙箱安全边界。</p>
+</blockquote>
+<h3 id="2-2-跟一遍-getpid-的源码">2.2 跟一遍 getpid() 的源码</h3>
+<p>现在 Sentry 已经拿到了应用的寄存器状态。它如何知道应用想查进程号？</p>
+<table>
+<thead>
+<tr>
+<th>顺序</th>
+<th>源码位置</th>
+<th>只看这一步做了什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/kernel/task_run.go#L273-L290">task_run.go</a></td>
+<td>从 <code>Switch</code> 返回，正常系统调用事件进入 <code>t.doSyscall()</code>。</td>
+</tr>
+<tr>
+<td>2</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/kernel/task_syscall.go#L213-L239">task_syscall.go</a></td>
+<td>读取系统调用号 <code>sysno</code> 和参数 <code>args</code>，按需检查沙箱内任务的 seccomp 策略。</td>
+</tr>
+<tr>
+<td>3</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/kernel/task_syscall.go#L131-L147">executeSyscall</a></td>
+<td>通过 <code>Lookup(sysno)</code> 找到处理函数并调用。</td>
+</tr>
+<tr>
+<td>4</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/syscalls/linux/linux64.go#L28-L75">amd64 系统调用表</a></td>
+<td>这个架构的调用号 <code>39</code> 对应 <code>Getpid</code>，<code>16</code> 对应后面要看的 <code>Ioctl</code>。</td>
+</tr>
+<tr>
+<td>5</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/syscalls/linux/sys_thread.go#L55-L63">Getpid</a></td>
+<td>取当前任务所属线程组的 ID。Linux 中同一进程的多个线程共享这个进程号。</td>
+</tr>
+<tr>
+<td>6</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/kernel/task_syscall.go#L326-L343">doSyscallInvoke</a></td>
+<td>将成功的返回值或失败的错误码写入应用寄存器状态。</td>
+</tr>
+</tbody>
+</table>
+<p><code>Getpid</code> 的核心只有这一行 Go 代码。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">return</span> <span class="type">uintptr</span>(t.ThreadGroup().ID()), <span class="literal">nil</span>, <span class="literal">nil</span></span><br></pre></td></tr></table></figure>
+<p>这里的 <code>t</code> 是 Sentry 管理的任务。线程组 ID 已经在它维护的数据结构里了。如果直接查询 Sentry 进程在宿主机上的 PID，拿到的就会是另一个进程的身份。</p>
+<p>这也揭示了 gVisor 的代价。应用真正做计算时仍在 CPU 上运行，频繁陷入系统调用时则要多做上下文切换和分发。不同工作负载的开销差异很大，适合按实际场景测量。</p>
+<h2 id="3-做个小实验，看看-ioctl-到底交给谁">3. 做个小实验，看看 ioctl 到底交给谁</h2>
+<p><code>ioctl(fd, request, arg)</code> 可以理解成「对 <code>fd</code> 引用的对象发出指定命令」。三个参数各有分工。</p>
+<ul>
+<li><code>fd</code> 是文件描述符，表示操作哪个已打开的对象。</li>
+<li><code>request</code> 是命令，表示要求这个对象做什么。</li>
+<li><code>arg</code> 由具体命令解释，可以是数字，也可以是指向参数结构体的地址。</li>
+</ul>
+<p>先不碰显卡。在装有 Python 3 的 Linux 环境中运行下面的例子，普通容器和 gVisor 容器都可以用。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br><span class="line">23</span><br></pre></td><td class="code"><pre><span class="line">python3 - &lt;&lt;<span class="string">&#x27;PY&#x27;</span></span><br><span class="line">import array</span><br><span class="line">import fcntl</span><br><span class="line">import os</span><br><span class="line">import termios</span><br><span class="line"></span><br><span class="line">r, w = os.pipe()</span><br><span class="line"></span><br><span class="line">def available():</span><br><span class="line">    count = array.array(<span class="string">&quot;i&quot;</span>, [0])</span><br><span class="line">    fcntl.ioctl(r, termios.FIONREAD, count, True)</span><br><span class="line">    <span class="built_in">return</span> count[0]</span><br><span class="line"></span><br><span class="line">try:</span><br><span class="line">    <span class="built_in">print</span>(<span class="string">&quot;PID =&quot;</span>, os.getpid())</span><br><span class="line">    os.write(w, b<span class="string">&quot;abc&quot;</span>)</span><br><span class="line">    <span class="built_in">print</span>(<span class="string">&quot;读取前可用字节数 =&quot;</span>, available())</span><br><span class="line">    <span class="built_in">print</span>(<span class="string">&quot;实际读到 =&quot;</span>, os.read(r, 1))</span><br><span class="line">    <span class="built_in">print</span>(<span class="string">&quot;读取后可用字节数 =&quot;</span>, available())</span><br><span class="line">finally:</span><br><span class="line">    os.close(r)</span><br><span class="line">    os.close(w)</span><br><span class="line">PY</span><br></pre></td></tr></table></figure>
+<p>忽略每次都会变化的 PID，可以看到查询结果从 3 变成了 2。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">读取前可用字节数 = 3</span><br><span class="line">实际读到 = b&#x27;a&#x27;</span><br><span class="line">读取后可用字节数 = 2</span><br></pre></td></tr></table></figure>
+<p><code>FIONREAD</code> 查询管道里还有多少字节。传给 <code>ioctl</code> 的 <code>count</code> 是一个可写缓冲区，处理函数把结果写进去。第一次查询后仍然可以读到 <code>a</code>，说明查询本身没有取走数据。</p>
+<p>现在看 gVisor 如何得到这两个数字。Sentry 的 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/syscalls/linux/sys_file.go#L307-L322">Ioctl 入口</a> 会按应用的 FD 查文件表，找不到就返回 <code>EBADF</code>。处理完通用命令后，其他请求交给 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/syscalls/linux/sys_file.go#L389-L393">file.Ioctl</a>，再由 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/vfs/file_description.go#L798-L800">VFS 调用具体对象的方法</a>。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;Sentry 收到 ioctl&quot;] --&gt; B{&quot;FD 有效？&quot;}
+    B --&gt;|否| E[&quot;返回 EBADF&quot;]
+    B --&gt;|是| C{&quot;通用命令？&quot;}
+    C --&gt;|是| D[&quot;由通用逻辑处理&quot;]
+    C --&gt;|否| F{&quot;对象类型？&quot;}
+    F --&gt;|管道| P[&quot;Pipe.Ioctl&quot;]
+    F --&gt;|NVIDIA 前端设备| N[&quot;frontendFD.Ioctl&quot;]
+    F --&gt;|统一内存设备| U[&quot;uvmFD.Ioctl&quot;]
+    P --&gt; R[&quot;FIONREAD 读取排队字节数&quot;]
+    N --&gt; V[&quot;按前端命令号选择处理函数&quot;]
+    U --&gt; W[&quot;按 UVM 命令选择处理函数&quot;]</pre></div>
+<p>在管道分支里，<a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/kernel/pipe/vfs.go#L265-L268">VFSPipeFD.Ioctl</a> 调用 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/kernel/pipe/pipe_util.go#L137-L155">Pipe.Ioctl</a>。后者读取内部队列长度，再把一个 32 位整数写回应用缓冲区。Sentry 已经维护了管道，自然知道还剩几个字节。</p>
+<p><strong>把 FD 换成指向 <code>/dev/nvidia0</code> 的设备 FD，通用入口保持不变，后面的处理函数就变了。</strong> 这就是 nvproxy 接入 Sentry 的位置。图中只列出了三个分支，VFS 还可以分发给终端、套接字等其他对象。</p>
+<blockquote>
+<p>相同的输出说明两种环境给应用提供了相同的行为。要判断处理函数到底在哪一层执行，还要看源码或运行时跟踪。只凭打印出的 PID 和字节数无法证明容器正在使用 gVisor。</p>
+</blockquote>
+<h2 id="4-先打开设备，再谈-GPU-命令">4. 先打开设备，再谈 GPU 命令</h2>
+<p>沙箱里的 Python 进程可以加载 <code>libcuda.so</code>，也可以通过 Vulkan 加载器找到 NVIDIA 的用户态图形驱动。需要内核配合时，驱动库会打开设备文件，通过 <code>ioctl</code>、<code>mmap</code> 等接口与驱动交互。</p>
+<p>这里有三个容易混在一起的角色。</p>
+<table>
+<thead>
+<tr>
+<th>角色</th>
+<th>所在位置</th>
+<th>负责的工作</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>NVIDIA 用户态驱动库</td>
+<td>应用进程</td>
+<td>把 CUDA、Vulkan 等上层操作组织成驱动能够理解的请求</td>
+</tr>
+<tr>
+<td>nvproxy</td>
+<td>Sentry 内部</td>
+<td>实现沙箱里 NVIDIA 字符设备的部分接口，检查命令和能力，转换 FD 与内存参数</td>
+</tr>
+<tr>
+<td>NVIDIA 内核态驱动</td>
+<td>宿主机 Linux 内核</td>
+<td>管理 GPU 资源，处理设备请求，与硬件交互</td>
+</tr>
+</tbody>
+</table>
+<p><code>nvproxy</code> 看得见的是驱动接口。一个 CUDA API 调用可以触发多个设备请求，也可能无需新的系统调用。GPU 仍在硬件上执行计算和渲染指令。下面跟踪的是其中一条设备控制路径，内存映射和后续 GPU 执行还有各自的机制。</p>
+<h3 id="4-1-启动时注册设备">4.1 启动时注册设备</h3>
+<p>查看 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/nvproxy.go#L63-L134">nvproxy.Register</a>，可以把初始化过程拆成两步。</p>
+<ol>
+<li>用驱动版本查二进制接口（ABI）表，检查该版本是否允许使用，构造这次沙箱使用的处理函数集合，并保存启用的驱动能力。</li>
+<li>向 Sentry 的 VFS 注册字符设备实现。普通 GPU 节点和控制节点使用 <code>frontendDevice</code>，统一虚拟内存设备有独立的 <code>uvmDevice</code>。</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>常见设备</th>
+<th>用途</th>
+<th>处理入口</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>/dev/nvidia0</code></td>
+<td>对应一张 GPU 的设备节点</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/frontend.go#L213-L262">frontendFD.Ioctl</a></td>
+</tr>
+<tr>
+<td><code>/dev/nvidiactl</code></td>
+<td>NVIDIA 驱动的控制设备</td>
+<td>同一套前端设备处理逻辑</td>
+</tr>
+<tr>
+<td><code>/dev/nvidia-uvm</code></td>
+<td>统一虚拟内存管理，即 UVM</td>
+<td><a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/uvm.go#L132-L161">uvmFD.Ioctl</a></td>
+</tr>
+</tbody>
+</table>
+<p>注册某类设备的处理方法和给容器分配实际 GPU 是两件事。前者让 Sentry 知道怎么处理该设备，后者决定这个容器能访问哪些设备。</p>
+<h3 id="4-2-打开时建立两层-FD-的对应关系">4.2 打开时建立两层 FD 的对应关系</h3>
+<p>当用户态驱动打开 <code>/dev/nvidia0</code> 时，VFS 找到 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/frontend.go#L60-L89">frontendDevice.Open</a>。这个方法创建 <code>frontendFD</code>，通过 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/nvproxy.go#L311-L333">openHostDevFile</a> 获取宿主机侧的 FD，保存到 <code>hostFD</code> 字段，再将 VFS 文件对象交回 Sentry。</p>
+<p>获取宿主机 FD 的方式取决于配置。可以由设备 Gofer 代为打开，也可以由 Sentry 按受限路径打开。之后的设备请求会使用已经持有的 FD。</p>
+<p>假设在同一个应用中，用户态驱动先后打开了两个设备。</p>
+<table>
+<thead>
+<tr>
+<th>应用 FD 表中的编号</th>
+<th>Sentry 找到的对象</th>
+<th>Sentry 进程持有的宿主机 FD</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>7</code></td>
+<td>指向 <code>/dev/nvidia0</code> 的 <code>frontendFD</code></td>
+<td><code>42</code></td>
+</tr>
+<tr>
+<td><code>8</code></td>
+<td>指向 <code>/dev/nvidiactl</code> 的 <code>frontendFD</code></td>
+<td><code>45</code></td>
+</tr>
+</tbody>
+</table>
+<p>FD 只是某一张表的索引。应用说「7 号」，Sentry 得先查应用自己的表，再从查到的对象中取出 <code>hostFD = 42</code>。即使两个表里的数字碰巧相同，也必须按对象关系寻找，不能假设它们相等。</p>
+<h2 id="5-跟踪一次真实的-GPU-请求">5. 跟踪一次真实的 GPU 请求</h2>
+<h3 id="5-1-一个命令为什么需要两个-FD？">5.1 一个命令为什么需要两个 FD？</h3>
+<p>NVIDIA 的 <code>NV_ESC_REGISTER_FD</code> 用于给当前打开的设备文件关联一个控制 FD。这条命令适合学习代理机制，因为它把两个 FD 放在了不同位置。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">ioctl 的第一个参数      = 7     对 /dev/nvidia0 发命令</span><br><span class="line">ioctl 的命令字段        = 编码后的 NV_ESC_REGISTER_FD 请求</span><br><span class="line">第三个参数指向的结构体  = { CtlFD: 8 }</span><br></pre></td></tr></table></figure>
+<p>这里写的是参数示意。真实请求需要按驱动 ABI 编码命令号和参数大小。对照 NVIDIA 的 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/595.112.07/kernel-open/common/inc/nv-ioctl.h#L126-L129">nv_ioctl_register_fd_t</a> 与 gVisor 的 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/abi/nvgpu/frontend.go#L102-L108">IoctlRegisterFD</a>，会发现结构体里确实有一个整数型控制 FD 字段。</p>
+<p><strong>只把外层的 <code>7</code> 换成 <code>42</code> 仍然会出错。</strong> 里面的 <code>8</code> 属于应用的 FD 表。宿主机驱动如果在 Sentry 的表里查 8，可能找不到，也可能找到完全无关的文件。</p>
+<h3 id="5-2-请求怎样走到宿主机？">5.2 请求怎样走到宿主机？</h3>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant A as 应用驱动库
+    participant V as Sentry 与 VFS
+    participant N as nvproxy
+    participant H as NVIDIA 内核驱动
+    A-&gt;&gt;V: 对 FD 7 发命令，参数含 CtlFD 8
+    Note over V: 查 FD 7 对应的设备文件
+    V-&gt;&gt;N: 调用该文件的 Ioctl 方法
+    Note over N: 选处理函数，检查能力
+    Note over N: 复制参数，转换 FD 8 为 45
+    N-&gt;&gt;H: 对宿主机 FD 42 发命令，参数含 CtlFD 45
+    Note over H: 检查控制 FD 并建立关联
+    H--&gt;&gt;N: 返回成功或错误
+    N--&gt;&gt;V: 返回调用结果
+    V--&gt;&gt;A: 应用得到返回值，原参数仍为 8</pre></div>
+<p>图中的 VFS 和 nvproxy 都在 Sentry 内。把它们分列，是为了看清通用文件逻辑与设备专用逻辑的分工。</p>
+<p><strong>第一步，找到处理函数。</strong> <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/frontend.go#L213-L262">frontendFD.Ioctl</a> 从请求中提取命令编号 <code>nr</code>、参数长度和参数地址。随后通过当前 ABI 的 <code>frontendIoctl[nr]</code> 查表。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">result, err := fd.dev.nvp.abi.frontendIoctl[nr].handle(&amp;fi)</span><br></pre></td></tr></table></figure>
+<p>这里有两次查表。第一次用系统调用号 <code>16</code> 找到 Linux 的 <code>ioctl</code> 入口。第二次用设备命令号 <code>nr</code> 找到具体的处理函数。在 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/version.go#L190-L205">version.go 的前端表</a> 里，<code>NV_ESC_REGISTER_FD</code> 对应 <code>frontendRegisterFD</code>。</p>
+<p><strong>第二步，检查处理函数和能力。</strong> <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/handlers.go#L38-L66">handlers.go</a> 检查该命令是否有处理函数，并检查当前启用的能力与该函数允许的能力是否有交集。只有通过检查，才进入专用函数。</p>
+<p><strong>第三步，换掉结构体中的 FD。</strong> 下方是 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/frontend.go#L412-L432">frontendRegisterFD</a> 的等价伪代码，保留了主要检查，省略了引用计数和具体错误处理。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">检查参数长度是否等于 IoctlRegisterFD 的大小</span><br><span class="line">参数副本 = 从应用地址复制参数</span><br><span class="line">控制文件 = 在当前应用的 FD 表中查找 参数副本.CtlFD</span><br><span class="line">如果查不到，或文件实现不是 frontendFD，返回 EINVAL</span><br><span class="line"></span><br><span class="line">参数副本.CtlFD = 控制文件.hostFD</span><br><span class="line">使用当前设备的 hostFD 和参数副本调用宿主机 ioctl</span><br></pre></td></tr></table></figure>
+<p>真正替换 FD 的是下面这行 Go 代码。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">ioctlParams.CtlFD = ctlFile.hostFD</span><br></pre></td></tr></table></figure>
+<p>它改变的是 <strong>Sentry 里的参数副本</strong>。应用原先传入的 <code>8</code> 仍然保留在原处。</p>
+<p><strong>第四步，发起宿主机调用。</strong> <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/frontend_unsafe.go#L40-L46">frontendIoctlInvokeNoStatus</a> 使用 <code>fi.fd.hostFD</code> 作为外层 FD，根据命令编号和参数大小<a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/frontend.go#L267-L269">重建命令</a>，传入 Sentry 本地参数副本的地址。到这一步，两个 FD 和参数地址都已经能在发起宿主机调用的进程里解释。</p>
+<p><strong>第五步，驱动完成关联。</strong> 在 NVIDIA <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/595.112.07/src/nvidia/arch/nvalloc/unix/src/escape.c#L921-L998">escape.c</a> 中，驱动检查参数大小、控制 FD 的类型以及是否存在非法重复关联，再保存关联。gVisor 负责转换，驱动负责设备语义。这个命令无需把控制 FD 写回应用，所以 <code>frontendRegisterFD</code> 跳过了参数回写，只返回调用结果。</p>
+<h3 id="5-3-如果结构体里藏的是指针呢？">5.3 如果结构体里藏的是指针呢？</h3>
+<p>再看一个不同的命令 <code>NV_ESC_RM_GET_EVENT_DATA</code>。它的参数结构体里有一个 <code>PEvent</code> 字段，指向存放事件数据的缓冲区。</p>
+<p>直接复制外层结构体时，复制到的 <code>PEvent</code> 仍然是原来的地址数字。宿主机驱动在 Sentry 的进程上下文里解读这个地址，无法据此找到应用中的那块缓冲区。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;PEvent 指向应用缓冲区&quot;] --&gt; B[&quot;nvproxy 复制外层结构体&quot;]
+    B --&gt; C[&quot;准备本地缓冲区，保留原指针&quot;]
+    C --&gt; D[&quot;PEvent 临时指向本地缓冲区&quot;]
+    D --&gt; E[&quot;宿主机驱动处理请求&quot;]
+    E --&gt; F[&quot;恢复副本中的原指针&quot;]
+    F --&gt; G{&quot;返回 NV_OK？&quot;}
+    G --&gt;|是| H[&quot;把事件复制到应用缓冲区&quot;]
+    G --&gt;|否| I[&quot;跳过事件数据回写&quot;]
+    H --&gt; J[&quot;回写外层参数和状态&quot;]
+    I --&gt; J</pre></div>
+<p>图中省略了系统调用本身出错和内存复制失败的分支。可以对照 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/frontend.go#L354-L380">rmGetEventData</a> 看复制与回写，再读 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/frontend_unsafe.go#L48-L55">rmGetEventDataInvoke</a> 看指针的临时替换和恢复。</p>
+<p>两个例子的区别值得记住。<code>REGISTER_FD</code> 转换一个整数所引用的<strong>文件对象</strong>，<code>GET_EVENT_DATA</code> 转换一个地址所引用的<strong>内存对象</strong>。代理需要理解每个字段指向什么，才能决定哪些值需要转换、哪些数据需要回写。</p>
+<h2 id="6-为什么同为-595-驱动，有的小版本能用，有的不能用？">6. 为什么同为 595 驱动，有的小版本能用，有的不能用？</h2>
+<p>前面两条命令都依赖精确的结构体布局。驱动必须和代理约定命令号、字段大小、偏移量、字段含义及返回方式。这套二进制层面的约定称为 <strong>ABI（应用二进制接口）</strong>。只要字段位置发生变化，原本的整数就可能被错误地当成 FD 或地址处理。</p>
+<p>所以，gVisor 需要知道宿主机正在使用哪个 NVIDIA 内核态驱动。这里看的是 <code>nvidia-smi</code> 中的 <code>Driver Version</code> 或 <code>KMD Version</code>，它和镜像里的 CUDA Toolkit 版本含义不同。参见 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/deploy/nvidia-smi/">NVIDIA 对版本字段的说明</a>。</p>
+<h3 id="6-1-runsc-是怎么知道驱动版本的？">6.1 runsc 是怎么知道驱动版本的？</h3>
+<p>没有显式指定 ABI 版本时，<a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/runsc/sandbox/sandbox.go#L3213-L3225">NVProxyDriverVersion</a> 调用 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/nvconf/hostdriver_unsafe.go#L27-L72">HostDriverVersion</a>。它在宿主机打开 <code>/dev/nvidiactl</code>，发送 <code>NV_ESC_CHECK_VERSION_STR</code> 请求，直接从驱动获取版本字符串。排查时使用 <code>nvidia-smi</code> 是为了方便人查看，<code>runsc</code> 自己无须解析这条命令的输出。</p>
+<p>Sentry 随后选择对应的 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/version.go#L114-L121">driverABI</a>。其中有四张关键的处理函数表。</p>
+<table>
+<thead>
+<tr>
+<th>字段</th>
+<th>查表的依据</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>frontendIoctl</code></td>
+<td>NVIDIA 前端设备收到的命令编号</td>
+</tr>
+<tr>
+<td><code>uvmIoctl</code></td>
+<td>UVM 设备收到的命令</td>
+</tr>
+<tr>
+<td><code>controlCmd</code></td>
+<td>资源管理器控制请求中的子命令</td>
+</tr>
+<tr>
+<td><code>allocationClass</code></td>
+<td>资源分配请求要创建的对象类型</td>
+</tr>
+</tbody>
+</table>
+<p>有些命令包含子命令，因此外层 <code>ioctl</code> 能被识别，也不保证里面的每种操作都已实现。</p>
+<h3 id="6-2-在-version-go-里读出支持状态">6.2 在 version.go 里读出支持状态</h3>
+<p>阅读 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/version.go#L155-L181">版本注册函数</a> 和 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/version.go#L1394-L1419">595 分支的实际注册代码</a>，就能区分「存在构造函数」「登记了版本」「正式支持」这三种情况。</p>
+<table>
+<thead>
+<tr>
+<th>NVIDIA 驱动版本</th>
+<th>gVisor <code>release-20261130.0</code> 的源码记录</th>
+<th>默认行为</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>595.44.02</code></td>
+<td>使用 <code>addUnsupportedDriverABI</code> 登记</td>
+<td>默认拒绝</td>
+</tr>
+<tr>
+<td><code>595.71.05</code></td>
+<td>复用上一个版本的构造函数，仍标记为未正式支持</td>
+<td>默认拒绝</td>
+</tr>
+<tr>
+<td><code>595.91.07</code></td>
+<td>有名为 <code>v595_91_07</code> 的构造函数，因源码注释提到的安全问题未注册此版本</td>
+<td>按这个版本号查不到条目</td>
+</tr>
+<tr>
+<td><code>595.112.07</code></td>
+<td>使用 <code>addDriverABI</code> 正式登记，复用 <code>v595_91_07</code> 的 ABI 构造逻辑</td>
+<td>通过默认版本检查</td>
+</tr>
+</tbody>
+</table>
+<p>最后两行解释了一个容易误判的细节。<strong>复用同一套参数布局，只说明代理可以共用解析逻辑。是否允许启动，还要看驱动版本有没有注册，以及注册时的支持标记。</strong> 这也是为什么在源码里搜索到版本号，还不能据此判断兼容性。</p>
+<p>在实际 GPU 节点上，优先核对节点正在使用的 <code>runsc</code> 二进制文件。不同版本的支持列表会变化。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 在 GPU 宿主机执行</span></span><br><span class="line">runsc --version</span><br><span class="line">nvidia-smi --query-gpu=name,driver_version --format=csv</span><br><span class="line">runsc nvproxy list-supported-drivers</span><br></pre></td></tr></table></figure>
+<p>最后一条命令列出的是<a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/version.go#L1705-L1718">正式支持的版本</a>。它不会列出表中那些仅有内部定义或暂未通过支持检查的版本。生产环境选择双方明确支持的版本组合，可以避免让 nvproxy 按未经验证的布局解释请求。</p>
+<h2 id="7-回到-Isaac-Sim，为什么-nvidia-smi-成功还不够？">7. 回到 Isaac Sim，为什么 nvidia-smi 成功还不够？</h2>
+<p><code>nvidia-smi</code> 能列出 GPU，说明它使用的管理接口已经可用。CUDA 计算、Vulkan 设备枚举、RTX 相机渲染分别会走到更多接口。NVIDIA 的 <a target="_blank" rel="noopener" href="https://docs.omniverse.nvidia.com/kit/docs/kit-manual/latest/guide/linux_troubleshooting.html">Omniverse Linux 排障文档</a> 也提醒，Vulkan 能看到的设备列表要单独确认。</p>
+<h3 id="7-1-先分清容器请求与运行时许可">7.1 先分清容器请求与运行时许可</h3>
+<p>以 Linux 下的无窗口渲染为例，假设 GPU 已分配给容器。下面是两个配置片段，作用位置不同。</p>
+<p>容器侧用环境变量声明所需要的能力。这里以 Kubernetes 的容器配置为例。</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">env:</span></span><br><span class="line">  <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">NVIDIA_DRIVER_CAPABILITIES</span></span><br><span class="line">    <span class="attr">value:</span> <span class="string">&quot;compute,utility,graphics&quot;</span></span><br></pre></td></tr></table></figure>
+<p>节点侧的 <code>runsc</code> 也需要允许这些能力。下面是一项运行时参数，具体配置位置取决于 containerd 或 Docker 的接入方式。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">--nvproxy-allowed-driver-capabilities=compute,utility,graphics</span><br></pre></td></tr></table></figure>
+<ul>
+<li><code>compute</code> 用于 CUDA 等计算，<code>utility</code> 用于 NVML 和 <code>nvidia-smi</code>，<code>graphics</code> 涉及 Vulkan 等图形接口。</li>
+<li>在 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html">NVIDIA Container Toolkit</a> 的相应注入模式下，环境变量影响要挂入容器的用户态驱动组件。使用 CDI 时，还要检查实际注入的设备、库和 Vulkan 驱动清单。</li>
+<li><code>runsc</code> 同样会<a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/runsc/specutils/nvidia.go#L198-L245">读取容器提出的能力请求</a>。本文版本<a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/runsc/config/flags.go#L204-L208">默认允许</a> <code>utility,compute</code>。若显式要求 <code>graphics</code> 而运行时未允许，请求可能在启动时就被拒绝。写成 <code>all</code> 也不能越过运行时许可范围。</li>
+</ul>
+<p><strong>关于 <code>--nvproxy</code> 的版本差异。</strong> 一些配置示例会显式传入这个参数。本文版本已经将它标为兼容旧配置的选项。<a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/runsc/specutils/nvidia.go#L49-L88">NVProxyEnabled</a> 也会识别 OCI 设备列表中的 <code>/dev/nvidiactl</code>，以及满足条件的 NVIDIA hook。排查时要看实际版本、最终 OCI 配置和设备注入结果。</p>
+<h3 id="7-2-用一次最小渲染验证整条路径">7.2 用一次最小渲染验证整条路径</h3>
+<p>如果 Agent 需要直接在沙箱内 <code>import isaacsim</code> 并获取相机图像，建议在同一节点、同一 GPU、同一镜像上先用普通容器做基线，再用 gVisor 重复相同步骤。下表是验证方案，结果取决于具体硬件和软件组合。</p>
+<table>
+<thead>
+<tr>
+<th>先后</th>
+<th>验证动作</th>
+<th>通过说明什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>在宿主机比对驱动版本和 <code>runsc</code> 支持列表</td>
+<td>当前组合在正式支持列表中</td>
+</tr>
+<tr>
+<td>2</td>
+<td>在沙箱内执行 <code>nvidia-smi</code></td>
+<td>至少这条管理与查询路径可用</td>
+</tr>
+<tr>
+<td>3</td>
+<td>运行一次 CUDA 矩阵乘法，并同步取回结果</td>
+<td>该计算任务能在 GPU 上完成，结果能传回 CPU</td>
+</tr>
+<tr>
+<td>4</td>
+<td>执行 <code>vulkaninfo --summary</code>，核对设备名称和类型</td>
+<td>Vulkan 能枚举到目标 NVIDIA GPU，排除了仅看到软件渲染器的情况</td>
+</tr>
+<tr>
+<td>5</td>
+<td>启动无窗口 <code>SimulationApp</code>，加载带光照、物体和相机的简单场景</td>
+<td>仿真应用及场景可以初始化</td>
+</tr>
+<tr>
+<td>6</td>
+<td>预热后读取 RGB 帧，移动物体，再读取一帧并核对目标的位置变化</td>
+<td>相机能返回与场景变化相符的新画面</td>
+</tr>
+<tr>
+<td>7</td>
+<td>重复 <code>reset</code>、<code>step</code>、渲染和回收，记录启动时间、每秒步数、尾延迟和峰值显存</td>
+<td>能评估持续运行的稳定性和开销</td>
+</tr>
+</tbody>
+</table>
+<p>如果镜像已经安装了支持 CUDA 的 PyTorch，第 3 步可以用这个小例子。<code>item()</code> 会等待所取的 GPU 结果可用。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br></pre></td><td class="code"><pre><span class="line">python3 - &lt;&lt;<span class="string">&#x27;PY&#x27;</span></span><br><span class="line">import torch</span><br><span class="line"></span><br><span class="line">a = torch.ones((<span class="number">256</span>, <span class="number">256</span>), device=&quot;cuda&quot;)</span><br><span class="line">b = a @ a</span><br><span class="line">value = b[<span class="number">0</span>, <span class="number">0</span>].item()</span><br><span class="line">assert value == <span class="number">256.0</span>, value</span><br><span class="line">print(torch.cuda.get_device_name(<span class="number">0</span>), value)</span><br><span class="line">PY</span><br></pre></td></tr></table></figure>
+<p>若只有 <code>runsc</code> 一侧失败，先找两组测试第一次出现差异的步骤。Vulkan 枚举失败时，先核对 <code>graphics</code>、目标设备以及 Vulkan 加载器读取的驱动清单。枚举成功但相机无图时，再看 Isaac Sim 的渲染器日志、GPU 型号、所需扩展以及 nvproxy 的警告。Isaac Sim 的<a target="_blank" rel="noopener" href="https://docs.isaacsim.omniverse.nvidia.com/latest/reference_material/rendering_modes.html">相机传感器依赖 RTX 渲染器</a>，关闭窗口并不会消除相机出图所需的渲染工作。</p>
+<p>在 <a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/handlers.go#L30-L65">nvproxy 的处理函数</a> 中，<code>handler is undefined</code> 表示没有对应实现，<code>missing capability</code> 表示处理函数存在但所需能力未启用。前端入口可能将两者都转换为 <code>EINVAL</code>。排查时把完整警告、命令编号、参数大小和失败阶段一起记下来，便于回到对应处理函数。</p>
+<h3 id="7-3-安全边界在哪里？">7.3 安全边界在哪里？</h3>
+<p>启用 nvproxy 后，Sentry 仍负责隔离应用的一般系统操作，并通过<a target="_blank" rel="noopener" href="https://github.com/gvisor/gvisor/blob/release-20261130.0/pkg/sentry/devices/nvproxy/seccomp_filters.go#L140-L163">额外的 seccomp 规则</a> 限制能够发往宿主机的 GPU 请求。但被允许的命令仍由真实 NVIDIA 内核模块执行，相关驱动缺陷也可能影响宿主机。</p>
+<p>因此要持续更新驱动，按工作负载开放能力，并独立规划显存配额、算力共享和租户隔离。nvproxy 自身不提供额外的 GPU 硬件隔离。详细边界可参考 <a target="_blank" rel="noopener" href="https://gvisor.dev/docs/user_guide/gpu/#nvproxy-security">gVisor GPU 安全模型</a>。</p>
+<h2 id="8-用三个调用记住整条路径">8. 用三个调用记住整条路径</h2>
+<table>
+<thead>
+<tr>
+<th>应用发出的请求</th>
+<th>谁拥有回答它所需的状态</th>
+<th>最终怎么处理</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>getpid()</code></td>
+<td>Sentry 的线程组</td>
+<td>返回沙箱进程号</td>
+</tr>
+<tr>
+<td>管道上的 <code>ioctl(FIONREAD)</code></td>
+<td>Sentry 的管道队列</td>
+<td>读取排队字节数，写回应用缓冲区</td>
+</tr>
+<tr>
+<td>GPU 上的 <code>NV_ESC_REGISTER_FD</code></td>
+<td>宿主机 NVIDIA 驱动</td>
+<td>nvproxy 转换两个 FD 和参数地址，宿主机驱动建立关联</td>
+</tr>
+</tbody>
+</table>
+<p>这三个例子共用同一套系统调用分发机制。差别在于，<strong>谁维护了完成这项操作所需的状态</strong>。下次读到一个陌生的设备调用，先从 FD 找到它引用的对象，再沿着该对象的 <code>Ioctl</code> 方法往下读，就能判断哪些工作留在 Sentry，哪些请求会到达宿主机驱动。</p>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/24/2026-12-24-gvisor-systrap-nvproxy/">https://roger-lv.github.io/2026/12/24/2026-12-24-gvisor-systrap-nvproxy/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Linux/">Linux</a><a class="post-meta__tags" href="/tags/GPU/">GPU</a><a class="post-meta__tags" href="/tags/NVIDIA/">NVIDIA</a><a class="post-meta__tags" href="/tags/gVisor/">gVisor</a><a class="post-meta__tags" href="/tags/IsaacSim/">IsaacSim</a><a class="post-meta__tags" href="/tags/%E5%AE%B9%E5%99%A8%E8%BF%90%E8%A1%8C%E6%97%B6/">容器运行时</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/24/2026-12-24-api-billing-local-day-dst/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">API 按天计费：全年调用次数对得上，为什么两张日账单都错了？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/23/2026-12-23-gpu-container-driver-mounts-and-debugging/"><time class="post-index-label" datetime="2026-12-23T07:20:02.000Z">2026-12-23</time><span class="post-index-title">为什么 PyTorch 能用 GPU，Isaac Sim 却启动失败？</span></a></li><li><a class="post-index-row" href="/2026/12/23/2026-12-23-nvidia-driver-capabilities-from-oci-to-mount/"><time class="post-index-label" datetime="2026-12-23T07:20:03.000Z">2026-12-23</time><span class="post-index-title">从 NVIDIA_DRIVER_CAPABILITIES 到 mount(2)：一个环境变量如何把驱动库带进容器</span></a></li><li><a class="post-index-row" href="/2026/11/27/2026-11-27-runc-microvm-kernel-isolation/"><time class="post-index-label" datetime="2026-11-26T16:00:00.000Z">2026-11-27</time><span class="post-index-title">从 runc 到 microVM：容器里的内核失守后，宿主机为什么还能守住？</span></a></li><li><a class="post-index-row" href="/2026/12/23/2026-12-23-linux-kubernetes-cluster-ops/"><time class="post-index-label" datetime="2026-12-23T02:49:30.000Z">2026-12-23</time><span class="post-index-title">Linux 与 Kubernetes 集群运维入门</span></a></li><li><a class="post-index-row" href="/2024/09/28/2024-09-28-NVIDIA-device-plugin-for-Kubernetes%E5%8E%9F%E7%90%86%E5%88%86%E6%9E%90/"><time class="post-index-label" datetime="2024-09-27T16:00:00.000Z">2024-09-28</time><span class="post-index-title">NVIDIA device plugin for Kubernetes原理分析</span></a></li><li><a class="post-index-row" href="/2025/02/16/2025-02-16-k8s%E4%B8%AD%E9%80%9A%E8%BF%87pod%E8%8E%B7%E5%8F%96gpu%E4%BD%BF%E7%94%A8%E8%BF%9B%E7%A8%8B%E5%88%B0pod%E7%9A%84%E6%98%A0%E5%B0%84%E5%85%B3%E7%B3%BB%20-%20%E5%89%AF%E6%9C%AC/"><time class="post-index-label" datetime="2025-02-15T16:00:00.000Z">2025-02-16</time><span class="post-index-title">k8s中通过pod获取gpu使用进程到pod的映射关系</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%B8%80%E4%B8%AA%E5%AE%B9%E5%99%A8%E9%87%8C%EF%BC%8C%E8%B0%81%E5%9C%A8%E6%89%AE%E6%BC%94%E5%86%85%E6%A0%B8%EF%BC%9F"><span class="toc-text">1. 一个容器里，谁在扮演内核？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#1-1-%E5%85%88%E5%8C%BA%E5%88%86%E5%88%9B%E5%BB%BA%E6%B2%99%E7%AE%B1%E5%92%8C%E8%BF%90%E8%A1%8C%E5%BA%94%E7%94%A8"><span class="toc-text">1.1 先区分创建沙箱和运行应用</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#1-2-%E5%92%8C-runc%E3%80%81Kata%E3%80%81Firecracker-%E7%9A%84%E5%8C%BA%E5%88%AB"><span class="toc-text">1.2 和 runc、Kata、Firecracker 的区别</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E5%BA%94%E7%94%A8%E6%89%A7%E8%A1%8C-syscall-%E5%90%8E%EF%BC%8CSentry-%E6%80%8E%E4%B9%88%E6%8B%BF%E5%88%B0%E6%8E%A7%E5%88%B6%E6%9D%83%EF%BC%9F"><span class="toc-text">2. 应用执行 syscall 后，Sentry 怎么拿到控制权？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E5%85%88%E7%9C%8B%E4%B8%80%E6%AC%A1%E5%B0%9A%E6%9C%AA%E4%BC%98%E5%8C%96%E7%9A%84%E8%B0%83%E7%94%A8"><span class="toc-text">2.1 先看一次尚未优化的调用</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E8%B7%9F%E4%B8%80%E9%81%8D-getpid-%E7%9A%84%E6%BA%90%E7%A0%81"><span class="toc-text">2.2 跟一遍 getpid() 的源码</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E5%81%9A%E4%B8%AA%E5%B0%8F%E5%AE%9E%E9%AA%8C%EF%BC%8C%E7%9C%8B%E7%9C%8B-ioctl-%E5%88%B0%E5%BA%95%E4%BA%A4%E7%BB%99%E8%B0%81"><span class="toc-text">3. 做个小实验，看看 ioctl 到底交给谁</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E5%85%88%E6%89%93%E5%BC%80%E8%AE%BE%E5%A4%87%EF%BC%8C%E5%86%8D%E8%B0%88-GPU-%E5%91%BD%E4%BB%A4"><span class="toc-text">4. 先打开设备，再谈 GPU 命令</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E5%90%AF%E5%8A%A8%E6%97%B6%E6%B3%A8%E5%86%8C%E8%AE%BE%E5%A4%87"><span class="toc-text">4.1 启动时注册设备</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E6%89%93%E5%BC%80%E6%97%B6%E5%BB%BA%E7%AB%8B%E4%B8%A4%E5%B1%82-FD-%E7%9A%84%E5%AF%B9%E5%BA%94%E5%85%B3%E7%B3%BB"><span class="toc-text">4.2 打开时建立两层 FD 的对应关系</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E8%B7%9F%E8%B8%AA%E4%B8%80%E6%AC%A1%E7%9C%9F%E5%AE%9E%E7%9A%84-GPU-%E8%AF%B7%E6%B1%82"><span class="toc-text">5. 跟踪一次真实的 GPU 请求</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E4%B8%80%E4%B8%AA%E5%91%BD%E4%BB%A4%E4%B8%BA%E4%BB%80%E4%B9%88%E9%9C%80%E8%A6%81%E4%B8%A4%E4%B8%AA-FD%EF%BC%9F"><span class="toc-text">5.1 一个命令为什么需要两个 FD？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E8%AF%B7%E6%B1%82%E6%80%8E%E6%A0%B7%E8%B5%B0%E5%88%B0%E5%AE%BF%E4%B8%BB%E6%9C%BA%EF%BC%9F"><span class="toc-text">5.2 请求怎样走到宿主机？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-3-%E5%A6%82%E6%9E%9C%E7%BB%93%E6%9E%84%E4%BD%93%E9%87%8C%E8%97%8F%E7%9A%84%E6%98%AF%E6%8C%87%E9%92%88%E5%91%A2%EF%BC%9F"><span class="toc-text">5.3 如果结构体里藏的是指针呢？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E4%B8%BA%E4%BB%80%E4%B9%88%E5%90%8C%E4%B8%BA-595-%E9%A9%B1%E5%8A%A8%EF%BC%8C%E6%9C%89%E7%9A%84%E5%B0%8F%E7%89%88%E6%9C%AC%E8%83%BD%E7%94%A8%EF%BC%8C%E6%9C%89%E7%9A%84%E4%B8%8D%E8%83%BD%E7%94%A8%EF%BC%9F"><span class="toc-text">6. 为什么同为 595 驱动，有的小版本能用，有的不能用？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-runsc-%E6%98%AF%E6%80%8E%E4%B9%88%E7%9F%A5%E9%81%93%E9%A9%B1%E5%8A%A8%E7%89%88%E6%9C%AC%E7%9A%84%EF%BC%9F"><span class="toc-text">6.1 runsc 是怎么知道驱动版本的？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-%E5%9C%A8-version-go-%E9%87%8C%E8%AF%BB%E5%87%BA%E6%94%AF%E6%8C%81%E7%8A%B6%E6%80%81"><span class="toc-text">6.2 在 version.go 里读出支持状态</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E5%9B%9E%E5%88%B0-Isaac-Sim%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88-nvidia-smi-%E6%88%90%E5%8A%9F%E8%BF%98%E4%B8%8D%E5%A4%9F%EF%BC%9F"><span class="toc-text">7. 回到 Isaac Sim，为什么 nvidia-smi 成功还不够？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#7-1-%E5%85%88%E5%88%86%E6%B8%85%E5%AE%B9%E5%99%A8%E8%AF%B7%E6%B1%82%E4%B8%8E%E8%BF%90%E8%A1%8C%E6%97%B6%E8%AE%B8%E5%8F%AF"><span class="toc-text">7.1 先分清容器请求与运行时许可</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#7-2-%E7%94%A8%E4%B8%80%E6%AC%A1%E6%9C%80%E5%B0%8F%E6%B8%B2%E6%9F%93%E9%AA%8C%E8%AF%81%E6%95%B4%E6%9D%A1%E8%B7%AF%E5%BE%84"><span class="toc-text">7.2 用一次最小渲染验证整条路径</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#7-3-%E5%AE%89%E5%85%A8%E8%BE%B9%E7%95%8C%E5%9C%A8%E5%93%AA%E9%87%8C%EF%BC%9F"><span class="toc-text">7.3 安全边界在哪里？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-%E7%94%A8%E4%B8%89%E4%B8%AA%E8%B0%83%E7%94%A8%E8%AE%B0%E4%BD%8F%E6%95%B4%E6%9D%A1%E8%B7%AF%E5%BE%84"><span class="toc-text">8. 用三个调用记住整条路径</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
