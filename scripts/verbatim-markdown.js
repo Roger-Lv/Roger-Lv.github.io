@@ -118,6 +118,12 @@ hexo.extend.filter.register('before_post_render', post => {
           const chart = code.replace('先 fork，再各自', '先 fork，<br/>再各自')
           return [fence + language, layout, chart, '    I ~~~ P2', '    I ~~~ C2', fence].join('\n')
         }
+        // Keep the container and Kata paths side by side without drawing a connection.
+        if (post.source === '_posts/2026-12-24-sriov-vfio-iommu-kata-gpu.md' &&
+            language.trim() === 'mermaid' && code.includes('Kata 整卡直通路径')) {
+          const layout = '%%{init: {"flowchart":{"subGraphTitleMargin":{"top":6,"bottom":16}}}}%%'
+          return [fence + language, layout, code, '    B ~~~ D', fence].join('\n')
+        }
         if (language.trim() !== 'text') return block
         const diagram = highlight(code, { lang: 'plaintext', stripIndent: false, gutter: false })
         return '<hexoPostRenderCodeBlock>' + diagram + '</hexoPostRenderCodeBlock>'
