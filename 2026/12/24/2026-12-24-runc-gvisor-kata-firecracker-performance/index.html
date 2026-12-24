@@ -1,0 +1,1032 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>同一条 git status，耗时为什么能差 28 倍？读懂 runc、gVisor、Kata 与 Firecracker 的架构和性能 | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="在两万个小文件的仓库里，git status 从 30 毫秒到 840 毫秒，换成解压文件，排名又变了。沿着启动、系统调用和挂载路径读懂四种方案的性能差异，再用 Git 和 Trace2 检查自己的沙箱。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="同一条 git status，耗时为什么能差 28 倍？读懂 runc、gVisor、Kata 与 Firecracker 的架构和性能">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/24/2026-12-24-runc-gvisor-kata-firecracker-performance/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="在两万个小文件的仓库里，git status 从 30 毫秒到 840 毫秒，换成解压文件，排名又变了。沿着启动、系统调用和挂载路径读懂四种方案的性能差异，再用 Git 和 Trace2 检查自己的沙箱。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-24T05:13:23.000Z">
+<meta property="article:modified_time" content="2026-12-24T05:13:54.228Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Firecracker">
+<meta property="article:tag" content="Agent-Sandbox">
+<meta property="article:tag" content="gVisor">
+<meta property="article:tag" content="容器运行时">
+<meta property="article:tag" content="runc">
+<meta property="article:tag" content="Kata Containers">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "同一条 git status，耗时为什么能差 28 倍？读懂 runc、gVisor、Kata 与 Firecracker 的架构和性能",
+  "url": "https://roger-lv.github.io/2026/12/24/2026-12-24-runc-gvisor-kata-firecracker-performance/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-24T05:13:23.000Z",
+  "dateModified": "2026-12-24T05:13:54.228Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/24/2026-12-24-runc-gvisor-kata-firecracker-performance/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '同一条 git status，耗时为什么能差 28 倍？读懂 runc、gVisor、Kata 与 Firecracker 的架构和性能',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">419</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">558</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">同一条 git status，耗时为什么能差 28 倍？读懂 runc、gVisor、Kata 与 Firecracker 的架构和性能</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">同一条 git status，耗时为什么能差 28 倍？读懂 runc、gVisor、Kata 与 Firecracker 的架构和性能</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-24T05:13:23.000Z" title="Published 2026-12-24 13:13:23">2026-12-24</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>2026 年 12 月 24 日 · Linux / 容器 / 虚拟化 / Agent 沙箱</p>
+<p>假设你正在做一个编程助手。用户让它修改项目里的一个函数，它先用 <code>git status</code> 看看工作区里有哪些改动。仓库有两万个小文件，命令几乎不输出任何内容。执行这一步要等多久？</p>
+<p>在 <a target="_blank" rel="noopener" href="https://www.agentconnect.md/blog/agent-sandbox-microvm-benchmarks/">AgentConnect 的同机实验</a>中，runc 用了 <strong>30 毫秒</strong>，直接运行的 Firecracker 用了 <strong>60 毫秒</strong>，gVisor 用了 <strong>680 毫秒</strong>，Kata + QEMU 用了 <strong>840 毫秒</strong>。最后一个数字恰好是第一个的 28 倍。</p>
+<p>如果把同一批文件解压到空目录，名次又变了。gVisor 用了 2.04 秒，比 Firecracker 的 2.60 秒更快。</p>
+<p>为什么会这样？读完这篇文章，你可以顺着一条命令回答三个问题。</p>
+<ol>
+<li><strong>谁来创建环境？</strong> 这决定了第一条命令要等多久。</li>
+<li><strong>谁来处理系统调用？</strong> 这决定了启动进程、打开文件等操作要经过哪些组件。</li>
+<li><strong>谁来管理目录和文件？</strong> 这决定了检查两万个文件时，有多少工作能留在虚拟机内部完成。</li>
+</ol>
+<blockquote>
+<p>本文整理公开论文和工程实测。开头的 28 倍来自特定机器、挂载方式和工作负载。第 4 节对比同一虚拟机后端的两种存储方式，第 8 节提供可直接运行的 Git 小实验。各组实验独立进行，只在同组、同一指标内比较倍数。</p>
+</blockquote>
+<h2 id="1-四种方案分别运行在哪一层">1. 四种方案分别运行在哪一层</h2>
+<p>先认识三个角色。提供 CPU、内存和磁盘的机器叫<strong>宿主机（Host）</strong>。虚拟机里运行的操作系统叫<strong>客户机操作系统（Guest OS）</strong>。把虚拟机建起来、为它设置虚拟 CPU 和设备的程序叫<strong>虚拟机监控器（VMM）</strong>。在本文的 Linux 实验中，VMM 借助宿主机内核的 KVM 模块使用硬件虚拟化能力。</p>
+<p><strong>Kata 和 Firecracker 可以一起用。</strong> Kata Containers 负责把容器的生命周期管理接到虚拟机上，Firecracker 是它能选择的一种 VMM。QEMU 和 Cloud Hypervisor 也处于这一层。直接用 Firecracker 启动一台 microVM 时，可以绕开 Kata，由上层平台自己准备内核、根文件系统和命令执行通道。</p>
+<p><strong>图 1　谁负责把容器或虚拟机启动起来</strong></p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    C[&quot;容器管理服务 containerd&quot;] --&gt; R[&quot;runc&quot;]
+    C --&gt; S[&quot;gVisor 的 runsc&quot;]
+    C --&gt; K[&quot;Kata shim&quot;]
+    R --&gt; P[&quot;宿主机上的容器进程&quot;]
+    S --&gt; G[&quot;Sentry 管理的沙箱进程&quot;]
+    K --&gt; V[&quot;选择 VMM&quot;]
+    V --&gt; Q[&quot;QEMU 或 Cloud Hypervisor&quot;]
+    V --&gt; F[&quot;Firecracker&quot;]
+    M[&quot;自建 microVM 平台&quot;] --&gt; F
+    Q --&gt; L[&quot;运行独立的 Guest Linux&quot;]
+    F --&gt; L</pre></div>
+<p>图中箭头表示启动和管理关系，省略了部分适配组件。沿着指向 Firecracker 的两条箭头往回看，既能找到 Kata，也能找到直接管理虚拟机的平台。通过 Kata 启动时，Guest 里还需要有进程接收容器管理请求。实际工作负载的系统调用路径见图 3。</p>
+<h3 id="1-1-runc-让普通-Linux-进程拥有独立的运行环境">1.1 runc 让普通 Linux 进程拥有独立的运行环境</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/opencontainers/runc">runc</a> 根据开放容器倡议（OCI）制定的运行时规范，读取配置并创建容器进程。Linux 的 <strong>Namespace</strong> 决定进程能看到哪些资源，例如进程号、挂载点和网络接口。<strong>cgroup</strong> 负责统计和限制 CPU、内存等资源的使用。</p>
+<p>例如，容器里的 Python 可以看到自己是 PID 1，宿主机上的管理员却能看到它是一个普通进程，拥有另一个 PID。两个视角下，处理 <code>read()</code> 的都是同一个宿主机内核。runc 完成创建工作后，程序读文件时无需再经过 runc。</p>
+<h3 id="1-2-gVisor-在应用和宿主机内核之间实现一层-Linux-接口">1.2 gVisor 在应用和宿主机内核之间实现一层 Linux 接口</h3>
+<p><a target="_blank" rel="noopener" href="https://gvisor.dev/docs/architecture_guide/platforms/">gVisor</a> 的容器运行时叫 <code>runsc</code>。它会启动一个叫 <strong>Sentry</strong> 的用户态内核。应用以为自己在调用 Linux 接口，实际上许多请求会先由 Sentry 接收和处理。</p>
+<p>例如，Sentry 可以根据自己维护的进程信息回答进程号查询。需要读取宿主机文件时，它可以借助 Gofer 文件代理，或通过 <a target="_blank" rel="noopener" href="https://gvisor.dev/blog/2023/06/27/directfs/">Directfs</a> 直接访问已授权的文件系统，减少与代理的通信。</p>
+<p>gVisor 的 <code>systrap</code> 模式可以在没有 KVM 的机器上工作。它也能借助 KVM 隔离地址空间。即使选了 KVM，应用面对的仍然是 Sentry 提供的接口，系统里没有因此多启动一套 Guest Linux。</p>
+<h3 id="1-3-Kata-把-Pod-放进一台轻量虚拟机">1.3 Kata 把 Pod 放进一台轻量虚拟机</h3>
+<p>在 Kubernetes 中，Pod 是一组一起调度的容器。典型部署里，Pod 通过 <a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/containers/runtime-class/">RuntimeClass</a> 指定运行方式。节点上的容器服务把请求交给 <a target="_blank" rel="noopener" href="https://github.com/kata-containers/kata-containers/blob/main/docs/quick-start-guide.md">Kata shim</a>，这个运行在宿主机上的适配进程负责启动和管理虚拟机。Guest 里的 <code>kata-agent</code> 再按请求创建容器进程。一个 Pod 里的多个容器通常共用这台虚拟机和同一个 Guest 内核。</p>
+<p>这里的 <code>kata-agent</code> 是管理容器的系统服务。编程助手也常被称为 Agent，两者职责不同。</p>
+<p>运行起来之后，容器里的 Python 会直接向 Guest Linux 发起系统调用。<code>kata-agent</code> 负责启动进程、执行命令等管理操作，普通的文件读写无需它逐次转发。</p>
+<h3 id="1-4-Firecracker-用精简的设备模型运行-microVM">1.4 Firecracker 用精简的设备模型运行 microVM</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/firecracker-microvm/firecracker/blob/main/docs/design.md">Firecracker</a> 保留了运行常见云端工作负载所需的虚拟设备，例如块设备、网卡和主客机通信接口。microVM 依然有自己的内核，虚拟机可以拥有自己的进程、页缓存和文件系统。</p>
+<p>直接使用 Firecracker 时，平台可以让 Guest 启动后立即执行一条命令，也可以启动一个常驻服务等待后续请求。前一种方案适合测量最小启动成本，后一种才能直接回答“下一个工具调用多久能返回”。</p>
+<table>
+<thead>
+<tr>
+<th>方案</th>
+<th>应用的 Linux 接口由谁提供</th>
+<th>是否另启 Guest Linux</th>
+<th>本文实验中的典型文件访问路径</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>runc</td>
+<td>宿主机 Linux</td>
+<td>否</td>
+<td>绑定挂载宿主机目录</td>
+</tr>
+<tr>
+<td>gVisor</td>
+<td>Sentry</td>
+<td>否</td>
+<td>Directfs 或 Gofer</td>
+</tr>
+<tr>
+<td>Kata + QEMU</td>
+<td>Guest Linux</td>
+<td>是</td>
+<td>virtio-fs 共享目录，也可配置块设备</td>
+</tr>
+<tr>
+<td>裸 Firecracker</td>
+<td>Guest Linux</td>
+<td>是</td>
+<td>virtio-blk 块设备上的 ext4</td>
+</tr>
+<tr>
+<td>Kata + Firecracker</td>
+<td>Guest Linux</td>
+<td>是</td>
+<td>块设备，另有 Kata 的容器管理流程</td>
+</tr>
+</tbody>
+</table>
+<p>“裸 Firecracker”指直接调用 VMM、没有套上 Kata 等容器管理层。它与“裸金属服务器”是两个概念。直接调用 VMM 的实验也可能在支持嵌套虚拟化的云主机里进行。</p>
+<h2 id="2-冷启动到底从什么时候算起">2. 冷启动到底从什么时候算起</h2>
+<p>“启动只要 125 ms”和“第一条命令要等 3 秒”可以同时成立。先看一个例子，假设用户点击运行后，平台要创建沙箱，让 Python 打印一行字，再销毁沙箱。</p>
+<p><strong>图 2　一次请求里有好几个可以停表的时刻</strong></p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant U as 调用方
+    participant P as 沙箱平台
+    participant V as Firecracker
+    participant G as Guest Linux
+    U-&gt;&gt;P: 请求一个新环境
+    P-&gt;&gt;P: 调度并准备镜像、磁盘和网络
+    P-&gt;&gt;V: InstanceStart
+    V-&gt;&gt;G: 引导内核
+    Note over G: 启动首个用户态进程 init
+    alt 裸 Firecracker 的最小配置
+        G-&gt;&gt;G: 由启动脚本执行 Python
+    else 论文中的 Kata 配置
+        G-&gt;&gt;G: systemd 启动 kata-agent
+        P-&gt;&gt;G: Kata shim 请求创建容器
+        G-&gt;&gt;G: 在容器内执行 Python
+    end
+    G--&gt;&gt;P: 产生第一行输出
+    P--&gt;&gt;U: 返回结果
+    P-&gt;&gt;V: 停止虚拟机
+    P-&gt;&gt;P: 回收资源</pre></div>
+<p>图里把调度服务和可选的 Kata shim 归在沙箱平台一侧，用 Python 演示两条启动路径。常驻沙箱可以跳过前半段。下面三个实验把秒表停在了不同的位置。</p>
+<h3 id="2-1-官方的-125-ms-测到哪里">2.1 官方的 125 ms 测到哪里</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/firecracker-microvm/firecracker/blob/main/SPECIFICATION.md">Firecracker 官方性能规范</a> 在指定裸金属机型、1 vCPU、128 MiB 内存、精简内核和根文件系统等条件下，给出从收到 <code>InstanceStart</code> 请求到 Guest 启动 <code>/sbin/init</code> <strong>不超过 125 ms</strong> 的指标。</p>
+<p><code>init</code> 是内核启动后的第一个用户态进程。到这个时刻，Python 可能还没启动，应用也可能尚未监听端口。调度、准备磁盘和拉取镜像一般发生得更早。</p>
+<h3 id="2-2-同一台机器上，执行一次-true-要多久">2.2 同一台机器上，执行一次 true 要多久</h3>
+<p>2026 年 12 月的 <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2612.16603">PicoVMs 预印本</a> 在一台 CloudLab 服务器上做了对比。机器配有两颗 Xeon Silver 4314，共 64 个硬件线程、256 GB 内存，系统为 Ubuntu 24.04、Linux 7.0。</p>
+<p>研究者特意运行 <code>true</code>。这条命令几乎不做业务计算，只返回成功。因此计时主要反映创建、启动进程和销毁环境的开销。</p>
+<table>
+<thead>
+<tr>
+<th>方案</th>
+<th style="text-align:right">一次完整生命周期</th>
+<th style="text-align:right">相对 Docker + runc 的耗时</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>裸 Firecracker</td>
+<td style="text-align:right">156 ms</td>
+<td style="text-align:right">0.34 倍</td>
+</tr>
+<tr>
+<td>Docker + runc</td>
+<td style="text-align:right">455 ms</td>
+<td style="text-align:right">1.00 倍</td>
+</tr>
+<tr>
+<td>gVisor</td>
+<td style="text-align:right">496 ms</td>
+<td style="text-align:right">1.09 倍</td>
+</tr>
+<tr>
+<td>Kata + Firecracker</td>
+<td style="text-align:right">1,779 ms</td>
+<td style="text-align:right">3.91 倍</td>
+</tr>
+<tr>
+<td>Kata + QEMU</td>
+<td style="text-align:right">2,031 ms</td>
+<td style="text-align:right">4.46 倍</td>
+</tr>
+</tbody>
+</table>
+<p><em>来源为 PicoVMs 图 12。完整生命周期包含清理时间。Docker 一行涵盖命令行和容器管理成本。</em></p>
+<p>最值得读的是两个对照。裸 Firecracker 与 Kata + Firecracker 的耗时相差约 <strong>11.4 倍</strong>。论文中，裸 Firecracker 花约 15 ms 初始化虚拟设备、118 ms 引导 Linux。Kata 的配置还要启动带 systemd 的 Guest 环境并管理容器。两边启动的系统和管理流程都不同，单凭这两行数据无法拆出 shim 自身的耗时。</p>
+<p>如果已经选定 Kata，把 QEMU 方案换成 Firecracker 方案，这次测试从 2,031 ms 降到 1,779 ms，缩短了 <strong>252 ms，约 12.4%</strong>。后一个对照更接近 Kubernetes 用户选后端时面对的问题。</p>
+<h3 id="2-3-Kubernetes-用户要等多久才能收到响应">2.3 Kubernetes 用户要等多久才能收到响应</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/BRF-Tech/runr">RunR 项目</a> 在一台 8 vCPU、15.6 GiB 内存、开启嵌套 KVM 的虚拟机中部署了单节点 K3s 和 Knative。镜像已经拉到节点上。请求经过 Traefik，测试从服务副本数为零开始，直到客户端收到完整的 HTTPS 响应。</p>
+<table>
+<thead>
+<tr>
+<th>Python 服务</th>
+<th style="text-align:right">冷启动 P50</th>
+<th style="text-align:right">冷启动 P90</th>
+<th style="text-align:right">已有服务的请求 P50</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>runc</td>
+<td style="text-align:right">1.50 s</td>
+<td style="text-align:right">2.14 s</td>
+<td style="text-align:right">9 ms</td>
+</tr>
+<tr>
+<td>gVisor</td>
+<td style="text-align:right">1.97 s</td>
+<td style="text-align:right">2.64 s</td>
+<td style="text-align:right">12 ms</td>
+</tr>
+<tr>
+<td>Kata + Firecracker</td>
+<td style="text-align:right">3.17 s</td>
+<td style="text-align:right">3.52 s</td>
+<td style="text-align:right">11 ms</td>
+</tr>
+<tr>
+<td>Kata + Cloud Hypervisor</td>
+<td style="text-align:right">3.19 s</td>
+<td style="text-align:right">3.53 s</td>
+<td style="text-align:right">12 ms</td>
+</tr>
+<tr>
+<td>Kata + QEMU</td>
+<td style="text-align:right">3.96 s</td>
+<td style="text-align:right">4.21 s</td>
+<td style="text-align:right">11 ms</td>
+</tr>
+</tbody>
+</table>
+<p>P50 是中位数。P90 表示约九成观测值不超过这一时长。冷启动每组只有 12 次，热请求每组 100 次。runc 和 gVisor 使用 RunR 0.5.0、Python 3.14，Kata 组复测时使用 RunR 0.6.6、Python 3.15、Kata 4.3.1。这个实验适合估计等待时间的量级，几十毫秒的差别不宜据此排名。</p>
+<p>同一项目还测了另一条更接近编程助手的路径，计时到沙箱执行第一条命令。环境为 RunR 0.6.8、Python 3.15，每个运行时冷创建测 10 次。</p>
+<table>
+<thead>
+<tr>
+<th>使用方式</th>
+<th style="text-align:right">实测耗时</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>冷创建 gVisor，执行首条命令</td>
+<td style="text-align:right">P50 为 1.89 s</td>
+</tr>
+<tr>
+<td>冷创建 Kata + Cloud Hypervisor，执行首条命令</td>
+<td style="text-align:right">P50 为 3.11 s</td>
+</tr>
+<tr>
+<td>冷创建 Kata + Firecracker，执行首条命令</td>
+<td style="text-align:right">P50 为 3.57 s</td>
+</tr>
+<tr>
+<td>从预先启动两个实例的池中获取沙箱</td>
+<td style="text-align:right">0.25–0.43 s</td>
+</tr>
+<tr>
+<td>在已经运行的沙箱里执行命令</td>
+<td style="text-align:right">0.10–0.31 s</td>
+</tr>
+</tbody>
+</table>
+<p>注意最后两行。预热池把启动工作提前做了，代价是空闲时也要占用资源。常驻沙箱则让同一会话重复使用已有环境。假设一个会话创建环境耗时 3 秒，之后连续执行 30 条命令，平均每条分摊 100 ms 创建成本。用户等第一条命令时，仍然要先等这 3 秒。</p>
+<h2 id="3-为什么算质数差不多，频繁读写却慢了四倍">3. 为什么算质数差不多，频繁读写却慢了四倍</h2>
+<h3 id="3-1-CPU-密集型程序主要在用户态运行">3.1 CPU 密集型程序主要在用户态运行</h3>
+<p>计算 <code>a * b + c</code> 时，处理器通常直接执行程序指令。读取文件、创建进程时，程序通常要向内核发出请求，这就是<strong>系统调用</strong>。两类工作在不同隔离方案中受到的影响很不一样。</p>
+<p><a target="_blank" rel="noopener" href="https://sdlab.naist.jp/en/project/virtualization-performance/">CLOSER 2021 的对比研究</a> 在同一台 i7-9750H 机器上使用 Sysbench 1.0.17，单线程计算 2 到 200,000 之间的质数，持续 600 秒。完成轮数越多，计算吞吐量越高。</p>
+<table>
+<thead>
+<tr>
+<th>运行环境</th>
+<th style="text-align:right">完成轮数</th>
+<th style="text-align:right">相对 Docker 吞吐量</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Docker + runc</td>
+<td style="text-align:right">13,595</td>
+<td style="text-align:right">100.0%</td>
+</tr>
+<tr>
+<td>gVisor，ptrace</td>
+<td style="text-align:right">13,631</td>
+<td style="text-align:right">100.3%</td>
+</tr>
+<tr>
+<td>gVisor，KVM</td>
+<td style="text-align:right">13,533</td>
+<td style="text-align:right">99.5%</td>
+</tr>
+<tr>
+<td>Kata + Firecracker</td>
+<td style="text-align:right">12,835</td>
+<td style="text-align:right">94.4%</td>
+</tr>
+<tr>
+<td>Kata + QEMU</td>
+<td style="text-align:right">14,172</td>
+<td style="text-align:right">104.2%</td>
+</tr>
+<tr>
+<td>传统 QEMU/KVM 虚拟机</td>
+<td style="text-align:right">12,833</td>
+<td style="text-align:right">94.4%</td>
+</tr>
+</tbody>
+</table>
+<p><em>来源为论文图 11。该研究使用早期版本的 Kata、Firecracker 和 gVisor，表中的 ptrace 也是旧模式。</em></p>
+<p>各组结果与 Docker 基线的差距都在 6% 以内。<strong>纯计算循环很少触发隔离层的额外工作</strong>，这正是各组表现接近的原因之一。某一轮测试超过 100%，还不足以证明虚拟化让处理器本身算得更快。<a target="_blank" rel="noopener" href="https://gvisor.dev/docs/architecture_guide/performance/">gVisor 性能指南</a>也解释了为什么计算密集任务的开销往往很小。</p>
+<h3 id="3-2-一次-read-会经过谁">3.2 一次 read() 会经过谁</h3>
+<p>假设程序已经打开文件，现在要读下一段内容。Linux 会把读过的文件内容缓存在内存里，这块缓存叫<strong>页缓存</strong>。命中后，内核可能直接把数据交给应用。</p>
+<p><strong>图 3　同一个读请求的三条路径</strong></p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;应用调用 read()&quot;] --&gt; R[&quot;runc 容器&quot;]
+    A --&gt; G[&quot;gVisor 沙箱&quot;]
+    A --&gt; K[&quot;Kata 或裸 microVM&quot;]
+    R --&gt; H[&quot;宿主机 Linux 处理&quot;]
+    G --&gt; S[&quot;Sentry 处理&quot;]
+    S --&gt;|需要宿主资源| H
+    S --&gt;|可自行完成| E[&quot;返回给应用&quot;]
+    K --&gt; L[&quot;Guest Linux 处理&quot;]
+    L --&gt; Q{&quot;Guest 能直接返回吗？&quot;}
+    Q --&gt;|可以| E
+    Q --&gt;|需要外部 I&#x2F;O| V[&quot;通过虚拟设备请求后端&quot;]
+    V --&gt; B[&quot;结果回到 Guest&quot;]
+    B --&gt; E
+    H --&gt;|直接或经 Sentry| E</pre></div>
+<p><strong>进入 Guest 内核和 VM Exit 是两件事。</strong> 前者是应用从用户态切换到虚拟机内部的内核态。后者指处理器退出 Guest 执行环境，转交虚拟化层处理特定事件。一条查询父进程号的 <code>getppid()</code>，通常只需要 Guest 内核读一下自己的进程信息。它不要求每次都退出虚拟机。</p>
+<p>gVisor 的路径有所不同。系统调用需要先被截获，再由 Sentry 实现相应语义。即使读写的数据很少，反复进入这条路径也会花时间。</p>
+<h3 id="3-3-把每次读写缩小到-1-字节">3.3 把每次读写缩小到 1 字节</h3>
+<p>接下来的系统调用、存储、网络和空闲内存数据都来自 <a target="_blank" rel="noopener" href="https://www.agentconnect.md/blog/agent-sandbox-microvm-benchmarks/">AgentConnect 在 2026 年 12 月发布的实测</a>。这组实验把每个容器或 VM 配成 2 vCPU、2 GiB，使用相同的 Ubuntu 24.04 用户空间。宿主环境本身是 16 vCPU、62 GiB 的 KVM 虚拟机，里面再跑虚拟机称为<strong>嵌套虚拟化</strong>。</p>
+<table>
+<thead>
+<tr>
+<th>项目</th>
+<th>配置或测量条件</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>软件</td>
+<td>runc 1.3.6、gVisor 20261207.3（systrap）、Kata 4.4.0、Firecracker 1.18.0</td>
+</tr>
+<tr>
+<td>入口</td>
+<td>runc、gVisor 和 Kata 通过 Docker，裸 Firecracker 直接启动</td>
+</tr>
+<tr>
+<td>存储</td>
+<td>工作目录和相关磁盘镜像放在宿主侧 tmpfs，尽量排除慢硬盘的影响</td>
+</tr>
+<tr>
+<td>重复次数</td>
+<td>启动测试 20 次，文件与网络等多数测试仅 2 至 3 次，适合观察趋势</td>
+</tr>
+<tr>
+<td>重要限制</td>
+<td>嵌套虚拟化可能增加虚拟设备成本，各组 Guest 内核及其安全缓解配置也有差异</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>环境</th>
+<th style="text-align:right">100 万次单字节读写循环</th>
+<th style="text-align:right">单次 getppid</th>
+<th style="text-align:right">fork 后执行 /bin/true</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>直接在宿主环境运行</td>
+<td style="text-align:right">1.74 s</td>
+<td style="text-align:right">831 ns</td>
+<td style="text-align:right">0.77 ms</td>
+</tr>
+<tr>
+<td>runc</td>
+<td style="text-align:right">1.76 s</td>
+<td style="text-align:right">839 ns</td>
+<td style="text-align:right">0.75 ms</td>
+</tr>
+<tr>
+<td>gVisor</td>
+<td style="text-align:right">7.19 s</td>
+<td style="text-align:right">1,395 ns</td>
+<td style="text-align:right">3.51 ms</td>
+</tr>
+<tr>
+<td>裸 Firecracker</td>
+<td style="text-align:right">1.66 s</td>
+<td style="text-align:right">805 ns</td>
+<td style="text-align:right">1.08 ms</td>
+</tr>
+<tr>
+<td>Kata 的三种后端</td>
+<td style="text-align:right">0.54–0.56 s</td>
+<td style="text-align:right">272–280 ns</td>
+<td style="text-align:right">3.06–5.41 ms</td>
+</tr>
+</tbody>
+</table>
+<p><em>三种 Kata 后端为 QEMU、Cloud Hypervisor 和 Dragonball。区间表示不同后端的结果范围。</em></p>
+<p>gVisor 在单字节读写循环里花了 runc 约 <strong>4.1 倍</strong>的时间。换成 <code>getppid</code>，差距约为 <strong>1.7 倍</strong>。而 <code>fork</code> 先创建子进程，<code>exec</code> 再加载一个新程序，还牵涉地址空间和可执行文件，因而不能拿一次简单查询的结果直接预测它。</p>
+<p>Kata 的单字节循环比宿主机还快。原作者指出，Guest 和 Host 的内核及 CPU 安全缓解配置不同。要判断虚拟化本身贡献了多少，需要把这些条件也控制住。</p>
+<h2 id="4-回到-git-status，为什么小文件会放大差距">4. 回到 git status，为什么小文件会放大差距</h2>
+<p><code>git status</code> 需要判断工作区里的文件有没有变化。即使没有任何变化需要输出，Git 也可能遍历大量路径，检查文件大小、修改时间等<strong>元数据</strong>。实际检查次数取决于 Git 索引、文件系统监控和缓存状态。</p>
+<p>读一个 90 MB 的大文件，和检查两万个总计约 90 MB 的小文件，访问模式完全不同。前者更容易受每秒传输字节数影响，后者还要反复回答“这个名字存在吗”“它是什么类型”“它改过吗”。</p>
+<h3 id="4-1-文件系统究竟由谁管理">4.1 文件系统究竟由谁管理</h3>
+<p>用一个文件 <code>src/main.py</code> 来看两种方案的区别。</p>
+<ul>
+<li><strong>virtio-fs 共享目录。</strong> Guest 可以看到宿主机提供的目录。当缓存无法回答某个文件查询时，Guest 可以用 FUSE 协议发送文件级请求，由宿主侧的 <code>virtiofsd</code> 等服务处理。这样宿主机和虚拟机很容易共享文件。</li>
+<li><strong>virtio-blk 提供块设备。</strong> Guest 看到一块虚拟磁盘，可以在里面使用 ext4。Guest 自己管理目录、文件名和权限。需要读取或写回磁盘块时才请求块设备后端。宿主机若要实时看到这些文件，通常还需安排同步或由 Guest 提供访问接口。</li>
+</ul>
+<p>VFS 是 Linux 访问不同文件系统的统一入口。inode 是文件系统中记录文件属性等信息的数据结构。图中两条路径的关键区别是由哪一侧负责解析这些信息。</p>
+<p><strong>图 4　查一次文件属性，什么时候需要宿主机帮忙</strong></p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;Guest 中查询文件属性&quot;] --&gt; V[&quot;Guest 虚拟文件系统 VFS&quot;]
+    V --&gt; F[&quot;virtio-fs 共享目录&quot;]
+    V --&gt; B[&quot;ext4 位于 virtio-blk 上&quot;]
+    F --&gt; FC{&quot;属性缓存可用？&quot;}
+    B --&gt; BC{&quot;目录和 inode 已缓存？&quot;}
+    FC --&gt;|是| R[&quot;Guest 返回属性&quot;]
+    BC --&gt;|是| R
+    FC --&gt;|否| D[&quot;宿主侧 virtiofsd 查询文件&quot;]
+    BC --&gt;|否| I[&quot;虚拟块设备读取磁盘块&quot;]
+    D --&gt; R
+    I --&gt; E[&quot;Guest 的 ext4 解析元数据&quot;]
+    E --&gt; R</pre></div>
+<p>图中省略了并发、预读和部分缓存细节。<a target="_blank" rel="noopener" href="https://docs.kernel.org/filesystems/virtiofs.html">Linux 内核的 virtio-fs 文档</a>说明了 FUSE 请求如何进入虚拟队列。一次系统调用可能命中缓存，也可能触发多个后端请求，不能按“一次 <code>stat</code> 等于一次 VM Exit”来估算。</p>
+<h3 id="4-2-两万个小文件的实测">4.2 两万个小文件的实测</h3>
+<p>实验将两万个 1 至 8 KB 的文件解压到工作区，再依次执行 Git 操作。以下为 3 次运行的中位数，所有列都是耗时，越小越好。</p>
+<table>
+<thead>
+<tr>
+<th>环境</th>
+<th>工作区</th>
+<th style="text-align:right">解压</th>
+<th style="text-align:right">git add 与 commit</th>
+<th style="text-align:right">git status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>runc</td>
+<td>绑定挂载</td>
+<td style="text-align:right">0.60 s</td>
+<td style="text-align:right">4.31 s</td>
+<td style="text-align:right">0.03 s</td>
+</tr>
+<tr>
+<td>gVisor</td>
+<td>Directfs</td>
+<td style="text-align:right">2.04 s</td>
+<td style="text-align:right">12.65 s</td>
+<td style="text-align:right">0.68 s</td>
+</tr>
+<tr>
+<td>裸 Firecracker</td>
+<td>virtio-blk + ext4</td>
+<td style="text-align:right">2.60 s</td>
+<td style="text-align:right">6.21 s</td>
+<td style="text-align:right">0.06 s</td>
+</tr>
+<tr>
+<td>Kata + QEMU</td>
+<td>virtio-fs</td>
+<td style="text-align:right">16.40 s</td>
+<td style="text-align:right">34.10 s</td>
+<td style="text-align:right">0.84 s</td>
+</tr>
+<tr>
+<td>Kata + Cloud Hypervisor</td>
+<td>virtio-fs</td>
+<td style="text-align:right">18.80 s</td>
+<td style="text-align:right">34.40 s</td>
+<td style="text-align:right">0.83 s</td>
+</tr>
+</tbody>
+</table>
+<p>以同表的 runc 解压时间为基准，其余四行分别用了约 <strong>3.4、4.3、27.3、31.3 倍</strong>的时间。开头的 28 倍则来自另一列，<code>0.84 ÷ 0.03 = 28</code>。</p>
+<p>但是 runc 和 Kata 两行同时改变了内核、挂载方式与虚拟化环境。想知道文件系统的影响，还要看原作者另外做的对照。</p>
+<table>
+<thead>
+<tr>
+<th>同一套裸 Cloud Hypervisor</th>
+<th style="text-align:right">解压</th>
+<th style="text-align:right">git add 与 commit</th>
+<th style="text-align:right">git status</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>virtio-blk + ext4</td>
+<td style="text-align:right">2.58 s</td>
+<td style="text-align:right">6.24 s</td>
+<td style="text-align:right">0.04 s</td>
+</tr>
+<tr>
+<td>virtio-fs，缓存策略为 auto</td>
+<td style="text-align:right">12.70 s</td>
+<td style="text-align:right">33.50 s</td>
+<td style="text-align:right">0.82 s</td>
+</tr>
+</tbody>
+</table>
+<p>这里两行都没有套上 Kata。相同的 VMM 换一种工作区挂载方式，解压时间就相差约 <strong>4.9 倍</strong>，<code>git status</code> 相差约 <strong>20.5 倍</strong>。因此，排查 Git、依赖安装和插件加载缓慢时，很值得先检查工作区挂载到了哪里。</p>
+<p>再看同一实验的顺序读取测试。Kata + QEMU 的 virtio-fs 读到了 2,427 MB/s，裸 Firecracker 的块设备是 1,056 MB/s。按顺序读取带宽选型会选前者，按 <code>git status</code> 延迟选型则会选后者。两个测试各自回答了不同的问题。</p>
+<h2 id="5-网络吞吐量高，为什么请求还是可能更慢">5. 网络吞吐量高，为什么请求还是可能更慢</h2>
+<p>大文件下载关心每秒能传多少数据。频繁发起小请求时，还要关心一个请求从发出到收到回复需要多久，这个时间叫往返时延（RTT）。</p>
+<p>AgentConnect 在宿主机上运行 iperf3 和 TCP 回显服务，从沙箱里访问它们。下表是两次测量的中位数。发送和接收方向都以沙箱为准。</p>
+<table>
+<thead>
+<tr>
+<th>环境</th>
+<th style="text-align:right">发送吞吐量</th>
+<th style="text-align:right">接收吞吐量</th>
+<th style="text-align:right">TCP 往返时延</th>
+<th style="text-align:right">建连再往返一次</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>runc，veth 与网桥</td>
+<td style="text-align:right">21.6 Gbit/s</td>
+<td style="text-align:right">22.8 Gbit/s</td>
+<td style="text-align:right">49 μs</td>
+<td style="text-align:right">267 μs</td>
+</tr>
+<tr>
+<td>gVisor，用户态网络栈</td>
+<td style="text-align:right">8.8 Gbit/s</td>
+<td style="text-align:right">12.3 Gbit/s</td>
+<td style="text-align:right">128 μs</td>
+<td style="text-align:right">527 μs</td>
+</tr>
+<tr>
+<td>裸 Firecracker，TAP 与 virtio-net</td>
+<td style="text-align:right">12.5 Gbit/s</td>
+<td style="text-align:right">14.9 Gbit/s</td>
+<td style="text-align:right">248 μs</td>
+<td style="text-align:right">682 μs</td>
+</tr>
+<tr>
+<td>Kata + QEMU</td>
+<td style="text-align:right">9.0 Gbit/s</td>
+<td style="text-align:right">21.9 Gbit/s</td>
+<td style="text-align:right">100 μs</td>
+<td style="text-align:right">386 μs</td>
+</tr>
+<tr>
+<td>Kata + Cloud Hypervisor</td>
+<td style="text-align:right">1.3 Gbit/s</td>
+<td style="text-align:right">3.2 Gbit/s</td>
+<td style="text-align:right">98 μs</td>
+<td style="text-align:right">405 μs</td>
+</tr>
+</tbody>
+</table>
+<p>runc 这组使用宿主机 Linux 网络栈，数据经过成对的虚拟网卡和网桥。gVisor 这组由用户态网络栈处理协议。虚拟机里的应用则通常先经过 Guest 网络栈，再由虚拟网卡把数据交给宿主侧。排队、批量处理、内存复制和线程调度都会影响结果。</p>
+<p>例如，Firecracker 的发送吞吐量高于 gVisor，但单次 TCP 往返要多等 120 μs。批量传输可以让许多数据同时在路上，串行的小请求却得等上一次往返完成。对于访问公网模型 API 的程序，还要另外测 DNS、TLS、外网传输、服务排队和模型首个 token 的延迟。表里只测了到宿主机的网络路径。</p>
+<h2 id="6-空闲时能放多少个沙箱">6. 空闲时能放多少个沙箱</h2>
+<p>考虑一个常见场景。沙箱完成了一次代码检查，接下来要等模型生成下一步指令。CPU 可能已经空闲，进程、内核和缓存仍然需要内存。部署预热池时，这部分内存决定了能保留多少随时可用的实例。</p>
+<h3 id="6-1-每个空闲实例增加了多少宿主机内存占用">6.1 每个空闲实例增加了多少宿主机内存占用</h3>
+<p>AgentConnect 同时启动 8 个空闲实例，将宿主机 <code>MemAvailable</code> 的下降量除以 8。该方法会受到后台进程和缓存变化的影响，作者给出的误差约为 ±10 MB。</p>
+<table>
+<thead>
+<tr>
+<th>运行环境</th>
+<th style="text-align:right">单实例空闲增量</th>
+<th style="text-align:right">按 1,000 个实例简单线性外推</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>runc</td>
+<td style="text-align:right">接近测量噪声</td>
+<td style="text-align:right">无法可靠估算</td>
+</tr>
+<tr>
+<td>gVisor</td>
+<td style="text-align:right">约 16 MB</td>
+<td style="text-align:right">约 16 GB</td>
+</tr>
+<tr>
+<td>裸 Firecracker</td>
+<td style="text-align:right">约 73 MB</td>
+<td style="text-align:right">约 73 GB</td>
+</tr>
+<tr>
+<td>Kata + Cloud Hypervisor</td>
+<td style="text-align:right">约 165 MB</td>
+<td style="text-align:right">约 165 GB</td>
+</tr>
+<tr>
+<td>Kata + QEMU</td>
+<td style="text-align:right">约 189 MB</td>
+<td style="text-align:right">约 189 GB</td>
+</tr>
+</tbody>
+</table>
+<p>最后一列只演示乘法量级，使用十进制 GB。原实验只同时启动了 8 个空闲实例。既不能把 runc 当成零成本，也不能据此外推一千个正在跑测试的 Python 进程。</p>
+<p>另一个常见疑问是，为什么 <a target="_blank" rel="noopener" href="https://github.com/firecracker-microvm/firecracker/blob/main/SPECIFICATION.md">Firecracker 官方规范</a>给出不超过 5 MiB 的内存开销，表里却有 73 MB？官方测的是指定小型配置下 <strong>VMM 线程本身</strong>的额外开销。宿主机可用内存的变化还会受到 Guest 内核、页缓存和用户进程影响。给一台 VM 配置的内存上限、当前实际使用量和 VMM 开销是三个不同的数。</p>
+<h3 id="6-2-30-秒的创建能力与-32-GB-的驻留能力">6.2 30 秒的创建能力与 32 GB 的驻留能力</h3>
+<p>回到 <a target="_blank" rel="noopener" href="https://arxiv.org/abs/2612.16603">PicoVMs 图 13</a>。研究者让每个环境运行空闲 Python，分别测量固定时间里能启动多少个，以及固定内存预算里能容纳多少个。</p>
+<table>
+<thead>
+<tr>
+<th>环境</th>
+<th style="text-align:right">30 秒内创建的实例数</th>
+<th style="text-align:right">32 GB 宿主内存可容纳的实例数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Docker + runc</td>
+<td style="text-align:right">约 1,300</td>
+<td style="text-align:right">约 2,400</td>
+</tr>
+<tr>
+<td>gVisor</td>
+<td style="text-align:right">999</td>
+<td style="text-align:right">约 1,100</td>
+</tr>
+<tr>
+<td>裸 Firecracker</td>
+<td style="text-align:right">约 1,500</td>
+<td style="text-align:right">466</td>
+</tr>
+<tr>
+<td>Kata + Firecracker</td>
+<td style="text-align:right">101</td>
+<td style="text-align:right">181</td>
+</tr>
+<tr>
+<td>Kata + QEMU</td>
+<td style="text-align:right">173</td>
+<td style="text-align:right">142</td>
+</tr>
+</tbody>
+</table>
+<p><em>两列来自独立测试。原图用 k 缩写的数值已按千展开并取约数。这组实验与上节的 8 实例测试使用了不同环境和负载。</em></p>
+<p>看 Kata 的两行，QEMU 组在 30 秒内创建得更多，Firecracker 组在 32 GB 下容纳得更多。单个实例的冷启动延迟、批量启动吞吐量和长期驻留密度，三项指标可能各有不同的排序。</p>
+<p>在这组内存预算下，gVisor、裸 Firecracker 和 Docker 能容纳的空闲实例数分别约为 Kata + QEMU 的 <strong>7.7 倍、3.3 倍和 17 倍</strong>。规划生产集群时，还要测一批沙箱真的跑过编译、解压或浏览器任务之后，重新空闲时能归还多少内存。</p>
+<h3 id="6-3-暂停、做快照和保持常驻有什么区别">6.3 暂停、做快照和保持常驻有什么区别</h3>
+<p><strong>暂停</strong>可以让进程停止执行，内存通常还留在机器上。<strong>快照</strong>把恢复状态所需的信息写下来，原实例停掉后有机会释放内存。恢复后，一些内存页可能要等首次访问时才真正读回。</p>
+<p>在 <a target="_blank" rel="noopener" href="https://www.agentconnect.md/blog/agent-sandbox-microvm-benchmarks/">AgentConnect 的恢复实验</a>中，一个进程分配并填充了 512 MiB 内存，每 50 ms 更新一次计数器。研究者用计数器恢复增长判断程序是否继续工作。</p>
+<table>
+<thead>
+<tr>
+<th>操作</th>
+<th style="text-align:right">暂停或保存耗时</th>
+<th style="text-align:right">恢复到计数器继续增长</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Firecracker 暂停后继续运行</td>
+<td style="text-align:right">0.9 ms</td>
+<td style="text-align:right">约 30 ms</td>
+</tr>
+<tr>
+<td>Firecracker 完整快照后在新进程加载</td>
+<td style="text-align:right">1.6 s</td>
+<td style="text-align:right">约 70 ms，快照文件已在页缓存中</td>
+</tr>
+<tr>
+<td>gVisor 检查点与恢复</td>
+<td style="text-align:right">0.93 s</td>
+<td style="text-align:right">约 110 ms</td>
+</tr>
+</tbody>
+</table>
+<p>测量“计数器再次变化”有采样误差，也没有验证外部连接是否还活着。做 Agent 平台时，可以再加一个更严格的终点，让恢复后的环境完整执行第一条真实工具命令，并验证结果。</p>
+<h2 id="7-放回真实的-Agent-任务里看">7. 放回真实的 Agent 任务里看</h2>
+<p>微基准可以定位开销，实际任务会把计算、读写、启动进程和网络访问混合起来。<a target="_blank" rel="noopener" href="https://arxiv.org/abs/2612.16603">PicoVMs 图 10</a>给出了一个有用的交叉验证。</p>
+<p>这项研究覆盖 SWE-bench Verified、Aider Polyglot、Terminal-Bench 2、TUA-Bench、AppWorld 和 OSWorld Apps。每种环境分配一个 CPU，命令行任务运行参考解法，图形界面应用使用预设交互脚本。这样可以反复执行近似相同的系统操作，也排除了模型思考、探索和等待的时间。</p>
+<table>
+<thead>
+<tr>
+<th>运行环境</th>
+<th style="text-align:right">以 Kata + Firecracker 为基准的任务速度中位数</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Docker + runc</td>
+<td style="text-align:right">1.03 倍</td>
+</tr>
+<tr>
+<td>Kata + Firecracker</td>
+<td style="text-align:right">1.00 倍</td>
+</tr>
+<tr>
+<td>Kata + QEMU</td>
+<td style="text-align:right">低于 1.00 倍，原图未标出精确中位数</td>
+</tr>
+<tr>
+<td>gVisor</td>
+<td style="text-align:right">0.75 倍</td>
+</tr>
+</tbody>
+</table>
+<p>这里的数字表示<strong>速度</strong>，越大越快。0.75 倍速度相当于同样工作量需要约 <code>1 ÷ 0.75 = 1.33</code> 倍的时间。论文没有把裸 Firecracker 放进这张任务执行图里。</p>
+<p>这也解释了为什么前面有些小文件操作相差几十倍，整项任务的差距却小得多。假设一次任务在 runc 上需要 10 秒，其中只有一次 0.03 秒的 <code>git status</code>。如果仅把这一步换成 0.84 秒，其余时间保持不变，总时间就变成 <strong>10.81 秒</strong>，增加 8.1%。这个算例只为说明各步骤在总时间中的权重，实际任务还要看重复次数，以及这些步骤能否并行。</p>
+<h2 id="8-自己动手，给一个常驻沙箱做性能检查">8. 自己动手，给一个常驻沙箱做性能检查</h2>
+<h3 id="第一步，先看看工作区挂在哪里">第一步，先看看工作区挂在哪里</h3>
+<p>在 Linux 沙箱内进入一个已有的 Git 仓库根目录，运行下面的命令。需要安装 <code>git</code>、<code>findmnt</code> 和 <code>python3</code>。在各组中使用相同的仓库提交、工作区状态和 Git 版本。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">git --version</span><br><span class="line">git rev-parse --short HEAD</span><br><span class="line">findmnt -T <span class="string">&quot;<span class="variable">$PWD</span>&quot;</span> -o TARGET,SOURCE,FSTYPE,OPTIONS</span><br><span class="line">git ls-files -z | <span class="built_in">tr</span> -<span class="built_in">cd</span> <span class="string">&#x27;\0&#x27;</span> | <span class="built_in">wc</span> -c</span><br></pre></td></tr></table></figure>
+<p>第三行查看工作区所在的挂载点。看到 <code>virtiofs</code> 可以继续追查宿主机共享了哪个目录。看到 <code>ext4</code> 说明这一层由 ext4 管理，底层可能仍是远程块存储。看到 <code>overlay</code> 则需要继续核对上下层目录。容器内部一般看不到完整的宿主机存储链路。</p>
+<h3 id="第二步，测一条热命令">第二步，测一条热命令</h3>
+<p>下面的代码先运行 3 次预热，再测量 30 次。它保留启动 Git 进程的开销，丢弃终端输出，并通过 <code>--no-optional-locks</code> 避免 Git 为可选的索引刷新加锁写回。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br></pre></td><td class="code"><pre><span class="line">python3 - &lt;&lt;<span class="string">&#x27;PY&#x27;</span></span><br><span class="line">import statistics</span><br><span class="line">import subprocess</span><br><span class="line">import <span class="keyword">time</span></span><br><span class="line"></span><br><span class="line">cmd = [<span class="string">&quot;git&quot;</span>, <span class="string">&quot;--no-optional-locks&quot;</span>, <span class="string">&quot;status&quot;</span>, <span class="string">&quot;--porcelain=v1&quot;</span>]</span><br><span class="line"></span><br><span class="line">def measure_ms():</span><br><span class="line">    start = time.perf_counter_ns()</span><br><span class="line">    subprocess.run(cmd, stdout=subprocess.DEVNULL, check=True)</span><br><span class="line">    <span class="built_in">return</span> (time.perf_counter_ns() - start) / 1_000_000</span><br><span class="line"></span><br><span class="line"><span class="keyword">for</span> _ <span class="keyword">in</span> range(3):</span><br><span class="line">    measure_ms()</span><br><span class="line"></span><br><span class="line">samples = [measure_ms() <span class="keyword">for</span> _ <span class="keyword">in</span> range(30)]</span><br><span class="line"><span class="built_in">print</span>(f<span class="string">&quot;样本数 &#123;len(samples)&#125;&quot;</span>)</span><br><span class="line"><span class="built_in">print</span>(f<span class="string">&quot;中位数 &#123;statistics.median(samples):.2f&#125; ms&quot;</span>)</span><br><span class="line"><span class="built_in">print</span>(f<span class="string">&quot;最慢一次 &#123;max(samples):.2f&#125; ms&quot;</span>)</span><br><span class="line">PY</span><br></pre></td></tr></table></figure>
+<p>这是一个方便排查的热缓存实验，命令参数和仓库都可能与公开实验不同。比较时重点看同一份脚本切换挂载方式后发生了什么。30 个样本可以初步看中位数，估计 P99 需要更多样本。</p>
+<h3 id="第三步，确认-Git-具体做了什么">第三步，确认 Git 具体做了什么</h3>
+<p>在装有 <code>strace</code> 且允许跟踪自身子进程的 Linux 环境中，再单独执行一次。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">strace -f -c -e trace=%file,getdents64 \</span><br><span class="line">  git --no-optional-locks status --porcelain=v1 &gt;/dev/null</span><br></pre></td></tr></table></figure>
+<p><code>-f</code> 跟踪子进程，<code>-c</code> 汇总次数和时间。可以重点看 <code>newfstatat</code> 或 <code>statx</code> 等文件属性查询、<code>openat</code> 打开文件和 <code>getdents64</code> 读取目录项的调用次数。具体名称会因架构和软件版本而变化。</p>
+<p>如果属性查询很多，值得用相同仓库对照 Guest 本地盘与共享目录。若查询很少，先检查 Git 文件系统监控和未跟踪文件缓存等配置。跟踪工具会改变时间，延迟用第二步测，第三步只用于解释。应用侧的调用次数也不能直接换算成宿主机上的 FUSE 请求次数。</p>
+<p>有些沙箱会拒绝 <code>ptrace</code>，这时可以使用 <a target="_blank" rel="noopener" href="https://git-scm.com/docs/api-trace2">Git 自带的 Trace2</a>，无需变更沙箱权限。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">GIT_TRACE2_PERF=1 git --no-optional-locks status --porcelain=v1 &gt;/dev/null</span><br></pre></td></tr></table></figure>
+<p>Trace2 会把性能事件输出到标准错误。可以查看 <code>index</code>、<code>refresh</code>、<code>untracked</code> 等记录，分别了解读取索引、刷新文件状态和扫描未跟踪文件的时间。它显示的是 Git 内部各阶段，无法提供完整的系统调用计数。</p>
+<h3 id="第四步，把实验移到-DSH-插件加载场景">第四步，把实验移到 DSH 插件加载场景</h3>
+<p>以 DSH 这类支持插件的工具运行环境为例。假设一个常驻沙箱要接收插件压缩包，校验版本，再解压并加载数千个 JavaScript 文件。沙箱重建后还要能恢复插件。可以把“需要持久保留的压缩包”和“当前会话反复读取的文件”分开处理。</p>
+<p><strong>图 5　持久化插件包与临时工作目录的一种设计</strong></p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;收到插件包&quot;] --&gt; B[&quot;校验来源、版本与内容摘要&quot;]
+    B --&gt; C[&quot;持久卷保存已验证的包&quot;]
+    C --&gt; D{&quot;Guest 内有对应版本的缓存？&quot;}
+    D --&gt;|命中| G[&quot;从本地目录加载插件&quot;]
+    D --&gt;|未命中| E[&quot;读取压缩包并解压到临时目录&quot;]
+    E --&gt; F[&quot;校验完成后切换到新目录&quot;]
+    F --&gt; G
+    G --&gt; H[&quot;注册工具并执行首次调用&quot;]</pre></div>
+<p>如果宿主机通过 FUSE 挂载 <a target="_blank" rel="noopener" href="https://juicefs.com/docs/zh/community/architecture/">JuiceFS</a>，再用 virtio-fs 把目录共享给 Guest，一次缓存未命中的文件查询可能先到宿主机的共享服务，再到 JuiceFS 客户端。具体是否访问远端取决于缓存和请求类型。PVC 只是 Kubernetes 中的持久卷申请，实际文件系统和它在哪里挂载，需要单独核对。</p>
+<p>可以用下面几组实验，逐步缩小问题范围。<strong>这是建议的验证方案，表中没有预设性能结果。</strong></p>
+<table>
+<thead>
+<tr>
+<th>组别</th>
+<th>工作目录</th>
+<th>希望回答的问题</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td>runc 绑定宿主机本地 ext4</td>
+<td>这个工作负载在共享宿主机内核时需要多久？</td>
+</tr>
+<tr>
+<td>B</td>
+<td>Kata + QEMU，virtio-fs 共享本地 ext4</td>
+<td>引入 VM 和共享目录后，整体增加多少耗时？</td>
+</tr>
+<tr>
+<td>C</td>
+<td>同 B，宿主侧目录改用 JuiceFS</td>
+<td>换成分布式文件系统后，冷、热缓存分别有何变化？</td>
+</tr>
+<tr>
+<td>D</td>
+<td>同一 Kata 环境，解压目录改为 Guest 内 tmpfs</td>
+<td>多花一次复制时间后，后续加载能节省多少时间？</td>
+</tr>
+<tr>
+<td>E</td>
+<td>同一 Kata 环境，工作区放在 Guest 的 virtio-blk + ext4</td>
+<td>保留 VM 后端，改由 Guest 管理文件系统，结果如何？</td>
+</tr>
+</tbody>
+</table>
+<p>要确认 D 组的 <a target="_blank" rel="noopener" href="https://docs.kernel.org/filesystems/tmpfs.html">tmpfs</a> 真正挂在 Guest 内部。宿主机的 tmpfs 如果又经 virtio-fs 共享进去，文件请求依然可能跨越 VM 边界。Guest tmpfs 需要计入内存预算，卸载后内容会丢失，适合保存可重建的缓存。缓存还应按租户及插件版本隔离，避免跨沙箱复用可写目录。</p>
+<p>具体执行时，固定节点、资源配额、镜像、插件包和程序版本。每次只变更计划中的条件，交错运行各组，分别记录以下阶段。</p>
+<ol>
+<li><strong>新建沙箱</strong>。从平台收到请求到第一条命令返回，另记镜像是否已拉取。</li>
+<li><strong>首次加载</strong>。分别记录读取、校验、解压、模块导入、工具注册和第一次调用耗时。D 组要把复制时间计进去。</li>
+<li><strong>后续调用</strong>。分别测试在同一进程中复用已加载的模块，以及在同一沙箱中新建进程、重新导入模块。</li>
+<li><strong>并发与容量</strong>。在节点容量允许时，从单实例逐步增加到 10、100 路并发，记录吞吐量、错误率、CPU、峰值内存和空闲后的内存。每组报告样本数、P50、P95，样本充足再看 P99。</li>
+</ol>
+<p>多个进程会重复加载同一批文件时，可以先算一笔账。假设把插件放进 Guest 临时目录额外花 600 ms，之后每次重新加载能省 80 ms，第 8 次加载时累计节省 640 ms，才覆盖第一次复制的成本。如果进程一直复用已导入的模块，后续一百次工具调用也可能只加载一次。<strong>要数的是重新加载的次数。</strong></p>
+<h2 id="9-为自己的工作负载选方案">9. 为自己的工作负载选方案</h2>
+<p>先确定能否共享宿主机内核、节点是否提供 KVM、是否要求独立 Guest Linux，以及是否必须让宿主机实时访问工作区。这些约束会直接缩小可选范围。再用跟业务最接近的指标挑选。</p>
+<table>
+<thead>
+<tr>
+<th>场景</th>
+<th>值得先测的方案</th>
+<th>重点核对</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>可信内部服务，允许共享宿主内核</td>
+<td>runc</td>
+<td>用作启动、内存和吞吐量基线</td>
+</tr>
+<tr>
+<td>节点没有 KVM，希望通过用户态内核隔离应用</td>
+<td>gVisor systrap</td>
+<td>真实依赖的系统调用兼容性、子进程和文件访问</td>
+</tr>
+<tr>
+<td>Kubernetes 多租户 Pod，需要独立 Guest 内核</td>
+<td>Kata + QEMU 或 Cloud Hypervisor</td>
+<td>卷挂载方式、首条命令和每个 Pod 的常驻开销</td>
+</tr>
+<tr>
+<td>自建短任务或大批量 Rollout（并行采集任务轨迹）平台</td>
+<td>直接管理 Firecracker，也对照已有的 Kata 后端</td>
+<td>镜像准备、快照恢复后首条命令、批量启动和回收成本</td>
+</tr>
+<tr>
+<td>编程助手反复安装依赖和扫描仓库</td>
+<td>对照 Guest 块设备、共享目录与可重建缓存</td>
+<td>解压、Git 操作和测试套件的完整耗时</td>
+</tr>
+</tbody>
+</table>
+<p>回到开头的 <code>git status</code>。如果用户等的是进入工作区前的那几秒，先把调度、虚拟机引导和应用启动分段计时。如果工作区早已就绪，每次查状态还要等近一秒，先查挂载点和 Git 的目录扫描。<strong>同样是“助手响应慢”，这两种情况值得做的第一个实验完全不同。</strong></p>
+<h2 id="原始实验与延伸阅读">原始实验与延伸阅读</h2>
+<h3 id="论文和可复现实验">论文和可复现实验</h3>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://arxiv.org/abs/2612.16603">PicoVMs: Agent Environments as Deterministic State Machines</a>（2026 年 12 月，arXiv 预印本） · <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/2612.16603v1">论文 PDF</a>。本文采用该题名版本的图 10、12、13，分别对应任务速度、一次性命令和空闲实例密度。</li>
+<li><a target="_blank" rel="noopener" href="https://www.agentconnect.md/blog/agent-sandbox-microvm-benchmarks/">Agent sandboxes, benchmarked: process sandboxes, gVisor, and microVMs</a>（2026 年 12 月 20 日） · <a target="_blank" rel="noopener" href="https://github.com/agentconnect-md/agent-studies">GitHub 实验脚本与原始数据</a>。仓库中查看 <code>agent-sandbox-benchmarks/</code> 目录。复现整套实验前请先阅读环境准备说明，安装过程会更改测试机的软件配置。</li>
+<li><a target="_blank" rel="noopener" href="https://github.com/BRF-Tech/runr">RunR 开源项目</a>（2026 年 10 至 11 月的测试）。查看 README 中的 <em>Measured cold starts</em>，分别列出 Knative 和 Sandbox API 的计时条件。</li>
+<li><a target="_blank" rel="noopener" href="https://sdlab.naist.jp/en/project/virtualization-performance/">Comparative Performance Study of Lightweight Hypervisors Used in Container Environment</a>（CLOSER 2021） · <a target="_blank" rel="noopener" href="https://pdfs.semanticscholar.org/c4bf/bc08a9f022f5001f1b6fd25fedf5a270013e.pdf">论文 PDF</a>。图 11 给出单线程 CPU 数据，表 1 列出软件版本。</li>
+<li><a target="_blank" rel="noopener" href="https://cristian.kleinlabs.eu/publications/mascots2020_container_runtime_security.pdf">Security-Performance Trade-offs of Kubernetes Container Runtimes</a>（MASCOTS 2020）。在 Kubernetes 中比较 runc、gVisor 和 Kata，涉及 TeaStore、Redis、Spark。该论文没有完成 Firecracker 组的评测。</li>
+</ol>
+<h3 id="官方文档和排查工具">官方文档和排查工具</h3>
+<ul>
+<li><a target="_blank" rel="noopener" href="https://github.com/opencontainers/runc">runc 与 OCI 容器运行时</a> · <a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/containers/runtime-class/">Kubernetes RuntimeClass</a></li>
+<li><a target="_blank" rel="noopener" href="https://gvisor.dev/docs/architecture_guide/performance/">gVisor Performance Guide</a> · <a target="_blank" rel="noopener" href="https://gvisor.dev/docs/architecture_guide/platforms/">Platform Guide</a> · <a target="_blank" rel="noopener" href="https://gvisor.dev/blog/2023/06/27/directfs/">Directfs 的工作方式</a></li>
+<li><a target="_blank" rel="noopener" href="https://github.com/kata-containers/kata-containers/blob/main/docs/quick-start-guide.md">Kata Containers 快速入门与架构</a> · <a target="_blank" rel="noopener" href="https://github.com/kata-containers/kata-containers/blob/main/docs/hypervisors.md">Kata 支持的虚拟机后端</a></li>
+<li><a target="_blank" rel="noopener" href="https://github.com/firecracker-microvm/firecracker/blob/main/docs/design.md">Firecracker 设计文档</a> · <a target="_blank" rel="noopener" href="https://github.com/firecracker-microvm/firecracker/blob/main/SPECIFICATION.md">官方性能规范与测试条件</a></li>
+<li><a target="_blank" rel="noopener" href="https://docs.kernel.org/filesystems/virtiofs.html">Linux virtio-fs</a> · <a target="_blank" rel="noopener" href="https://docs.kernel.org/filesystems/tmpfs.html">Linux tmpfs</a> · <a target="_blank" rel="noopener" href="https://juicefs.com/docs/zh/community/architecture/">JuiceFS 技术架构</a></li>
+<li><a target="_blank" rel="noopener" href="https://git-scm.com/docs/git-status">git status</a> · <a target="_blank" rel="noopener" href="https://git-scm.com/docs/api-trace2">Git Trace2</a> · <a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man1/strace.1.html">strace 手册</a></li>
+</ul>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/24/2026-12-24-runc-gvisor-kata-firecracker-performance/">https://roger-lv.github.io/2026/12/24/2026-12-24-runc-gvisor-kata-firecracker-performance/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Firecracker/">Firecracker</a><a class="post-meta__tags" href="/tags/Agent-Sandbox/">Agent-Sandbox</a><a class="post-meta__tags" href="/tags/gVisor/">gVisor</a><a class="post-meta__tags" href="/tags/%E5%AE%B9%E5%99%A8%E8%BF%90%E8%A1%8C%E6%97%B6/">容器运行时</a><a class="post-meta__tags" href="/tags/runc/">runc</a><a class="post-meta__tags" href="/tags/Kata-Containers/">Kata Containers</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/24/2026-12-24-kubernetes-training-dns-readiness/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">两个训练 Pod 都在 Running，为什么查不到 rank 0？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/11/05/2026-11-05-%E4%BB%8Ekubelet%E5%88%B0%E6%B2%99%E7%9B%92%E9%AB%98%E7%BA%A7%E8%BF%90%E8%A1%8C%E6%97%B6%E4%B8%8E%E4%BD%8E%E7%BA%A7%E8%BF%90%E8%A1%8C%E6%97%B6%E7%9A%84%E6%98%A0%E5%B0%84%E5%85%A8%E6%99%AF/"><time class="post-index-label" datetime="2026-11-04T16:00:00.000Z">2026-11-05</time><span class="post-index-title">从 kubelet 到沙盒：高级运行时与低级运行时的映射全景</span></a></li><li><a class="post-index-row" href="/2026/12/23/2026-12-23-agent-sandbox-architecture/"><time class="post-index-label" datetime="2026-12-23T07:20:01.000Z">2026-12-23</time><span class="post-index-title">从一次代码执行看懂 Agent 沙箱的三种架构</span></a></li><li><a class="post-index-row" href="/2026/08/27/2026-08-27-%E4%BB%8E%E5%86%AF%E8%AF%BA%E4%BE%9D%E6%9B%BC%E5%88%B0Agent%E6%B2%99%E7%AE%B1%E8%99%9A%E6%8B%9F%E5%8C%96%E9%9A%94%E7%A6%BB%E6%8A%80%E6%9C%AF%E6%A0%88%E6%8B%86%E8%A7%A3/"><time class="post-index-label" datetime="2026-08-26T16:00:00.000Z">2026-08-27</time><span class="post-index-title">从冯·诺依曼到 Agent 沙箱:虚拟化隔离技术栈的一次完整拆解</span></a></li><li><a class="post-index-row" href="/2026/11/08/2026-11-08-rootless%E5%AE%B9%E5%99%A8privileged-without-device%E4%B8%8Edind%E7%9A%84GPU%E8%B4%A3%E4%BB%BB%E9%93%BE%E6%8B%86%E8%A7%A3/"><time class="post-index-label" datetime="2026-11-07T16:00:00.000Z">2026-11-08</time><span class="post-index-title">runc 补篇之后：rootless 容器、privileged-without-device 与 dind 的 GPU 责任链</span></a></li><li><a class="post-index-row" href="/2026/08/13/2026-08-13-Firecracker-MicroVM%E5%AE%B9%E5%99%A8%E6%8A%80%E6%9C%AF%E5%AE%9E%E8%B7%B5/"><time class="post-index-label" datetime="2026-08-12T16:00:00.000Z">2026-08-13</time><span class="post-index-title">基于 containerd 与 Firecracker 的 MicroVM 容器技术实践</span></a></li><li><a class="post-index-row" href="/2026/11/04/2026-11-04-%E5%85%B7%E8%BA%AB%E6%99%BA%E8%83%BD%E4%BB%BF%E7%9C%9F%E5%9C%BA%E6%99%AF%E7%9A%84%E6%B2%99%E7%9B%92%E9%80%89%E5%9E%8B/"><time class="post-index-label" datetime="2026-11-03T16:00:00.000Z">2026-11-04</time><span class="post-index-title">具身智能仿真场景的沙盒选型：为什么主力是裸金属容器，而不是 microVM</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E5%9B%9B%E7%A7%8D%E6%96%B9%E6%A1%88%E5%88%86%E5%88%AB%E8%BF%90%E8%A1%8C%E5%9C%A8%E5%93%AA%E4%B8%80%E5%B1%82"><span class="toc-text">1. 四种方案分别运行在哪一层</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#1-1-runc-%E8%AE%A9%E6%99%AE%E9%80%9A-Linux-%E8%BF%9B%E7%A8%8B%E6%8B%A5%E6%9C%89%E7%8B%AC%E7%AB%8B%E7%9A%84%E8%BF%90%E8%A1%8C%E7%8E%AF%E5%A2%83"><span class="toc-text">1.1 runc 让普通 Linux 进程拥有独立的运行环境</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#1-2-gVisor-%E5%9C%A8%E5%BA%94%E7%94%A8%E5%92%8C%E5%AE%BF%E4%B8%BB%E6%9C%BA%E5%86%85%E6%A0%B8%E4%B9%8B%E9%97%B4%E5%AE%9E%E7%8E%B0%E4%B8%80%E5%B1%82-Linux-%E6%8E%A5%E5%8F%A3"><span class="toc-text">1.2 gVisor 在应用和宿主机内核之间实现一层 Linux 接口</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#1-3-Kata-%E6%8A%8A-Pod-%E6%94%BE%E8%BF%9B%E4%B8%80%E5%8F%B0%E8%BD%BB%E9%87%8F%E8%99%9A%E6%8B%9F%E6%9C%BA"><span class="toc-text">1.3 Kata 把 Pod 放进一台轻量虚拟机</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#1-4-Firecracker-%E7%94%A8%E7%B2%BE%E7%AE%80%E7%9A%84%E8%AE%BE%E5%A4%87%E6%A8%A1%E5%9E%8B%E8%BF%90%E8%A1%8C-microVM"><span class="toc-text">1.4 Firecracker 用精简的设备模型运行 microVM</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E5%86%B7%E5%90%AF%E5%8A%A8%E5%88%B0%E5%BA%95%E4%BB%8E%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E7%AE%97%E8%B5%B7"><span class="toc-text">2. 冷启动到底从什么时候算起</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E5%AE%98%E6%96%B9%E7%9A%84-125-ms-%E6%B5%8B%E5%88%B0%E5%93%AA%E9%87%8C"><span class="toc-text">2.1 官方的 125 ms 测到哪里</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E5%90%8C%E4%B8%80%E5%8F%B0%E6%9C%BA%E5%99%A8%E4%B8%8A%EF%BC%8C%E6%89%A7%E8%A1%8C%E4%B8%80%E6%AC%A1-true-%E8%A6%81%E5%A4%9A%E4%B9%85"><span class="toc-text">2.2 同一台机器上，执行一次 true 要多久</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-3-Kubernetes-%E7%94%A8%E6%88%B7%E8%A6%81%E7%AD%89%E5%A4%9A%E4%B9%85%E6%89%8D%E8%83%BD%E6%94%B6%E5%88%B0%E5%93%8D%E5%BA%94"><span class="toc-text">2.3 Kubernetes 用户要等多久才能收到响应</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E4%B8%BA%E4%BB%80%E4%B9%88%E7%AE%97%E8%B4%A8%E6%95%B0%E5%B7%AE%E4%B8%8D%E5%A4%9A%EF%BC%8C%E9%A2%91%E7%B9%81%E8%AF%BB%E5%86%99%E5%8D%B4%E6%85%A2%E4%BA%86%E5%9B%9B%E5%80%8D"><span class="toc-text">3. 为什么算质数差不多，频繁读写却慢了四倍</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-CPU-%E5%AF%86%E9%9B%86%E5%9E%8B%E7%A8%8B%E5%BA%8F%E4%B8%BB%E8%A6%81%E5%9C%A8%E7%94%A8%E6%88%B7%E6%80%81%E8%BF%90%E8%A1%8C"><span class="toc-text">3.1 CPU 密集型程序主要在用户态运行</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-%E4%B8%80%E6%AC%A1-read-%E4%BC%9A%E7%BB%8F%E8%BF%87%E8%B0%81"><span class="toc-text">3.2 一次 read() 会经过谁</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-3-%E6%8A%8A%E6%AF%8F%E6%AC%A1%E8%AF%BB%E5%86%99%E7%BC%A9%E5%B0%8F%E5%88%B0-1-%E5%AD%97%E8%8A%82"><span class="toc-text">3.3 把每次读写缩小到 1 字节</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E5%9B%9E%E5%88%B0-git-status%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E5%B0%8F%E6%96%87%E4%BB%B6%E4%BC%9A%E6%94%BE%E5%A4%A7%E5%B7%AE%E8%B7%9D"><span class="toc-text">4. 回到 git status，为什么小文件会放大差距</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E6%96%87%E4%BB%B6%E7%B3%BB%E7%BB%9F%E7%A9%B6%E7%AB%9F%E7%94%B1%E8%B0%81%E7%AE%A1%E7%90%86"><span class="toc-text">4.1 文件系统究竟由谁管理</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E4%B8%A4%E4%B8%87%E4%B8%AA%E5%B0%8F%E6%96%87%E4%BB%B6%E7%9A%84%E5%AE%9E%E6%B5%8B"><span class="toc-text">4.2 两万个小文件的实测</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E7%BD%91%E7%BB%9C%E5%90%9E%E5%90%90%E9%87%8F%E9%AB%98%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E8%AF%B7%E6%B1%82%E8%BF%98%E6%98%AF%E5%8F%AF%E8%83%BD%E6%9B%B4%E6%85%A2"><span class="toc-text">5. 网络吞吐量高，为什么请求还是可能更慢</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E7%A9%BA%E9%97%B2%E6%97%B6%E8%83%BD%E6%94%BE%E5%A4%9A%E5%B0%91%E4%B8%AA%E6%B2%99%E7%AE%B1"><span class="toc-text">6. 空闲时能放多少个沙箱</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-%E6%AF%8F%E4%B8%AA%E7%A9%BA%E9%97%B2%E5%AE%9E%E4%BE%8B%E5%A2%9E%E5%8A%A0%E4%BA%86%E5%A4%9A%E5%B0%91%E5%AE%BF%E4%B8%BB%E6%9C%BA%E5%86%85%E5%AD%98%E5%8D%A0%E7%94%A8"><span class="toc-text">6.1 每个空闲实例增加了多少宿主机内存占用</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-30-%E7%A7%92%E7%9A%84%E5%88%9B%E5%BB%BA%E8%83%BD%E5%8A%9B%E4%B8%8E-32-GB-%E7%9A%84%E9%A9%BB%E7%95%99%E8%83%BD%E5%8A%9B"><span class="toc-text">6.2 30 秒的创建能力与 32 GB 的驻留能力</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-3-%E6%9A%82%E5%81%9C%E3%80%81%E5%81%9A%E5%BF%AB%E7%85%A7%E5%92%8C%E4%BF%9D%E6%8C%81%E5%B8%B8%E9%A9%BB%E6%9C%89%E4%BB%80%E4%B9%88%E5%8C%BA%E5%88%AB"><span class="toc-text">6.3 暂停、做快照和保持常驻有什么区别</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E6%94%BE%E5%9B%9E%E7%9C%9F%E5%AE%9E%E7%9A%84-Agent-%E4%BB%BB%E5%8A%A1%E9%87%8C%E7%9C%8B"><span class="toc-text">7. 放回真实的 Agent 任务里看</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-%E8%87%AA%E5%B7%B1%E5%8A%A8%E6%89%8B%EF%BC%8C%E7%BB%99%E4%B8%80%E4%B8%AA%E5%B8%B8%E9%A9%BB%E6%B2%99%E7%AE%B1%E5%81%9A%E6%80%A7%E8%83%BD%E6%A3%80%E6%9F%A5"><span class="toc-text">8. 自己动手，给一个常驻沙箱做性能检查</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%AC%AC%E4%B8%80%E6%AD%A5%EF%BC%8C%E5%85%88%E7%9C%8B%E7%9C%8B%E5%B7%A5%E4%BD%9C%E5%8C%BA%E6%8C%82%E5%9C%A8%E5%93%AA%E9%87%8C"><span class="toc-text">第一步，先看看工作区挂在哪里</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%AC%AC%E4%BA%8C%E6%AD%A5%EF%BC%8C%E6%B5%8B%E4%B8%80%E6%9D%A1%E7%83%AD%E5%91%BD%E4%BB%A4"><span class="toc-text">第二步，测一条热命令</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%AC%AC%E4%B8%89%E6%AD%A5%EF%BC%8C%E7%A1%AE%E8%AE%A4-Git-%E5%85%B7%E4%BD%93%E5%81%9A%E4%BA%86%E4%BB%80%E4%B9%88"><span class="toc-text">第三步，确认 Git 具体做了什么</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%AC%AC%E5%9B%9B%E6%AD%A5%EF%BC%8C%E6%8A%8A%E5%AE%9E%E9%AA%8C%E7%A7%BB%E5%88%B0-DSH-%E6%8F%92%E4%BB%B6%E5%8A%A0%E8%BD%BD%E5%9C%BA%E6%99%AF"><span class="toc-text">第四步，把实验移到 DSH 插件加载场景</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#9-%E4%B8%BA%E8%87%AA%E5%B7%B1%E7%9A%84%E5%B7%A5%E4%BD%9C%E8%B4%9F%E8%BD%BD%E9%80%89%E6%96%B9%E6%A1%88"><span class="toc-text">9. 为自己的工作负载选方案</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8E%9F%E5%A7%8B%E5%AE%9E%E9%AA%8C%E4%B8%8E%E5%BB%B6%E4%BC%B8%E9%98%85%E8%AF%BB"><span class="toc-text">原始实验与延伸阅读</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E8%AE%BA%E6%96%87%E5%92%8C%E5%8F%AF%E5%A4%8D%E7%8E%B0%E5%AE%9E%E9%AA%8C"><span class="toc-text">论文和可复现实验</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%AE%98%E6%96%B9%E6%96%87%E6%A1%A3%E5%92%8C%E6%8E%92%E6%9F%A5%E5%B7%A5%E5%85%B7"><span class="toc-text">官方文档和排查工具</span></a></li></ol></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
