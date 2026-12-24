@@ -1,0 +1,392 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>两个训练 Pod 都在 Running，为什么查不到 rank 0？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="两个训练进程要先找到彼此才能就绪，DNS 却要等它们就绪才公布地址。用 Kubernetes 和 CoreDNS 的真实代码做 18 次查询，拆开 Pod 创建、地址发布和训练建组这三步。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="两个训练 Pod 都在 Running，为什么查不到 rank 0？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/24/2026-12-24-kubernetes-training-dns-readiness/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="两个训练进程要先找到彼此才能就绪，DNS 却要等它们就绪才公布地址。用 Kubernetes 和 CoreDNS 的真实代码做 18 次查询，拆开 Pod 创建、地址发布和训练建组这三步。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-24T01:10:00.000Z">
+<meta property="article:modified_time" content="2026-12-24T01:15:00.890Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="分布式训练">
+<meta property="article:tag" content="Kubernetes">
+<meta property="article:tag" content="DNS">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "两个训练 Pod 都在 Running，为什么查不到 rank 0？",
+  "url": "https://roger-lv.github.io/2026/12/24/2026-12-24-kubernetes-training-dns-readiness/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-24T01:10:00.000Z",
+  "dateModified": "2026-12-24T01:15:00.890Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/24/2026-12-24-kubernetes-training-dns-readiness/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '两个训练 Pod 都在 Running，为什么查不到 rank 0？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">418</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">558</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">两个训练 Pod 都在 Running，为什么查不到 rank 0？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">两个训练 Pod 都在 Running，为什么查不到 rank 0？</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-24T01:10:00.000Z" title="Published 2026-12-24 09:10:00">2026-12-24</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>给两台机器各分配一张 GPU，启动同一个训练任务。十分钟过去了，第一步训练还没开始。看 Kubernetes 里的两个 Pod，状态都是 <code>Running</code>。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">NAME      READY   STATUS    RESTARTS</span><br><span class="line">train-0   0/1     Running   0</span><br><span class="line">train-1   0/1     Running   0</span><br></pre></td></tr></table></figure>
+<p>从 <code>train-1</code> 里查 <code>train-0</code> 的地址，DNS 回了 <code>NXDOMAIN</code>，意思是查不到这个名字。可打开 Kubernetes 的后端地址清单，<code>train-0</code> 的名字和 IP 明明都在。</p>
+<p><strong>这里有个循环。训练程序要先找到同伴，组好队才会报告就绪。负责公布地址的服务却要等同伴就绪，才让 DNS 把地址告诉它。</strong></p>
+<p>上面是一个示意故障。下面用两个固定的 IP，把 Kubernetes 生成地址清单、CoreDNS 回答查询这两步放到本地跑一遍。只改一个开关，看看同一个名字会得到什么答案。</p>
+<span id="more"></span>
+<h2 id="谁在等谁">谁在等谁</h2>
+<p>先把训练任务缩小到两个进程。每个 Pod 里跑一个进程，启动脚本给它们编号。这个编号叫 <strong>rank</strong>，<code>train-0</code> 是 0 号，<code>train-1</code> 是 1 号。两个人都知道要凑齐两人才能开工。</p><div class="article-path"><path-figure src="/figures/train-dns-wait.json"><details><summary>建组为什么停在第一步？ · 分步图解</summary><ol><li><strong>加入前先找人</strong>。train-1 要连接 29500 端口，得先知道 train-0 的 IP。它问 DNS，得到 NXDOMAIN。</li><li><strong>公布地址要等就绪</strong>。按这个 Service 的默认设置，train-0 虽然有了 IP，端点却标着 ready&#x3D;false。CoreDNS 跳过了它。</li><li><strong>就绪要等建组</strong>。探针检查一个标记文件。只有建组函数返回，train-0 才会写这个文件。</li><li><strong>第二个人还在等地址</strong>。第二个人就是 train-1。再等一分钟也不会改变这条依赖。让发现同伴的 Service 提前公布地址，就能去掉右侧这条等待关系。</li></ol></details></path-figure></div>
+<p>这里用 PyTorch 2.8 的静态配置。两个进程调用 <code>dist.init_process_group()</code>，从环境变量读取组员总数和集合地点。0 号负责提供一个让大家交换初始化信息的小服务 TCPStore。我们把 0 号的名字和端口填给两个进程。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 两边相同，另外各自设置 RANK=0 或 RANK=1</span></span><br><span class="line"><span class="built_in">export</span> WORLD_SIZE=2</span><br><span class="line"><span class="built_in">export</span> MASTER_ADDR=train-0.peers.lab.svc.cluster.local</span><br><span class="line"><span class="built_in">export</span> MASTER_PORT=29500</span><br></pre></td></tr></table></figure>
+<p>为了让外部知道训练什么时候准备好，程序在建组函数返回后写一个文件。Kubernetes 定期检查文件是否存在，这个检查叫<strong>就绪探针</strong>。文件没出现，表里就还是 <code>0/1</code>。此时容器完全可以在运行，里面的进程正在等同伴。</p>
+<p>这里的就绪条件是我们自己定的。换一个应用，探针可能只检查端口。这个区别会决定下面的循环能不能形成。</p>
+<p><a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/distributed.html#environment-variable-initialization">PyTorch 的环境变量初始化方式</a> · <a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/">Kubernetes 的 Pod 阶段和就绪条件</a></p>
+<p><a href="/2026/12/07/2026-12-07-pytorch-gloo-store-and-peers/">之前的 Gloo 建组实验</a>里，大家已经连上了 TCPStore，后续两两连接仍可能失败。这次把时间再往前拨一步。1 号还没查到 0 号的 IP，连发往 0 号端口的第一个连接请求都没法发出去。</p>
+<h2 id="清单里明明有-IP，为什么-DNS-不给？">清单里明明有 IP，为什么 DNS 不给？</h2>
+<p>把 <code>train-0.peers.lab.svc.cluster.local</code> 从左往右拆开。<code>train-0</code> 是要找的同伴，<code>peers</code> 是这组同伴的服务名，<code>lab</code> 是命名空间，<code>svc.cluster.local</code> 是本例的集群服务域名后缀。</p>
+<p>这里的 <code>peers</code> 是一个<a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/services-networking/dns-pod-service/">无头服务（Headless Service）</a>。它不分配一个统一的虚拟 IP。查整个服务，可以拿到一组 Pod IP。把 <code>train-0</code> 写在最前面，就可以单独找 0 号。建组要求大家去同一个地点，所以这里要查后一个名字。</p>
+<p><a href="/2026/12/23/2026-12-23-linux-kubernetes-cluster-ops/">上篇集群运维入门</a>里，我们查过 <strong>EndpointSlice</strong>。这是 Kubernetes 保存服务后端地址和状态的清单，一组后端可以分成多份。CoreDNS 读取这些清单，回答名字对应哪个 IPv4 地址，这种查询叫 A 记录查询。现在再往下追一步，看清单里的一个字段怎样改变查询结果。</p>
+<p>我们拿同一份 Pod 状态做两组实验。A 组用默认值，B 组只打开 <code>peers</code> 上的 <code>publishNotReadyAddresses</code>。这个长名字的意思是「也公布尚未就绪的地址」。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>%%{init: {&quot;flowchart&quot;:{&quot;nodeSpacing&quot;:20,&quot;rankSpacing&quot;:36,&quot;padding&quot;:9}}}%%
+flowchart TD
+    P[&quot;train-0 已分到 IP&lt;br&#x2F;&gt;10.42.0.10&quot;] --&gt; E[&quot;写入清单&lt;br&#x2F;&gt;Pod 尚未就绪&quot;]
+    E --&gt;|A · 默认| A[&quot;ready &#x3D; false&quot;]
+    E --&gt;|B · 提前公布| B[&quot;ready &#x3D; true&quot;]
+    A --&gt; X[&quot;跳过此项&lt;br&#x2F;&gt;NXDOMAIN&quot;]
+    B --&gt; Y[&quot;保留此项&lt;br&#x2F;&gt;10.42.0.10&quot;]</pre></div>
+<table>
+<thead>
+<tr>
+<th>0 号实测</th>
+<th>A · 默认关闭</th>
+<th>B · 打开</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Pod 自己报告就绪了吗</td>
+<td>否</td>
+<td>否</td>
+</tr>
+<tr>
+<td>清单里的名字</td>
+<td>train-0</td>
+<td>train-0</td>
+</tr>
+<tr>
+<td>清单里的 IP</td>
+<td>10.42.0.10</td>
+<td>10.42.0.10</td>
+</tr>
+<tr>
+<td>端点的 <code>serving</code></td>
+<td>false</td>
+<td>false</td>
+</tr>
+<tr>
+<td>端点的 <code>ready</code></td>
+<td>false</td>
+<td>true</td>
+</tr>
+<tr>
+<td>查 0 号的 A 记录</td>
+<td>NXDOMAIN</td>
+<td>10.42.0.10</td>
+</tr>
+</tbody>
+</table>
+<p>最容易误读的是 B 列。<strong>Pod 还是没就绪，地址已经能查到了。</strong> 两个看起来都表示「准备好了」的字段，为什么不一样？</p>
+<p>在 Kubernetes 1.34.1 自带的控制器里，<code>serving</code> 取自 Pod 的就绪状态。对这里没有进入删除流程的 Pod，默认会把这个值也写给 <code>ready</code>。一旦服务要求提前公布地址，控制器就把这个服务下的端点标为 <code>ready=true</code>，保留原来的 <code>serving</code>。</p>
+<p>接下来，CoreDNS 1.13.1 的 Kubernetes 插件读取清单时，会跳过明确标记为 <code>ready=false</code> 的项，再从留下的地址中匹配主机名。A 组里连候选地址都没有，B 组里才有机会匹配到 <code>train-0</code>。</p>
+<p>这一步可以对照 <a target="_blank" rel="noopener" href="https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/endpointslice/utils.go#L37-L69">Kubernetes 写入两个条件的代码</a>、<a target="_blank" rel="noopener" href="https://github.com/coredns/coredns/blob/v1.13.1/plugin/kubernetes/object/endpoint.go#L85-L98">CoreDNS 过滤端点</a>和<a target="_blank" rel="noopener" href="https://github.com/coredns/coredns/blob/v1.13.1/plugin/kubernetes/kubernetes.go#L487-L505">匹配主机名的代码</a>。</p>
+<h2 id="让同伴先找到彼此，什么时候才能接流量？">让同伴先找到彼此，什么时候才能接流量？</h2>
+<p>给这次训练单独建一个用于发现同伴的 Service。假设 <code>lab</code> 里只有这两个 Pod 带 <code>app: train</code> 标签，实际平台上要用能区分每次作业的标签，避免选中隔壁的训练任务。</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">apiVersion:</span> <span class="string">v1</span></span><br><span class="line"><span class="attr">kind:</span> <span class="string">Service</span></span><br><span class="line"><span class="attr">metadata:</span></span><br><span class="line">  <span class="attr">name:</span> <span class="string">peers</span></span><br><span class="line">  <span class="attr">namespace:</span> <span class="string">lab</span></span><br><span class="line"><span class="attr">spec:</span></span><br><span class="line">  <span class="attr">clusterIP:</span> <span class="string">None</span></span><br><span class="line">  <span class="attr">publishNotReadyAddresses:</span> <span class="literal">true</span></span><br><span class="line">  <span class="attr">selector:</span></span><br><span class="line">    <span class="attr">app:</span> <span class="string">train</span></span><br><span class="line">  <span class="attr">ports:</span></span><br><span class="line">    <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">store</span></span><br><span class="line">      <span class="attr">port:</span> <span class="number">29500</span></span><br><span class="line">      <span class="attr">targetPort:</span> <span class="number">29500</span></span><br></pre></td></tr></table></figure>
+<p>提前公布地址去掉了循环里的一条等待关系。假设节点间网络正常，1 号查到地址后立刻发起连接，0 号却晚了一步才启动 TCPStore。第一次连接仍会失败。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>%%{init: {&quot;sequence&quot;:{&quot;width&quot;:96,&quot;actorMargin&quot;:68,&quot;diagramMarginX&quot;:6}}}%%
+sequenceDiagram
+    participant B as train-1
+    participant A as train-0
+    Note over B,A: 已查到 0 号的 10.42.0.10
+    B-&gt;&gt;A: 连接 29500
+    A--&gt;&gt;B: 还没监听，拒绝连接
+    Note over B,A: 0 号启动 TCPStore
+    B-&gt;&gt;A: 稍后重试
+    A--&gt;&gt;B: 连接成功
+    Note over B,A: 建组完成，各自写就绪文件</pre></div>
+<p>第一次连接被拒绝时，DNS 已经完成了工作。给启动过程留出有限的重试时间，分别记录最后一次解析结果和连接错误。若查不到名字的时间持续很长，还要检查集群 DNS 或本地解析器是否暂时记住了之前的失败。这叫<a target="_blank" rel="noopener" href="https://coredns.io/plugins/cache/">负缓存</a>，有效期取决于部署配置。</p>
+<p><strong>只在同伴发现服务上提前公布地址。</strong> 如果另有一个 Service 把用户请求送给已就绪的进程，就保留它原来的就绪筛选。两个 Service 可以选中同一批 Pod，各有自己的端点清单。</p>
+<h2 id="为什么有时连第二个-Pod-都没有？">为什么有时连第二个 Pod 都没有？</h2>
+<p>前面有个前提，控制器已经把两个人都创建出来了。这里用 StatefulSet 给每个 Pod 分配稳定的编号和主机名。开头的例子在创建时就允许并行启动，相关配置只有下面几行。</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># StatefulSet 节选，名称为 train，位于 lab</span></span><br><span class="line"><span class="attr">spec:</span></span><br><span class="line">  <span class="attr">replicas:</span> <span class="number">2</span></span><br><span class="line">  <span class="attr">serviceName:</span> <span class="string">peers</span></span><br><span class="line">  <span class="attr">podManagementPolicy:</span> <span class="string">Parallel</span></span><br><span class="line">  <span class="comment"># 省略 selector 和 template</span></span><br></pre></td></tr></table></figure>
+<p>保留刚才那个提前公布地址的 Service，只把新任务的创建策略换回默认的 <code>OrderedReady</code>。这次 0 号有 IP，名字也能查到，可 1 号迟迟没有出现。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>%%{init: {&quot;flowchart&quot;:{&quot;nodeSpacing&quot;:16,&quot;rankSpacing&quot;:34,&quot;padding&quot;:8}}}%%
+flowchart TD
+    A[&quot;先创建 train-0&quot;] --&gt; B{&quot;何时创建 1 号？&quot;}
+    B --&gt;|OrderedReady| C[&quot;等 0 号就绪&quot;]
+    C --&gt; D[&quot;0 号等 1 号&quot;]
+    D --&gt; E[&quot;1 号尚未创建&quot;]
+    E --&gt; C
+    B --&gt;|Parallel| F[&quot;不等 0 号就绪&quot;]
+    F --&gt; G[&quot;创建 1 号&quot;]</pre></div>
+<p>两个开关各管一步。<code>Parallel</code> 允许控制器先创建第二个 Pod，至于它能否拿到 GPU，还要看调度。<code>publishNotReadyAddresses</code> 允许公布已经存在的地址，凭空变不出一个 Pod。</p>
+<p>可以对照 <a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/workloads/controllers/statefulset/#pod-management-policies">StatefulSet 的两种创建策略</a>和 <a target="_blank" rel="noopener" href="https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/controller/statefulset/stateful_set_control.go#L418-L435">StatefulSet 控制器的等待条件</a>。Kubernetes 1.34.1 <a target="_blank" rel="noopener" href="https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/apis/apps/validation/validation.go#L238-L269">限制原地修改创建策略</a>。先在新任务上验证，已有任务要单独规划重建和数据保留。</p>
+<h2 id="查到一个-IP，怎样确认找对了人？">查到一个 IP，怎样确认找对了人？</h2>
+<p>再做几次查询。这次把两个 Pod 的名字和整个服务名都查一遍。表中三列分别查询 0 号、1 号和服务的完整域名。用 IP 尾号简写结果，<code>.10</code> 代表 <code>10.42.0.10</code>，<code>.11</code> 代表 <code>10.42.1.11</code>。空表示本次返回 <code>NXDOMAIN</code>。</p>
+<table>
+<thead>
+<tr>
+<th>实验条件</th>
+<th>0 号</th>
+<th>1 号</th>
+<th>peers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A · 均未就绪，默认</td>
+<td>空</td>
+<td>空</td>
+<td>空</td>
+</tr>
+<tr>
+<td>B · 均未就绪，提前发布</td>
+<td>.10</td>
+<td>.11</td>
+<td>.10 和 .11</td>
+</tr>
+<tr>
+<td>C · 仅 1 号就绪，默认</td>
+<td>空</td>
+<td>.11</td>
+<td>.11</td>
+</tr>
+<tr>
+<td>D · 在 B 中改错子域</td>
+<td>空</td>
+<td>空</td>
+<td>.10 和 .11</td>
+</tr>
+<tr>
+<td>E · 从 B 中移除 1 号</td>
+<td>.10</td>
+<td>空</td>
+<td>.10</td>
+</tr>
+<tr>
+<td>F · 均已就绪，默认</td>
+<td>.10</td>
+<td>.11</td>
+<td>.10 和 .11</td>
+</tr>
+</tbody>
+</table>
+<p>C 组很容易让人提前结束排查。站在 1 号里查 <code>peers</code>，确实拿到了一个 IP，仔细一看，<strong>那就是自己</strong>。</p>
+<p>D 组更隐蔽。两个人都在，查服务名也有两个 IP，可点名找谁都找不到。实验里把 Pod 的 <code>subdomain</code> 从 <code>peers</code> 改成了 <code>wrong</code>，标签仍然匹配。控制器照样写入 IP，却没有把 <code>train-0</code> 和 <code>train-1</code> 写进端点的 <code>hostname</code> 字段。</p>
+<p>正常情况下，StatefulSet 把自己的 <code>serviceName</code> <a target="_blank" rel="noopener" href="https://github.com/kubernetes/kubernetes/blob/v1.34.1/pkg/controller/statefulset/stateful_set_utils.go#L437-L442">写入 Pod 的子域</a>。同一命名空间里，Pod 有主机名且子域与 Service 名相同，控制器才<a target="_blank" rel="noopener" href="https://github.com/kubernetes/kubernetes/blob/v1.34.1/staging/src/k8s.io/endpointslice/util/controller_utils.go#L116-L118">把主机名放进清单</a>。这里采用 <a target="_blank" rel="noopener" href="https://coredns.io/plugins/kubernetes/">CoreDNS 默认的端点命名方式</a>，未开启用 Pod 名兜底的 <code>endpoint_pod_names</code>。</p>
+<h3 id="这-18-次查询实际跑了什么？">这 18 次查询实际跑了什么？</h3>
+<p>上表是六组独立输入的实测结果。为了单独观察某个条件，C 组直接给定了只有 1 号就绪的状态。E 组直接只传入一个 Pod。这些快照不代表一次训练会按 A 到 F 依次运行。</p>
+<p>本地使用 Go 1.25.8。我把已经按标签选好的 Pod 交给 <code>k8s.io/endpointslice v0.34.1</code> 的协调器生成清单，用内存里的模拟 Kubernetes 客户端接住结果。接着把清单传给 CoreDNS 1.13.1 的 Kubernetes 插件，调用它的 <code>ServeDNS</code> 处理每组的三次 A 记录查询。程序逐项检查了全部 18 个回答。</p>
+<p>测试代码和依赖清单分别是 <a href="/examples/train-dns/main.go">main.go</a>、<a href="/examples/train-dns/go.mod">go.mod</a> 和 <a href="/examples/train-dns/go.sum">go.sum</a>。第一次运行需要下载依赖。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">mkdir</span> train-dns &amp;&amp; <span class="built_in">cd</span> train-dns</span><br><span class="line"><span class="keyword">for</span> f <span class="keyword">in</span> main.go go.mod go.sum; <span class="keyword">do</span></span><br><span class="line">  curl -fsSLO <span class="string">&quot;https://roger-lv.github.io/examples/train-dns/<span class="variable">$f</span>&quot;</span></span><br><span class="line"><span class="keyword">done</span></span><br><span class="line">go run -mod=<span class="built_in">readonly</span> .</span><br></pre></td></tr></table></figure>
+<p>测试使用 <code>cluster.local</code> 域，插件直接回答查询，没有把找不到的名字<a target="_blank" rel="noopener" href="https://github.com/coredns/coredns/blob/v1.13.1/plugin/kubernetes/handler.go#L65-L74">转交给其他插件</a>。我用内存索引模拟已同步的集群数据，没有启动真实集群、探针或训练进程，也没测网络传播和缓存时间。前面的启动顺序图是依据各组件行为画的示意。</p>
+<h2 id="回到现场，按什么顺序查？">回到现场，按什么顺序查？</h2>
+<p>先确认人齐了没有，再看 0 号在清单里叫什么。下面的命令都在读状态。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line">kubectl -n lab get pods -l app=train -o wide</span><br><span class="line">kubectl -n lab get sts train -o yaml</span><br><span class="line">kubectl -n lab get svc peers -o yaml</span><br><span class="line">kubectl -n lab get endpointslices \</span><br><span class="line">  -l kubernetes.io/service-name=peers -o yaml</span><br></pre></td></tr></table></figure>
+<p>只有 0 号时，先区分 1 号还没创建，还是已经创建却在 <code>Pending</code> 等资源。两人都有 IP 时，找到 <code>addresses</code> 含 0 号当前 IP 的那一项，在<strong>同一项</strong>里核对 <code>hostname</code>、<code>conditions.ready</code> 和 <code>conditions.serving</code>。</p>
+<p>接着从发起连接的 1 号查完整名字。下面假设容器有 <code>dig</code> 和 <code>nc</code>，集群域名是 <code>cluster.local</code>。查询末尾的点表示域名已经写全，<code>+comments</code> 能保留失败时的返回码。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">kubectl -n lab <span class="built_in">exec</span> train-1 -- dig +noall +comments +answer \</span><br><span class="line">  train-0.peers.lab.svc.cluster.local. A</span><br></pre></td></tr></table></figure>
+<p>拿到 0 号当前的 IP 后，再单独验证这个 IP 的端口。示例里的 IP 要换成现场的值。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">kubectl -n lab <span class="built_in">exec</span> train-1 -- nc -vz -w 2 10.42.0.10 29500</span><br></pre></td></tr></table></figure>
+<p>解析成功，连接却失败，就去查监听地址、端口和两台机器之间的网络策略。端口能连也只说明 TCP 握手能完成。最终验收时，让两边各自在建组返回后打印 rank，再把 0 号的数字 1 和 1 号的数字 2 交给一次求和通信（AllReduce）。<strong>两边都拿到 3</strong>，才验证了这次训练所需的一次实际通信。</p>
+<h2 id="两道自测">两道自测</h2>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>在 train-1 里查 peers，只得到 10.42.1.11。能确认 rank 0 的地址已经公布了吗？</legend><div class="quiz-option"><input type="radio" id="quiz-peer-0" name="quiz-peer"><label for="quiz-peer-0">能，Service 已经返回了 IP</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>这个 IP 属于 train-1 自己。查整个 Service 时，能拿到一条记录并不能证明另一条也存在。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-peer-1" name="quiz-peer"><label for="quiz-peer-1">不能，还得查 train-0 的完整域名</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>查 train-0.peers.lab.svc.cluster.local. 并和 train-0 当前的 Pod IP 对照，才能验证训练程序要找的那个名字。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-peer-2" name="quiz-peer"><label for="quiz-peer-2">不能，需要先把两个 Pod 放在同一台机器</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>同一个集群域里的名字可以指向另一台节点上的 Pod。两台机器之间的网络是否可达要另做连接测试。</p></div></div></fieldset>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>发现服务已经提前公布地址，train-0 仍要等两人建组才就绪。新建的 StatefulSet 用默认顺序启动，只有 train-0，连第二个 Pod 对象都没有。先核对什么？</legend><div class="quiz-option"><input type="radio" id="quiz-create-0" name="quiz-create"><label for="quiz-create-0">DNS 是否缓存了旧的查询失败</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>缓存会影响已经创建的 Pod 何时能被查到。它不负责创建第二个 Pod。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-create-1" name="quiz-create"><label for="quiz-create-1">29500 端口是否需要换一个</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>改端口不会让 StatefulSet 控制器跳过等待前一个 Pod 就绪的条件。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-create-2" name="quiz-create"><label for="quiz-create-2">控制器是否在等 train-0 就绪才创建 train-1</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>默认 OrderedReady 会等前一位就绪。两个人必须一起启动时，要让控制器能先把两个人都创建出来。</p></div></div></fieldset>
+<script defer src="/js/path-figure.js"></script></article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/24/2026-12-24-kubernetes-training-dns-readiness/">https://roger-lv.github.io/2026/12/24/2026-12-24-kubernetes-training-dns-readiness/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83/">分布式训练</a><a class="post-meta__tags" href="/tags/Kubernetes/">Kubernetes</a><a class="post-meta__tags" href="/tags/DNS/">DNS</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/23/2026-12-23-longhorn-manager-daemonset-or-deployment/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">Longhorn Manager 该拆成 Deployment 和 DaemonSet 吗？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/10/15/2026-10-15-AI-Infra-%E5%85%A8%E6%99%AF%E5%A4%8D%E7%9B%98GPU-%E6%80%A7%E8%83%BD%E3%80%81%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83%E4%B8%8E%E8%B0%83%E5%BA%A6%E5%B1%82%E6%B7%B1%E5%BA%A6%E8%A7%A3%E6%9E%90/"><time class="post-index-label" datetime="2026-10-14T16:00:00.000Z">2026-10-15</time><span class="post-index-title">AI Infra 全景复盘:GPU 性能、分布式训练与调度层深度解析</span></a></li><li><a class="post-index-row" href="/2026/11/21/2026-11-21-ai-infra-tracking/"><time class="post-index-label" datetime="2026-11-21T01:00:00.000Z">2026-11-21</time><span class="post-index-title">AI Infra 技术追踪｜2026-11-21</span></a></li><li><a class="post-index-row" href="/2026/07/29/2026-07-29-%E4%BB%8E%E6%BA%90%E7%A0%81%E7%90%86%E8%A7%A3FSDP-%E5%A4%A7%E6%A8%A1%E5%9E%8B%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83%E7%9A%84%E6%98%BE%E5%AD%98%E7%A0%B4%E5%B1%80%E4%B9%8B%E9%81%93/"><time class="post-index-label" datetime="2026-07-28T16:00:00.000Z">2026-07-29</time><span class="post-index-title">从源码理解 FSDP：大模型分布式训练的显存破局之道</span></a></li><li><a class="post-index-row" href="/2026/08/14/2026-08-14-%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83%E6%A0%B8%E5%BF%83%E6%8A%80%E6%9C%AF%E4%BB%8EFSDP%E5%88%B0AllReduce/"><time class="post-index-label" datetime="2026-08-13T16:00:00.000Z">2026-08-14</time><span class="post-index-title">分布式训练核心技术:从 FSDP 到 All-Reduce 算法全景解析</span></a></li><li><a class="post-index-row" href="/2026/08/29/2026-08-29-%E4%B8%BA%E4%BB%80%E4%B9%88VLA%E8%AE%AD%E7%BB%83%E9%80%89FSDP%E8%80%8C%E4%B8%8D%E6%98%AFMegatron/"><time class="post-index-label" datetime="2026-08-28T16:00:00.000Z">2026-08-29</time><span class="post-index-title">为什么 VLA 训练选 FSDP 而不是 Megatron:四个约束同时成立</span></a></li><li><a class="post-index-row" href="/2026/11/04/2026-11-04-%E4%B8%BA%E6%9C%AC%E7%A7%91%E7%94%9F%E8%AE%BE%E8%AE%A1%E4%B8%80%E9%97%A8%E5%A4%A7%E6%A8%A1%E5%9E%8B%E8%AE%AD%E7%BB%83Infra%E8%AF%BE/"><time class="post-index-label" datetime="2026-11-03T16:00:00.000Z">2026-11-04</time><span class="post-index-title">为本科生设计一门大模型训练 Infra 课：16 周结构、大作业与开课清单</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E8%B0%81%E5%9C%A8%E7%AD%89%E8%B0%81"><span class="toc-text">谁在等谁</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E6%B8%85%E5%8D%95%E9%87%8C%E6%98%8E%E6%98%8E%E6%9C%89-IP%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88-DNS-%E4%B8%8D%E7%BB%99%EF%BC%9F"><span class="toc-text">清单里明明有 IP，为什么 DNS 不给？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E8%AE%A9%E5%90%8C%E4%BC%B4%E5%85%88%E6%89%BE%E5%88%B0%E5%BD%BC%E6%AD%A4%EF%BC%8C%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%E6%89%8D%E8%83%BD%E6%8E%A5%E6%B5%81%E9%87%8F%EF%BC%9F"><span class="toc-text">让同伴先找到彼此，什么时候才能接流量？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%BA%E4%BB%80%E4%B9%88%E6%9C%89%E6%97%B6%E8%BF%9E%E7%AC%AC%E4%BA%8C%E4%B8%AA-Pod-%E9%83%BD%E6%B2%A1%E6%9C%89%EF%BC%9F"><span class="toc-text">为什么有时连第二个 Pod 都没有？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E6%9F%A5%E5%88%B0%E4%B8%80%E4%B8%AA-IP%EF%BC%8C%E6%80%8E%E6%A0%B7%E7%A1%AE%E8%AE%A4%E6%89%BE%E5%AF%B9%E4%BA%86%E4%BA%BA%EF%BC%9F"><span class="toc-text">查到一个 IP，怎样确认找对了人？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E8%BF%99-18-%E6%AC%A1%E6%9F%A5%E8%AF%A2%E5%AE%9E%E9%99%85%E8%B7%91%E4%BA%86%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">这 18 次查询实际跑了什么？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%9B%9E%E5%88%B0%E7%8E%B0%E5%9C%BA%EF%BC%8C%E6%8C%89%E4%BB%80%E4%B9%88%E9%A1%BA%E5%BA%8F%E6%9F%A5%EF%BC%9F"><span class="toc-text">回到现场，按什么顺序查？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%A4%E9%81%93%E8%87%AA%E6%B5%8B"><span class="toc-text">两道自测</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
