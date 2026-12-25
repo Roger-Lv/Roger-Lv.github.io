@@ -1,0 +1,697 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>GPU Time-Slicing 切了什么？从一张 RTX 5090 跑两个 Isaac Sim 说起 | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="两个 Pod 共享一张 RTX 5090。A 停下计算，B 为什么还会显存不足？从 CUDA 上下文切换和 NVIDIA 设备插件源码，追踪共享名额、GPU 执行时间与显存的分配过程。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="GPU Time-Slicing 切了什么？从一张 RTX 5090 跑两个 Isaac Sim 说起">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/24/2026-12-24-gpu-time-slicing-cuda-context-and-device-plugin/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="两个 Pod 共享一张 RTX 5090。A 停下计算，B 为什么还会显存不足？从 CUDA 上下文切换和 NVIDIA 设备插件源码，追踪共享名额、GPU 执行时间与显存的分配过程。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-23T16:00:00.000Z">
+<meta property="article:modified_time" content="2026-12-25T02:50:26.803Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="NVIDIA">
+<meta property="article:tag" content="CUDA">
+<meta property="article:tag" content="Kubernetes">
+<meta property="article:tag" content="IsaacSim">
+<meta property="article:tag" content="DevicePlugin">
+<meta property="article:tag" content="GPU复用">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "GPU Time-Slicing 切了什么？从一张 RTX 5090 跑两个 Isaac Sim 说起",
+  "url": "https://roger-lv.github.io/2026/12/24/2026-12-24-gpu-time-slicing-cuda-context-and-device-plugin/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-23T16:00:00.000Z",
+  "dateModified": "2026-12-25T02:50:26.803Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/24/2026-12-24-gpu-time-slicing-cuda-context-and-device-plugin/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'GPU Time-Slicing 切了什么？从一张 RTX 5090 跑两个 Isaac Sim 说起',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">424</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">558</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">GPU Time-Slicing 切了什么？从一张 RTX 5090 跑两个 Isaac Sim 说起</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title">GPU Time-Slicing 切了什么？从一张 RTX 5090 跑两个 Isaac Sim 说起</h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-23T16:00:00.000Z" title="Published 2026-12-24 00:00:00">2026-12-24</time></span><span class="edition-date"><i class="fas fa-history fa-fw post-meta-icon"></i><span class="post-meta-label">Updated</span><time class="post-meta-date-updated" datetime="2026-12-25T02:50:26.803Z" title="Updated 2026-12-25 10:50:26">2026-12-25</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>假设一个 Kubernetes 节点只有一张 <a target="_blank" rel="noopener" href="https://www.nvidia.com/en-us/geforce/graphics-cards/50-series/rtx-5090/">RTX 5090</a>，管理员把 NVIDIA 设备插件的共享配置设成 <code>replicas: 4</code>。Pod A 和 Pod B 各申请一个共享名额。启动后，它们看到的 GPU UUID（物理设备的唯一标识）完全相同，显示的显存总量也都是 32 GB。随后，A 停下来等下一批机器人动作，B 却在创建相机时报告显存不足。</p>
+<p>GPU Time-Slicing（时间片共享）让多个任务轮流使用同一张 GPU 的执行资源。要理解为什么 A 已经闲下来，B 还是拿不到足够显存，得把三个问题分开看。</p>
+<p><strong>Kubernetes 分配的是访问同一张卡的名额，GPU 调度的是待执行的工作，已分配的显存则有自己的生命周期。</strong></p>
+<p>A 停止计算，B 有机会更早执行。只要 A 还持有场景、纹理和缓冲区，B 就用不上这部分容量。</p>
+<p>本文从两个进程出发，跟踪一次 CUDA Context（上下文）切换，再沿着 NVIDIA Device Plugin 的源码，看两个不同的设备 ID 如何指向同一张卡。最后用一个双 Pod 实验验证推断，再把计算任务换成真正的仿真场景。</p>
+<blockquote>
+<p><strong>阅读范围</strong>　假设 Linux 节点只有一张可用的整卡，使用经典 Kubernetes Device Plugin 接口，未开启 MIG、MPS 或其他计算分区机制。源码分别选用 NVIDIA 开源内核模块 <code>580.65.06</code>、Device Plugin <code>v0.17.4</code> 和 Kubernetes <code>v1.33.2</code>。版本用于定位代码。开头的故障、文中的时间顺序和显存数字都是教学示例，未经真机压测。</p>
+</blockquote>
+<h2 id="1-如果没有-Kubernetes，两份程序能共用一张卡吗？">1. 如果没有 Kubernetes，两份程序能共用一张卡吗？</h2>
+<p>可以。在允许多进程访问 GPU 的默认计算模式下，直接在宿主机上启动两份 CUDA 程序，它们就可以使用同一张卡。Kubernetes 需要额外解决一个问题。默认上报一张 GPU 时，调度器把唯一的名额分给 A 之后，即使 A 经常在等网络，申请同一资源的 B 也要等名额释放。</p>
+<p>要看清共享发生在哪一层，先把容器拿掉。假设 A 和 B 各有一个进程，各自向 GPU 提交计算工作。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>%%{init: {&quot;flowchart&quot;:{&quot;nodeSpacing&quot;:82,&quot;subGraphTitleMargin&quot;:{&quot;top&quot;:6,&quot;bottom&quot;:16}}}}%%
+flowchart TD
+    A[&quot;进程 A&quot;] --&gt; CA[&quot;CUDA Context A&quot;]
+    B[&quot;进程 B&quot;] --&gt; CB[&quot;CUDA Context B&quot;]
+    CA --&gt; QA[&quot;A 的计算队列&quot;]
+    CB --&gt; QB[&quot;B 的计算队列&quot;]
+    subgraph Card[&quot;同一张物理 GPU&quot;]
+        S[&quot;GPU 调度器&quot;] --&gt; SM[&quot;SM 计算单元&quot;]
+        VA[&quot;A 持有的显存&quot;]
+        VB[&quot;B 持有的显存&quot;]
+    end
+    QA --&gt; S
+    QB --&gt; S
+    CA -.-&gt; VA
+    CB -.-&gt; VB</pre></div>
+<p>图 1　实线表示计算工作如何到达执行单元，虚线表示分配关系。两份显存分配都来自同一张卡，图中的方框没有预留容量。</p>
+<p>先认识四个术语，后面看源码就容易多了。</p>
+<table>
+<thead>
+<tr>
+<th>术语</th>
+<th>在这个例子里做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Kernel，核函数</td>
+<td>程序交给 GPU 执行的一段计算，例如更新一批物体的位置。这里的 Kernel 指 GPU 函数，与 Linux 内核无关。</td>
+</tr>
+<tr>
+<td>SM，流式多处理器</td>
+<td>GPU 上执行大量线程的计算单元。一张卡上有很多个 SM。</td>
+</tr>
+<tr>
+<td>Stream，流</td>
+<td>应用按顺序提交操作的一条逻辑队列。同一流中的普通操作有先后关系，独立流上的工作有机会重叠。</td>
+</tr>
+<tr>
+<td>CUDA Context，上下文</td>
+<td>为一组 GPU 工作提供执行环境，管理地址空间、已加载的代码、流和相关资源。一个上下文可以有多条流。</td>
+</tr>
+</tbody>
+</table>
+<p>常见的 CUDA Runtime 程序会在一个进程内，为用到的每台设备使用一个主上下文（Primary Context）。同一进程的多个 CPU 线程可以共享它。两个独立进程通常各有各的主上下文。应用也可以通过 Driver API 创建额外上下文。</p>
+<p>所以，一个 Pod 可以包含多个进程，一个进程也可以管理多个上下文。<strong>Pod 数、上下文数和流的数量，分别由不同的机制决定。</strong></p>
+<p>可对照 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#initialization">CUDA 编程指南中的初始化</a> 和 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-programming-guide/02-basics/asynchronous-execution.html">CUDA 流的执行顺序</a>。</p>
+<h2 id="2-GPU-从-A-切到-B，具体切换了什么？">2. GPU 从 A 切到 B，具体切换了什么？</h2>
+<h3 id="2-1-两个程序同时运行，GPU-怎样让它们都往前走？">2.1 两个程序同时运行，GPU 怎样让它们都往前走？</h3>
+<p>假设 A 和 B 各提交了一串计算任务。主机端发起一次异步 Kernel 调用之后，CPU 可以继续做别的事，GPU 可能还没开始执行这次调用。于是，两个进程可以同时处于运行状态，GPU 上却在交替执行它们的计算任务。</p>
+<p>在本文的普通多进程 CUDA 模型下，同一个上下文中相互独立的 Kernel 有机会并发执行。来自不同上下文的 Kernel 通过分时调度轮流推进。以下只观察一条计算执行时间线，不把复制引擎、Vulkan 图形队列和视频引擎都算进去。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>%%{init: {&quot;gantt&quot;:{&quot;useWidth&quot;:720,&quot;barHeight&quot;:22,&quot;barGap&quot;:6,&quot;fontSize&quot;:14,&quot;sectionFontSize&quot;:14}}}%%
+gantt
+    title 两个 CUDA 上下文轮流执行的示意
+    dateFormat HH:mm:ss
+    axisFormat %S
+    tickInterval 1second
+    section 上下文 A
+    A1 执行前半段 :a1, 00:00:00, 3s
+    A1 继续执行 :a2, 00:00:05, 2s
+    section 上下文 B
+    B1 执行 :b1, 00:00:03, 2s
+    B2 执行 :b2, 00:00:07, 4s</pre></div>
+<p>图 2　横轴数字只表示先后和相对长度，省略了切换开销。这里假设 A1 可以被抢占。A1 完成后，A 去等待新动作，B2 可以继续运行。图中没有设定真实的秒数、毫秒数或固定轮转周期。</p>
+<p>如果 A 一直等网络，B 有机会用上原本空闲的计算资源。如果 A 和 B 单独运行时都能持续占满 GPU，加在一起就会互相等待，还要承担上下文切换开销。<strong>让更多任务同时启动，不保证每秒完成更多仿真步。</strong></p>
+<p>参考 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#concurrent-kernel-execution">CUDA 并发 Kernel 的执行条件</a> 和 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/deploy/mps/latest/architecture.html">NVIDIA MPS 文档中的普通多进程调度图</a>。</p>
+<h3 id="2-2-A-的-Kernel-还没执行完，就能换到-B-吗？">2.2 A 的 Kernel 还没执行完，就能换到 B 吗？</h3>
+<p>先分两种情况。如果 A 的工作已经结束，只需要保留它的上下文，等它下次提交工作。如果 A 还在执行，又需要让 B 获得机会，设备就可能用到<strong>抢占</strong>。抢占允许一个正在执行的任务暂时停下来，以后再从保留的进度继续。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;A 正在执行，B 已就绪&quot;] --&gt; Q{&quot;切换时 A 的计算已结束吗？&quot;}
+    Q --&gt;|已结束| I[&quot;保留 A 的上下文和分配&quot;]
+    Q --&gt;|仍在执行| P[&quot;到达设备支持的抢占点&quot;]
+    P --&gt; X[&quot;保存继续执行 A 所需的状态&quot;]
+    X --&gt; B[&quot;选择 B 的执行环境，运行 B&quot;]
+    I --&gt; B
+    B --&gt; R{&quot;再次轮到 A 时有未完成工作吗？&quot;}
+    R --&gt;|有| U[&quot;恢复执行状态，继续 A&quot;]
+    R --&gt;|无| W[&quot;等待或执行 A 的新工作&quot;]</pre></div>
+<p>图 3　一次可能的切换。实际设备选择下一个任务的策略、抢占粒度和保存方式取决于架构、驱动和工作类型。</p>
+<p>这里最容易混淆的是两类状态。</p>
+<table>
+<thead>
+<tr>
+<th>状态</th>
+<th>例子</th>
+<th>切换时发生什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>正在执行的线程所需的状态</td>
+<td>算到一半的中间值、寄存器、线程块共享内存</td>
+<td>如果在执行中被抢占，需要保留足够的信息，以便稍后恢复</td>
+</tr>
+<tr>
+<td>程序长期持有的设备内存</td>
+<td>模型权重、场景几何、仿真状态、图像缓冲区</td>
+<td>正常切换不会触发应用释放这些对象，也无需把全部内容复制回 CPU</td>
+</tr>
+</tbody>
+</table>
+<p><a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/pascal-tuning-guide/">Pascal 调优指南的 Compute Preemption 一节</a> 给出了一个具体例子。GP100 支持指令级计算抢占，寄存器和线程块共享内存等执行状态可以暂存到 GPU 显存中。这里的“共享内存”是同一线程块内使用的片上存储，与多个 Pod 共同消耗的整卡显存是两个概念。这个例子说明了保存和恢复的原理。要知道 RTX 4090 或 5090 上发生了多少次切换、每次耗时多久，还需要在目标平台上观测。</p>
+<p>还有一个名字相近的 API，叫 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__CTX.html"><code>cuCtxSetCurrent()</code></a>。它给<strong>调用它的 CPU 线程</strong>绑定当前上下文，决定之后的驱动调用使用哪个环境。CPU 线程切换当前上下文，并不等于 GPU 会立刻抢占正在运行的任务。两个进程也无须互相调用这个 API 来让出 GPU。</p>
+<h3 id="2-3-源码里能找到真正的时间片参数吗？">2.3 源码里能找到真正的时间片参数吗？</h3>
+<p>可以。NVIDIA 开源内核模块把提交 GPU 命令的通道（Channel）组织成通道组（TSG，Time Slice Group）。调度器可以通过运行列表（Runlist）管理待调度的工作。应用看到的 CUDA Stream、CUDA Context 和驱动中的通道组位于不同层次，不能假设它们一一对应。</p>
+<p>沿着 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group.c#L151-L185"><code>kernel_channel_group.c</code> 的 <code>kchangrpInit_IMPL</code></a> 往下读，可以看到通道组初始化时先选择运行列表，再读取默认时间片。关键赋值如下，换行做了调整。</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">pKernelChannelGroup-&gt;timesliceUs =</span><br><span class="line">    kfifoChannelGroupGetDefaultTimeslice_HAL(pKernelFifo);</span><br></pre></td></tr></table></figure>
+<p><code>Us</code> 表示微秒。继续跟到 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/nvidia/src/kernel/gpu/fifo/kernel_fifo.c#L1668-L1705"><code>kernel_fifo.c</code> 的 <code>kfifoChannelGroupSetTimeslice_IMPL</code></a>，可以看到三个动作。</p>
+<ol>
+<li>检查请求的时间片是否小于运行列表允许的最小值。</li>
+<li>把该值记入通道组的 <code>timesliceUs</code> 字段。</li>
+<li>调用 <code>kfifoChannelGroupSetTimesliceSched</code>，把参数交给后续调度逻辑。</li>
+</ol>
+<p>这段代码能说明驱动在哪里处理时间片参数。至于 GPU 何时选择 B、何时完成状态保存，还涉及固件和硬件。接下来追踪插件的 <code>replicas</code>，看看这个值最终传到了哪里。</p>
+<h2 id="3-Kubernetes-怎样让一张卡分给四个容器？">3. Kubernetes 怎样让一张卡分给四个容器？</h2>
+<h3 id="3-1-先看配置里的数字">3.1 先看配置里的数字</h3>
+<p>假设节点原来只上报 <code>nvidia.com/gpu: 1</code>。下面是 <strong>Device Plugin 的配置文件内容</strong>，由已部署的插件通过配置文件或 ConfigMap 加载。它与 Pod 清单的格式不同，不能单独交给 <code>kubectl apply</code>。</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">version:</span> <span class="string">v1</span></span><br><span class="line"><span class="attr">sharing:</span></span><br><span class="line">  <span class="attr">timeSlicing:</span></span><br><span class="line">    <span class="attr">renameByDefault:</span> <span class="literal">true</span></span><br><span class="line">    <span class="attr">failRequestsGreaterThanOne:</span> <span class="literal">true</span></span><br><span class="line">    <span class="attr">resources:</span></span><br><span class="line">      <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">nvidia.com/gpu</span></span><br><span class="line">        <span class="attr">replicas:</span> <span class="number">4</span></span><br></pre></td></tr></table></figure>
+<table>
+<thead>
+<tr>
+<th>配置</th>
+<th>对这个单卡节点的影响</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>replicas: 4</code></td>
+<td>插件为同一个物理 GPU 生成 4 个可独立分配的逻辑设备 ID</td>
+</tr>
+<tr>
+<td><code>renameByDefault: true</code></td>
+<td>将这一类共享资源命名为 <code>nvidia.com/gpu.shared</code>，让使用者能明确申请共享资源</td>
+</tr>
+<tr>
+<td><code>failRequestsGreaterThanOne: true</code></td>
+<td>单个容器一次申请多个共享名额时，插件在分配阶段拒绝该请求</td>
+</tr>
+</tbody>
+</table>
+<p>插件加载配置并重新上报后，节点会显示 <code>nvidia.com/gpu.shared: 4</code>。原有的独占名额已经换成四个共享名额，这张卡不会再额外提供一个独占名额。</p>
+<p>每个工作容器只需要在自己的 <code>resources</code> 下申请一份。</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">resources:</span></span><br><span class="line">  <span class="attr">limits:</span></span><br><span class="line">    <span class="attr">nvidia.com/gpu.shared:</span> <span class="number">1</span></span><br></pre></td></tr></table></figure>
+<p>Kubernetes 仍然按整数扣减名额。四个容器各申请一份，第四个获批后，第五个就要等某个名额释放，即便此刻 GPU 利用率为零。反过来，只有一个容器运行时，它也可能用上远超四分之一的算力。配置从未给它规定每轮只能运行多长时间。</p>
+<h3 id="3-2-从插件注册到-Pod-启动">3.2 从插件注册到 Pod 启动</h3>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant P as NVIDIA 插件
+    participant K as 节点 kubelet
+    participant C as API Server
+    participant S as 调度器
+    participant R as 容器运行时
+    P-&gt;&gt;K: Register 注册共享资源名
+    K-&gt;&gt;P: ListAndWatch 订阅清单
+    P--&gt;&gt;K: 返回 4 个逻辑 ID 和健康状态
+    K-&gt;&gt;C: 更新节点可分配容量为 4
+    S-&gt;&gt;C: 为申请 1 份资源的 Pod 绑定节点
+    C--&gt;&gt;K: 通知该节点启动 Pod
+    K-&gt;&gt;K: 选择空闲逻辑 ID
+    K-&gt;&gt;P: Allocate 传入选中的 ID
+    P--&gt;&gt;K: 返回物理 GPU 的注入信息
+    K-&gt;&gt;R: 携带设备配置创建容器</pre></div>
+<p>图 4　调度器选择节点，节点上的 kubelet 选择设备 ID，插件把这个 ID 解释成容器运行时能使用的设备信息。应用每次提交 Kernel 时都无须重新走一遍这个流程。</p>
+<p>沿着这张图看 <a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/extend-kubernetes/compute-storage-net/device-plugins/">Kubernetes Device Plugin 接口</a>，最值得追的是两个方向相反的操作。<strong>上报时把一个物理 ID 展开，分配时再把逻辑 ID 还原。</strong></p>
+<h3 id="3-3-源码第一步，给物理-UUID-加上副本编号">3.3 源码第一步，给物理 UUID 加上副本编号</h3>
+<p>在 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.4/api/config/v1/replicas.go#L165-L255"><code>replicas.go</code></a> 中，插件解析共享配置，处理默认重命名和副本数。进入 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.4/internal/rm/device_map.go#L282-L336"><code>device_map.go</code> 的 <code>updateDeviceMapWithReplicas</code></a> 后，它遍历每个需要共享的设备。下面是等价伪代码，省略了未参与共享的设备和错误分支。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 伪代码。physical 是一张物理卡的设备描述。</span></span><br><span class="line"><span class="keyword">for</span> i := <span class="number">0</span>; i &lt; replicas; i++ &#123;</span><br><span class="line">    logical := *physical</span><br><span class="line">    logical.ID = <span class="type">string</span>(NewAnnotatedID(physical.ID, i))</span><br><span class="line">    logical.Replicas = replicas</span><br><span class="line">    devices.insert(sharedName, &amp;logical)</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p>这里拷贝的是一个 Go 结构体。循环里没有申请显存，也没有调用上一节的驱动函数设置时间片。打开 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.4/internal/rm/devices.go#L241-L266"><code>devices.go</code> 的 <code>NewAnnotatedID</code></a>，可以看到真正的 ID 格式。</p>
+<figure class="highlight go"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">return</span> AnnotatedID(fmt.Sprintf(<span class="string">&quot;%s::%d&quot;</span>, id, replica))</span><br></pre></td></tr></table></figure>
+<p>把物理 UUID 简写成 <code>GPU-abc</code>，就得到如下映射。表中分配顺序只是示例。</p>
+<table>
+<thead>
+<tr>
+<th>kubelet 看到的 ID</th>
+<th>示例分配状态</th>
+<th>解析回的物理 UUID</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GPU-abc::0</code></td>
+<td>Pod A 使用</td>
+<td><code>GPU-abc</code></td>
+</tr>
+<tr>
+<td><code>GPU-abc::1</code></td>
+<td>Pod B 使用</td>
+<td><code>GPU-abc</code></td>
+</tr>
+<tr>
+<td><code>GPU-abc::2</code></td>
+<td>空闲</td>
+<td><code>GPU-abc</code></td>
+</tr>
+<tr>
+<td><code>GPU-abc::3</code></td>
+<td>空闲</td>
+<td><code>GPU-abc</code></td>
+</tr>
+</tbody>
+</table>
+<p>接下来，<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.4/internal/plugin/server.go#L226-L282"><code>Register</code> 和 <code>ListAndWatch</code></a> 分别负责注册资源名称、向 kubelet 持续上报设备列表及健康状态。调度器通过节点状态看到资源总量，无须理解 <code>::1</code> 的含义。</p>
+<h3 id="3-4-源码第二步，谁选中了-GPU-abc-1？">3.4 源码第二步，谁选中了 <code>GPU-abc::1</code>？</h3>
+<p>假设 Pod B 已绑定到这个节点。打开 kubelet 的 <a target="_blank" rel="noopener" href="https://github.com/kubernetes/kubernetes/blob/v1.33.2/pkg/kubelet/cm/devicemanager/manager.go#L827-L887"><code>allocateContainerResources</code></a>，可以看到它读取容器的资源需求，通过 <code>devicesToAllocate</code> 选择可用 ID。插件可以提供推荐分配结果，具体分配仍由 kubelet 的设备管理器负责。</p>
+<p>当 kubelet 选中 <code>GPU-abc::1</code> 时，<a target="_blank" rel="noopener" href="https://github.com/kubernetes/kubernetes/blob/v1.33.2/pkg/kubelet/cm/devicemanager/endpoint.go#L101-L111"><code>endpoint.go</code></a> 把这个 ID 放入 <code>ContainerAllocateRequest.DevicesIDs</code>，再调用插件的 <code>Allocate</code>。这时才轮到插件把逻辑 ID 换回实际设备。</p>
+<h3 id="3-5-源码第三步，为什么容器看到相同的-UUID？">3.5 源码第三步，为什么容器看到相同的 UUID？</h3>
+<p>从 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.4/internal/plugin/server.go#L303-L359"><code>server.go</code> 的 <code>Allocate</code></a> 出发，以默认的 UUID 标识和环境变量传递策略为例。</p>
+<table>
+<thead>
+<tr>
+<th>函数</th>
+<th>传入什么，得到什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.4/internal/rm/rm.go#L64-L95"><code>ValidateRequest</code></a></td>
+<td>验证 ID 是否存在，并按配置检查单个容器是否申请了多份共享资源</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.4/internal/plugin/server.go#L453-L462"><code>deviceIDsFromAnnotatedDeviceIDs</code></a></td>
+<td>UUID 策略调用 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.4/internal/rm/devices.go#L278-L285"><code>AnnotatedIDs.GetIDs()</code></a>，将 <code>GPU-abc::1</code> 还原为 <code>GPU-abc</code></td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.4/internal/plugin/server.go#L468-L471"><code>updateResponseForDeviceListEnvVar</code></a></td>
+<td>将真实设备标识写入分配响应，形成 <code>NVIDIA_VISIBLE_DEVICES=GPU-abc</code></td>
+</tr>
+</tbody>
+</table>
+<p>运行时与 NVIDIA Container Toolkit 再把选中的设备及所需驱动组件提供给容器。若走 CDI（容器设备接口），运行时可以通过 CDI 设备描述接收注入信息，排查时无需强求出现同名环境变量。两种方式在此例中都指向同一张物理卡。</p>
+<p>现在可以回答两个常见问题。</p>
+<ul>
+<li><strong>两个 Pod 里都写着 <code>cuda:0</code>，就能证明共享吗？</strong> 不能。它表示进程可见设备中的第一个。两台独立机器上的两张卡也都可以叫 <code>cuda:0</code>。要对比同时运行的实例选中了哪一个物理 UUID。</li>
+<li><strong>给 A 两份资源，能获得 B 的两倍算力吗？</strong> 示例配置会在 <code>Allocate</code> 校验阶段拒绝这个请求。即使放开校验，两个名额也没有对应的算力权重。一个 Pod 还可能运行多个进程，不能把 GPU 上的执行机会简单折算成每个 Pod 的固定百分比。</li>
+</ul>
+<p>部署方式参见 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.4/README.md#single-config-file-example">Device Plugin 版本对应的配置示例</a> 和 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-sharing.html">GPU Operator 的共享配置说明</a>。已经由 Operator 管理的节点，应在现有部署中配置插件，避免再启动一套插件重复注册。</p>
+<h2 id="4-名额还剩两个，为什么显存已经不够了？">4. 名额还剩两个，为什么显存已经不够了？</h2>
+<p>回到开头的单卡节点。为方便心算，假设整卡可用容量恰好为 32 GB，暂时忽略系统和驱动开销。A 持有 14 GB，B 持有 12 GB。A 正在等下一批动作，B 要为新相机增加 8 GB 的本地显存分配。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>pie showData
+    title 两个进程的显存占用示例，单位 GB
+    &quot;A 等待动作时仍持有&quot; : 14
+    &quot;B 已持有&quot; : 12
+    &quot;尚未分配&quot; : 6</pre></div>
+<p>图 5　还有两个共享名额空闲，整卡可用显存只剩 6 GB。即使 GPU 此刻完全空闲，B 这笔需要 8 GB 可用显存的分配仍可能失败。</p>
+<p>显存问题可以拆成三问。</p>
+<table>
+<thead>
+<tr>
+<th>问题</th>
+<th>例子中的答案</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A 能拿自己的普通设备指针随意读取 B 的数据吗？</td>
+<td><a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#context">独立 CUDA 上下文</a>有各自的地址空间。跨进程共享数据需要显式机制，例如 CUDA IPC。</td>
+</tr>
+<tr>
+<td>A 有权一直占用超过 8 GB 吗？</td>
+<td>原生 Time-Slicing 没有按副本设置容量上限。只要设备还能满足分配，A 就可能继续申请。</td>
+</tr>
+<tr>
+<td>A 触发故障会让 B 一起退出吗？</td>
+<td>普通分配失败或进程退出通常只影响自身。若故障需要复位整卡，同卡其他上下文也可能失效。</td>
+</tr>
+</tbody>
+</table>
+<p>如果 A 使用 PyTorch，即使删掉了某个张量，框架也可能保留这块内存，等待下次分配。<code>memory_allocated()</code> 统计活跃张量，<code>memory_reserved()</code> 统计缓存分配器管理的总量。<code>empty_cache()</code> 只能归还未使用的缓存，释放不了仍被引用的张量，更管不到 Isaac Sim 渲染器自己分配的图形资源。详见 <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/stable/notes/cuda.html#memory-management">PyTorch 显存管理说明</a>。</p>
+<h2 id="5-做个双-Pod-实验，分别验证共享和切换">5. 做个双 Pod 实验，分别验证共享和切换</h2>
+<p>先把 Isaac Sim 换成一小段 PyTorch。这样即使实验失败，也能先排除场景文件、渲染器和相机的影响。实验在普通 GPU 容器中进行，下一节再接入 gVisor。</p>
+<h3 id="5-1-确认测试节点">5.1 确认测试节点</h3>
+<p>选择一台空闲、只装有一张 GPU 的测试节点，确认插件已加载第 3 节的配置，当前命名空间能创建 Job。节点需具备与示例 CUDA 12.8 镜像匹配的驱动、NVIDIA 容器运行时和镜像拉取条件。若集群通过 RuntimeClass 启用 NVIDIA 运行时，在 Job 的 <code>spec.template.spec</code> 中补上集群已登记的 <code>runtimeClassName</code>。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">kubectl get nodes -L kubernetes.io/hostname</span><br><span class="line">kubectl describe node gpu-lab-01</span><br></pre></td></tr></table></figure>
+<p>把命令中的 <code>gpu-lab-01</code> 换成节点名，清单中则填对应的 <code>kubernetes.io/hostname</code> 标签值。查看 <code>Capacity</code>、<code>Allocatable</code> 和 <code>Allocated resources</code>。健康单卡配置四份时，前两项中的共享资源通常都为 4。<code>Allocatable</code> 表示可用于调度的总量，已被请求的份数要到第三项查看。运行两个 Pod 后，前两项不会自动减成 2。</p>
+<h3 id="5-2-让两个进程先计算，再保留张量休眠">5.2 让两个进程先计算，再保留张量休眠</h3>
+<p>把下面的清单保存为 <code>ts-probe.yaml</code>。使用 <a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/workloads/controllers/job/">Kubernetes Job</a> 启动两份相同的程序，目标是让它们的计算窗口重叠。每份程序创建一个 8192 × 8192 的 FP32 张量，每个元素占 4 字节，共 256 MiB。矩阵乘法的输出张量再占 256 MiB。上下文和库还会使用额外显存。</p>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br><span class="line">19</span><br><span class="line">20</span><br><span class="line">21</span><br><span class="line">22</span><br><span class="line">23</span><br><span class="line">24</span><br><span class="line">25</span><br><span class="line">26</span><br><span class="line">27</span><br><span class="line">28</span><br><span class="line">29</span><br><span class="line">30</span><br><span class="line">31</span><br><span class="line">32</span><br><span class="line">33</span><br><span class="line">34</span><br><span class="line">35</span><br><span class="line">36</span><br><span class="line">37</span><br><span class="line">38</span><br><span class="line">39</span><br><span class="line">40</span><br><span class="line">41</span><br><span class="line">42</span><br><span class="line">43</span><br><span class="line">44</span><br><span class="line">45</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">apiVersion:</span> <span class="string">batch/v1</span></span><br><span class="line"><span class="attr">kind:</span> <span class="string">Job</span></span><br><span class="line"><span class="attr">metadata:</span></span><br><span class="line">  <span class="attr">generateName:</span> <span class="string">ts-probe-</span></span><br><span class="line"><span class="attr">spec:</span></span><br><span class="line">  <span class="attr">parallelism:</span> <span class="number">2</span></span><br><span class="line">  <span class="attr">completions:</span> <span class="number">2</span></span><br><span class="line">  <span class="attr">backoffLimit:</span> <span class="number">0</span></span><br><span class="line">  <span class="attr">ttlSecondsAfterFinished:</span> <span class="number">900</span></span><br><span class="line">  <span class="attr">template:</span></span><br><span class="line">    <span class="attr">spec:</span></span><br><span class="line">      <span class="attr">restartPolicy:</span> <span class="string">Never</span></span><br><span class="line">      <span class="attr">nodeSelector:</span></span><br><span class="line">        <span class="attr">kubernetes.io/hostname:</span> <span class="string">gpu-lab-01</span></span><br><span class="line">      <span class="attr">containers:</span></span><br><span class="line">        <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">probe</span></span><br><span class="line">          <span class="attr">image:</span> <span class="string">pytorch/pytorch:2.7.1-cuda12.8-cudnn9-runtime</span></span><br><span class="line">          <span class="attr">resources:</span></span><br><span class="line">            <span class="attr">limits:</span></span><br><span class="line">              <span class="attr">nvidia.com/gpu.shared:</span> <span class="number">1</span></span><br><span class="line">          <span class="attr">command:</span> [<span class="string">&quot;python&quot;</span>, <span class="string">&quot;-u&quot;</span>, <span class="string">&quot;-c&quot;</span>]</span><br><span class="line">          <span class="attr">args:</span></span><br><span class="line">            <span class="bullet">-</span> <span class="string">|</span></span><br><span class="line"><span class="string">              import subprocess</span></span><br><span class="line"><span class="string">              import time</span></span><br><span class="line"><span class="string">              import torch</span></span><br><span class="line"><span class="string"></span></span><br><span class="line">              <span class="string">uuids</span> <span class="string">=</span> <span class="string">subprocess.check_output(</span></span><br><span class="line">                  [<span class="string">&quot;nvidia-smi&quot;</span>, <span class="string">&quot;--query-gpu=uuid&quot;</span>, <span class="string">&quot;--format=csv,noheader&quot;</span>]<span class="string">,</span></span><br><span class="line">                  <span class="string">text=True</span></span><br><span class="line">              <span class="string">).splitlines()</span></span><br><span class="line">              <span class="string">assert</span> <span class="string">len(uuids)</span> <span class="string">==</span> <span class="string">torch.cuda.device_count()</span> <span class="string">==</span> <span class="number">1</span><span class="string">,</span> <span class="string">uuids</span></span><br><span class="line">              <span class="string">x</span> <span class="string">=</span> <span class="string">torch.ones((8192,</span> <span class="number">8192</span><span class="string">),</span> <span class="string">dtype=torch.float32,</span> <span class="string">device=&quot;cuda&quot;)</span></span><br><span class="line">              <span class="string">y</span> <span class="string">=</span> <span class="string">torch.empty_like(x)</span></span><br><span class="line">              <span class="string">torch.mm(x,</span> <span class="string">x,</span> <span class="string">out=y)</span></span><br><span class="line">              <span class="string">torch.cuda.synchronize()</span></span><br><span class="line">              <span class="string">print(&quot;GPU&quot;,</span> <span class="string">uuids[0],</span> <span class="string">&quot;busy_start&quot;</span><span class="string">,</span> <span class="string">time.time())</span></span><br><span class="line">              <span class="string">stop</span> <span class="string">=</span> <span class="string">time.monotonic()</span> <span class="string">+</span> <span class="number">20</span></span><br><span class="line">              <span class="string">while</span> <span class="string">time.monotonic()</span> <span class="string">&lt;</span> <span class="attr">stop:</span></span><br><span class="line">                  <span class="string">torch.mm(x,</span> <span class="string">x,</span> <span class="string">out=y)</span></span><br><span class="line">                  <span class="string">torch.cuda.synchronize()</span></span><br><span class="line">              <span class="string">print(&quot;hold_start&quot;,</span> <span class="string">time.time(),</span> <span class="string">&quot;live_MiB&quot;</span><span class="string">,</span></span><br><span class="line">                    <span class="string">torch.cuda.memory_allocated()</span> <span class="string">//</span> <span class="number">2</span><span class="string">**20)</span></span><br><span class="line">              <span class="string">time.sleep(20)</span></span><br><span class="line">              <span class="string">print(&quot;hold_end&quot;,</span> <span class="string">time.time(),</span> <span class="string">&quot;value&quot;</span><span class="string">,</span> <span class="string">y[0,</span> <span class="number">0</span><span class="string">].item())</span></span><br></pre></td></tr></table></figure>
+<p><code>torch.cuda.synchronize()</code> 让 CPU 等已提交的 CUDA 工作完成。休眠前的同步很关键，否则 CPU 虽然睡着了，GPU 可能还在执行积压任务。程序最后还会读取 <code>y</code>，以便明确看到休眠期间张量仍然有效。</p>
+<h3 id="5-3-一边看-GPU，一边看-Pod-日志">5.3 一边看 GPU，一边看 Pod 日志</h3>
+<p>先在测试节点的宿主机上启动采样。它会每秒输出一次整卡数据，按 <code>Ctrl+C</code> 停止。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">nvidia-smi --query-gpu=timestamp,uuid,utilization.gpu,memory.used,memory.total \</span><br><span class="line">  --format=csv -l 1</span><br></pre></td></tr></table></figure>
+<p>在有集群访问权限的另一个终端中执行下面的命令。等两个 Pod 完成后再对照时间戳，避免只看到先启动的那一个。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">job=$(kubectl create -f ts-probe.yaml -o jsonpath=<span class="string">&#x27;&#123;.metadata.name&#125;&#x27;</span>)</span><br><span class="line">kubectl get pods -l <span class="string">&quot;job-name=<span class="variable">$job</span>&quot;</span> -o wide</span><br><span class="line">kubectl <span class="built_in">wait</span> --<span class="keyword">for</span>=condition=complete <span class="string">&quot;job/<span class="variable">$job</span>&quot;</span> --<span class="built_in">timeout</span>=10m</span><br><span class="line">kubectl logs -l <span class="string">&quot;job-name=<span class="variable">$job</span>&quot;</span> --prefix --<span class="built_in">tail</span>=-1</span><br></pre></td></tr></table></figure>
+<table>
+<thead>
+<tr>
+<th>观察结果</th>
+<th>可以得出什么结论</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>两个 Pod 同节点、UUID 相同，且两个 <code>busy_start</code> 到 <code>hold_start</code> 的区间重叠</td>
+<td>两个独立计算进程在同一时段使用同一张物理卡。只看到 UUID 相同，还要排除先后复用。</td>
+</tr>
+<tr>
+<td>两个进程都进入 <code>hold</code> 后，计算利用率降低，整卡显存仍明显高于实验前</td>
+<td>暂停提交计算没有释放仍然存活的张量。进程退出后，再看显存是否回落。</td>
+</tr>
+<tr>
+<td>两个 Pod 先后完成，计算区间没有交集</td>
+<td>这轮没有验证并发共享。检查可用名额和镜像拉取记录，预热镜像或延长计算窗口后重试。</td>
+</tr>
+<tr>
+<td>Pod 一直处于 <code>Pending</code>，或仅有一个启动</td>
+<td>用 <code>kubectl describe pod -l &quot;job-name=$job&quot;</code> 查看事件，检查主机名标签、资源名、已申请份数和污点。若已分配节点，再看镜像、插件分配及运行时错误。</td>
+</tr>
+</tbody>
+</table>
+<h3 id="5-4-如何直接看到上下文切换？">5.4 如何直接看到上下文切换？</h3>
+<p>上面的实验能验证同卡使用和显存保留。每秒一次的 <code>nvidia-smi</code> 采样无法告诉你 A 和 B 具体在哪个时刻切换。要看切换事件，可以在支持该能力、已安装 Nsight Systems 的专用测试节点上，趁两个进程都在计算时运行短时采集。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">nsys profile --trace=none --gpuctxsw=<span class="literal">true</span> --duration=10 --output=ts-switch</span><br></pre></td></tr></table></figure>
+<p>在 Nsight Systems 中打开报告，展开 GPU 下的上下文切换轨道，检查同一设备上不同上下文的活动区间，再用宿主机上的进程 ID 与测试进程对应。采集权限会影响跨用户进程的 PID、上下文 ID 和时间戳精度。看不到有效 ID 时，先确认平台、权限和采集窗口，不能直接推断 GPU 没有发生切换。参见 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/nsight-systems/UserGuide/#gpu-context-switch">Nsight Systems 的 GPU Context Switch 说明</a>。</p>
+<blockquote>
+<p><strong>这个实验的边界</strong>　程序刻意在每次乘法后同步，用于区分计算和等待。它不适合评估峰值吞吐量，两个 Pod 各执行了多少次乘法也不能当作固定的算力配额。</p>
+</blockquote>
+<h2 id="6-把-PyTorch-换成-Isaac-Sim，哪些环节要重新验证？">6. 把 PyTorch 换成 Isaac Sim，哪些环节要重新验证？</h2>
+<p>一个典型的具身智能任务可以把策略推理和仿真分开。远端策略服务根据观测生成机器人动作。沙箱收到动作，推进物理仿真，再通过相机生成下一帧观测，发回策略服务。对这类任务，两个沙箱等待策略服务的时间如果彼此错开，同卡共享就有可能提高总吞吐。</p>
+<p>但计算实验证明不了相机能正常出图。启用 GPU 物理计算时，沙箱会涉及 CUDA 等计算路径。Linux 上的 RTX 相机渲染还会使用 Vulkan 等图形能力。即使没有打开窗口，只要任务需要图像观测，渲染资源仍然要创建和使用。</p>
+<h3 id="6-1-两个-gVisor-沙箱怎样访问同一张卡？">6.1 两个 gVisor 沙箱怎样访问同一张卡？</h3>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>%%{init: {&quot;flowchart&quot;:{&quot;nodeSpacing&quot;:110,&quot;rankSpacing&quot;:78,&quot;subGraphTitleMargin&quot;:{&quot;top&quot;:10,&quot;bottom&quot;:24}}}}%%
+flowchart TD
+    P[&quot;远端策略服务&quot;] --&gt;|动作 A| A
+    P --&gt;|动作 B| B
+    subgraph SA[&quot;Pod A 的 gVisor 沙箱&quot;]
+        A[&quot;Isaac Sim A&quot;] --&gt; NA[&quot;Sentry 内的 nvproxy A&quot;]
+    end
+    subgraph SB[&quot;Pod B 的 gVisor 沙箱&quot;]
+        B[&quot;Isaac Sim B&quot;] --&gt; NB[&quot;Sentry 内的 nvproxy B&quot;]
+    end
+    NA --&gt;|允许的设备请求| D[&quot;宿主机 NVIDIA 内核驱动&quot;]
+    NB --&gt;|允许的设备请求| D
+    D --&gt; G[&quot;同一张 RTX 5090&quot;]
+    G -.-&gt; M[&quot;宿主机采集显存与利用率&quot;]
+    V[&quot;只读场景与数据集&quot;] -.-&gt; A
+    V -.-&gt; B</pre></div>
+<p>图 6　实线突出应用和驱动请求，虚线表示数据挂载或监控。图中省去了返回观测和设备初始化的细节。第 3 节的插件在容器启动时完成设备分配，运行时的 GPU 请求不经过它。</p>
+<p>这里有两种不同的隔离。<strong>gVisor 的 Sentry 在用户态实现应用所需的内核接口，nvproxy 校验和转发支持的 NVIDIA 设备请求。</strong> 两个沙箱各有自己的应用内核，但最终仍依赖同一个宿主机 NVIDIA 驱动和物理设备。若需求明确要求独立的 Linux 客户机内核，或要求一方引发整卡复位时另一方继续运行，这套组合无法单独满足。</p>
+<h3 id="6-2-从能看见-GPU-到能生成有效图像">6.2 从能看见 GPU 到能生成有效图像</h3>
+<p>建议把同一个最小场景依次放到普通容器和 gVisor 沙箱中验证。遇到故障时，逐项确认下表中的现象。</p>
+<table>
+<thead>
+<tr>
+<th>检查项</th>
+<th>操作与通过条件</th>
+<th>失败时优先检查</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>设备分配</td>
+<td>查看 Pod 请求、所在节点和 GPU UUID，确认拿到目标卡</td>
+<td>资源名、插件配置、设备注入方式</td>
+</tr>
+<tr>
+<td>CUDA 计算</td>
+<td>在目标运行时复用第 5 节的单进程计算，确认乘法结果为 8192</td>
+<td>驱动版本、CUDA 运行库和 <code>nvproxy</code> 支持情况</td>
+</tr>
+<tr>
+<td>Vulkan 枚举</td>
+<td>若镜像提供 <code>vulkaninfo</code>，用 <code>vulkaninfo --summary</code> 确认列出目标 NVIDIA GPU</td>
+<td>图形驱动库、Vulkan ICD 驱动描述文件、允许的驱动能力，排除软件渲染器</td>
+</tr>
+<tr>
+<td>仿真与出图</td>
+<td>固定场景、相机和随机种子，移动一个彩色物体，预热后保存移动前后的 RGB 与深度帧</td>
+<td>相机是否持续更新、深度是否有效、渲染日志和未支持的设备请求</td>
+</tr>
+<tr>
+<td>两实例并发</td>
+<td>两个沙箱执行不同动作，确认各自画面对应自己的动作，记录显存峰值和每步耗时</td>
+<td>同步启动峰值、渲染资源竞争、缓存目录是否冲突</td>
+</tr>
+</tbody>
+</table>
+<p>对常见的环境变量注入路径，容器可请求 <code>NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics</code>。其中 <code>utility</code> 提供 NVML 和 <code>nvidia-smi</code> 相关能力，<code>compute</code> 面向 CUDA，<code>graphics</code> 用于 Vulkan 等图形应用。gVisor 侧还需启用 <code>--nvproxy</code>，并在 <code>--nvproxy-allowed-driver-capabilities</code> 里允许所需能力。默认只允许 <code>compute,utility</code>。只修改容器环境变量无法突破运行时的允许范围。</p>
+<p>先在节点上用 <code>runsc nvproxy list-supported-drivers</code> 核对该版本支持的驱动，再按所用镜像版本运行 Isaac Sim 的兼容性检查。例如，提供下述脚本的容器可以在安装目录执行以下命令。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">./isaac-sim.compatibility_check.sh --/app/quitAfter=10 --no-window</span><br></pre></td></tr></table></figure>
+<p>兼容性检查通过后，仍要做表中的相机实验。<strong>能运行 <code>nvidia-smi</code>、能完成一次矩阵乘法、能渲染连续有效的观测帧，是三个不同的验收结果。</strong></p>
+<p>相关文档见 <a target="_blank" rel="noopener" href="https://gvisor.dev/docs/user_guide/gpu/">gVisor GPU 支持和限制</a>、<a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html">NVIDIA 容器驱动能力</a>、<a target="_blank" rel="noopener" href="https://docs.isaacsim.omniverse.nvidia.com/latest/installation/install_container.html">Isaac Sim 容器检查</a> 和 <a target="_blank" rel="noopener" href="https://docs.isaacsim.omniverse.nvidia.com/latest/reference_material/rendering_modes.html">相机渲染模式</a>。</p>
+<h3 id="6-3-宿主机发现某个沙箱显存超额，再停掉它，来得及吗？">6.3 宿主机发现某个沙箱显存超额，再停掉它，来得及吗？</h3>
+<p>假设采样周期为 1 秒。上一次采样时 A 占了 10 GB，离约定的 12 GB 上限还有 2 GB。接下来发生了三件事。</p>
+<ol>
+<li>第 100 毫秒，A 加载新场景，额外申请 6 GB 成功。</li>
+<li>第 200 毫秒，B 为相机申请新的图像缓冲区，此时整卡剩余容量不足，分配失败。</li>
+<li>第 1000 毫秒，监控程序才看到 A 已经超额。</li>
+</ol>
+<p>即使监控程序立刻终止 A，也无法撤销 B 刚刚发生的分配失败。缩短采样周期可以减少发现延迟。<strong>硬上限要求在越界分配生效前拒绝它。</strong> 要声称具备这个能力，还要验证 CUDA、Vulkan 和多进程路径能否统一计量和执行限制。</p>
+<p>宿主机侧做监控时，还有两个容易踩坑的细节。</p>
+<ul>
+<li><strong>先确认用量属于谁。</strong> <a target="_blank" rel="noopener" href="https://docs.nvidia.com/deploy/nvml-api/620/api/group__nvmlDeviceQueries.html">NVML</a> 分别提供计算进程和图形进程查询。只看 <code>--query-compute-apps</code> 可能漏掉图形进程。同一进程出现在两类结果时，不能将其用量简单相加。使用 nvproxy 时，需实测驱动记录的宿主机 PID 如何对应 Sentry 和 Pod，不能直接拿容器内 PID 对账。</li>
+<li><strong>先检查监控的粒度。</strong> <a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/gpu-operator/latest/gpu-sharing.html#limitations">NVIDIA GPU Operator 文档</a> 标明，启用该插件的 Time-Slicing 后，DCGM Exporter 无法把指标关联到容器。整卡曲线适合发现峰值，无法单凭这条曲线断言某个 Pod 超额。</li>
+</ul>
+<p>数据集只读则是独立的存储问题。在容器的 <code>volumeMounts</code> 中设置 <code>readOnly: true</code>，同时限制后端写权限，将着色器缓存、日志和轨迹输出放到每个沙箱独立的可写目录。验证时既要确认数据集路径拒绝写入，又要确认正常缓存和结果可以保存。存在子挂载时，另查 <a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/storage/volumes/#read-only-mounts">Kubernetes 递归只读挂载的条件</a>。</p>
+<h2 id="7-一张卡到底应该放几个仿真实例？">7. 一张卡到底应该放几个仿真实例？</h2>
+<p>先看目标。若希望用一个沙箱等待远端推理的空隙推进另一个沙箱，时间片共享值得测试。若希望每个沙箱始终独占 8 GB 容量、稳定获得四分之一算力，就要另外寻找能执行这些约束的机制。</p>
+<table>
+<thead>
+<tr>
+<th>机制</th>
+<th>它主要解决什么问题</th>
+<th>放到 Isaac Sim 前要确认什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Time-Slicing</td>
+<td>多个任务分时使用整卡，插件提供共享名额</td>
+<td>同卡显存峰值、尾延迟、设备故障影响范围</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://docs.nvidia.com/deploy/mps/latest/architecture.html">MPS</a></td>
+<td>允许多个 CUDA 客户端的工作在资源允许时重叠执行</td>
+<td>CUDA 侧的资源控制不能直接推导出 Vulkan 渲染的限制</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/tesla/mig-user-guide/latest/supported-gpus.html">MIG</a></td>
+<td>在受支持的 GPU 上划分硬件实例</td>
+<td>GeForce RTX 4090、5090 不在该支持列表中。其他型号还要确认实例的图形能力</td>
+</tr>
+<tr>
+<td><a target="_blank" rel="noopener" href="https://github.com/Project-HAMi/HAMi-core">HAMi-core</a></td>
+<td>通过用户态拦截控制覆盖到的 GPU 调用</td>
+<td>逐版本验证实际走到的 CUDA、Vulkan 分配路径和多进程合计用量</td>
+</tr>
+</tbody>
+</table>
+<h3 id="7-1-先测显存，再测吞吐">7.1 先测显存，再测吞吐</h3>
+<p>先运行一个完整实例，取场景加载、相机初始化、稳定运行和环境重置四个阶段的最高增量。把节点空闲时的用量与额外安全余量分别留出，再用剩余容量除以单实例峰值，向下取整，作为<strong>初步的显存预算</strong>。</p>
+<p>例如按统一的 GB 口径，假设容量为 32，节点基础用量为 2，额外预留 4，单实例峰值增量为 12。初筛结果为 <code>floor((32 - 2 - 4) / 12) = 2</code>。如果一个实例需要 15 GB，相同预算下就只适合先跑一个。这里的每个数字都是算例，实际测量要统一 GB 与 GiB 的单位。</p>
+<p>多个实例可能同时重置，也可能因缓存而改变用量。预算只能帮忙选择从哪里开始试。官方的 <a target="_blank" rel="noopener" href="https://docs.isaacsim.omniverse.nvidia.com/latest/installation/requirements.html">Isaac Sim 硬件要求</a> 也特别提醒，多传感器和高分辨率场景会对显存提出更高要求。</p>
+<h3 id="7-2-用四组对照判断共享值不值得">7.2 用四组对照判断共享值不值得</h3>
+<p>保持镜像、驱动、场景、相机分辨率、每步渲染频率和动作来源一致。先预热，再用相同的实际时长统计完成的有效仿真步数。额外安排一轮同时冷启动和同时重置，单独记录峰值。</p>
+<table>
+<thead>
+<tr>
+<th>组别</th>
+<th>运行时和实例数</th>
+<th>核心问题</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>A</td>
+<td>runc，单实例</td>
+<td>作为基线，每秒能产出多少有效观测？</td>
+</tr>
+<tr>
+<td>B</td>
+<td>gVisor，单实例</td>
+<td>对比 A，沙箱兼容性与运行开销如何？</td>
+</tr>
+<tr>
+<td>C</td>
+<td>runc，同卡双实例</td>
+<td>对比 A，单靠共享能提高总吞吐吗？</td>
+</tr>
+<tr>
+<td>D</td>
+<td>gVisor，同卡双实例</td>
+<td>对比 B 和 C，最终方案的总吞吐、尾延迟与峰值显存能否接受？</td>
+</tr>
+</tbody>
+</table>
+<p>举个算例。B 组每秒完成 40 步。D 组两个沙箱分别完成 25 和 23 步，同卡总吞吐为 48 步每秒，提升 20%。但两个实例各自都变慢了。如果策略端必须等一批环境都返回，最慢的实例还可能拖住整批任务。因此要同时记录每个沙箱的 P95 步延迟、超时率、有效相机帧比例和显存峰值。P95 表示 95% 的步耗时不超过该数值。</p>
+<p><strong>回到开头，A 等动作时，B 可以得到更多执行机会，却不会自动得到 A 正在占用的显存。</strong> 这就是为什么要先确认 UUID 和计算窗口，再看显存曲线，最后用有效仿真步数决定并发度。<code>replicas</code> 应当记录验证后允许的共享名额，不能代替这次验证。</p>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/24/2026-12-24-gpu-time-slicing-cuda-context-and-device-plugin/">https://roger-lv.github.io/2026/12/24/2026-12-24-gpu-time-slicing-cuda-context-and-device-plugin/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/NVIDIA/">NVIDIA</a><a class="post-meta__tags" href="/tags/CUDA/">CUDA</a><a class="post-meta__tags" href="/tags/Kubernetes/">Kubernetes</a><a class="post-meta__tags" href="/tags/IsaacSim/">IsaacSim</a><a class="post-meta__tags" href="/tags/DevicePlugin/">DevicePlugin</a><a class="post-meta__tags" href="/tags/GPU%E5%A4%8D%E7%94%A8/">GPU复用</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/24/2026-12-24-kubernetes-training-dns-readiness/" rel="prev"><span class="post-index-label">Previous</span><span class="post-index-title">两个训练 Pod 都在 Running，为什么查不到 rank 0？</span></a><a class="post-index-row" href="/2026/12/23/2026-12-23-longhorn-manager-daemonset-or-deployment/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">Longhorn Manager 该拆成 Deployment 和 DaemonSet 吗？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/23/2026-12-23-gpu-container-driver-mounts-and-debugging/"><time class="post-index-label" datetime="2026-12-23T07:20:02.000Z">2026-12-23</time><span class="post-index-title">为什么 PyTorch 能用 GPU，Isaac Sim 却启动失败？</span></a></li><li><a class="post-index-row" href="/2026/11/24/2026-11-24-GPU-Spot%E8%B5%84%E6%BA%90%E5%90%8C%E6%AD%A5%E6%8A%A2%E5%8D%A0%E6%96%B9%E6%A1%88/"><time class="post-index-label" datetime="2026-11-23T16:00:00.000Z">2026-11-24</time><span class="post-index-title">GPU Spot 资源同步抢占方案：把异步驱逐升级为同步使用权交接</span></a></li><li><a class="post-index-row" href="/2026/12/24/2026-12-24-gvisor-systrap-nvproxy/"><time class="post-index-label" datetime="2026-12-24T11:26:11.000Z">2026-12-24</time><span class="post-index-title">从 getpid() 到 GPU ioctl，读懂 gVisor 与 nvproxy</span></a></li><li><a class="post-index-row" href="/2026/11/04/2026-11-04-%E5%85%B7%E8%BA%AB%E6%99%BA%E8%83%BD%E4%BB%BF%E7%9C%9F%E5%9C%BA%E6%99%AF%E7%9A%84%E6%B2%99%E7%9B%92%E9%80%89%E5%9E%8B/"><time class="post-index-label" datetime="2026-11-03T16:00:00.000Z">2026-11-04</time><span class="post-index-title">具身智能仿真场景的沙盒选型：为什么主力是裸金属容器，而不是 microVM</span></a></li><li><a class="post-index-row" href="/2026/11/05/2026-11-05-Device-Plugin%E7%9A%84%E5%8D%81%E5%B9%B4%E4%BB%8E%E6%8E%A5%E5%85%A5%E6%9C%BA%E5%88%B6%E5%88%B0%E7%AE%97%E5%8A%9B%E8%B0%83%E5%BA%A6%E7%9A%84%E9%97%AE%E9%A2%98%E5%9F%9F/"><time class="post-index-label" datetime="2026-11-04T16:00:00.000Z">2026-11-05</time><span class="post-index-title">Device Plugin 的十年：从「让 K8s 认识新硬件」到算力调度的问题域</span></a></li><li><a class="post-index-row" href="/2026/11/05/2026-11-05-%E4%B8%BA%E4%BB%80%E4%B9%88Device-Plugin%E4%B8%8D%E5%BF%85%E6%AF%94kubelet%E5%85%88%E5%90%AF%E5%8A%A8/"><time class="post-index-label" datetime="2026-11-04T16:00:00.000Z">2026-11-05</time><span class="post-index-title">为什么 Device Plugin 不必比 kubelet 先启动：节点级组件的启动顺序与容错</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E5%A6%82%E6%9E%9C%E6%B2%A1%E6%9C%89-Kubernetes%EF%BC%8C%E4%B8%A4%E4%BB%BD%E7%A8%8B%E5%BA%8F%E8%83%BD%E5%85%B1%E7%94%A8%E4%B8%80%E5%BC%A0%E5%8D%A1%E5%90%97%EF%BC%9F"><span class="toc-text">1. 如果没有 Kubernetes，两份程序能共用一张卡吗？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-GPU-%E4%BB%8E-A-%E5%88%87%E5%88%B0-B%EF%BC%8C%E5%85%B7%E4%BD%93%E5%88%87%E6%8D%A2%E4%BA%86%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">2. GPU 从 A 切到 B，具体切换了什么？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E4%B8%A4%E4%B8%AA%E7%A8%8B%E5%BA%8F%E5%90%8C%E6%97%B6%E8%BF%90%E8%A1%8C%EF%BC%8CGPU-%E6%80%8E%E6%A0%B7%E8%AE%A9%E5%AE%83%E4%BB%AC%E9%83%BD%E5%BE%80%E5%89%8D%E8%B5%B0%EF%BC%9F"><span class="toc-text">2.1 两个程序同时运行，GPU 怎样让它们都往前走？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-A-%E7%9A%84-Kernel-%E8%BF%98%E6%B2%A1%E6%89%A7%E8%A1%8C%E5%AE%8C%EF%BC%8C%E5%B0%B1%E8%83%BD%E6%8D%A2%E5%88%B0-B-%E5%90%97%EF%BC%9F"><span class="toc-text">2.2 A 的 Kernel 还没执行完，就能换到 B 吗？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-3-%E6%BA%90%E7%A0%81%E9%87%8C%E8%83%BD%E6%89%BE%E5%88%B0%E7%9C%9F%E6%AD%A3%E7%9A%84%E6%97%B6%E9%97%B4%E7%89%87%E5%8F%82%E6%95%B0%E5%90%97%EF%BC%9F"><span class="toc-text">2.3 源码里能找到真正的时间片参数吗？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-Kubernetes-%E6%80%8E%E6%A0%B7%E8%AE%A9%E4%B8%80%E5%BC%A0%E5%8D%A1%E5%88%86%E7%BB%99%E5%9B%9B%E4%B8%AA%E5%AE%B9%E5%99%A8%EF%BC%9F"><span class="toc-text">3. Kubernetes 怎样让一张卡分给四个容器？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E5%85%88%E7%9C%8B%E9%85%8D%E7%BD%AE%E9%87%8C%E7%9A%84%E6%95%B0%E5%AD%97"><span class="toc-text">3.1 先看配置里的数字</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-%E4%BB%8E%E6%8F%92%E4%BB%B6%E6%B3%A8%E5%86%8C%E5%88%B0-Pod-%E5%90%AF%E5%8A%A8"><span class="toc-text">3.2 从插件注册到 Pod 启动</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-3-%E6%BA%90%E7%A0%81%E7%AC%AC%E4%B8%80%E6%AD%A5%EF%BC%8C%E7%BB%99%E7%89%A9%E7%90%86-UUID-%E5%8A%A0%E4%B8%8A%E5%89%AF%E6%9C%AC%E7%BC%96%E5%8F%B7"><span class="toc-text">3.3 源码第一步，给物理 UUID 加上副本编号</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-4-%E6%BA%90%E7%A0%81%E7%AC%AC%E4%BA%8C%E6%AD%A5%EF%BC%8C%E8%B0%81%E9%80%89%E4%B8%AD%E4%BA%86-GPU-abc-1%EF%BC%9F"><span class="toc-text">3.4 源码第二步，谁选中了 GPU-abc::1？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-5-%E6%BA%90%E7%A0%81%E7%AC%AC%E4%B8%89%E6%AD%A5%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E5%AE%B9%E5%99%A8%E7%9C%8B%E5%88%B0%E7%9B%B8%E5%90%8C%E7%9A%84-UUID%EF%BC%9F"><span class="toc-text">3.5 源码第三步，为什么容器看到相同的 UUID？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E5%90%8D%E9%A2%9D%E8%BF%98%E5%89%A9%E4%B8%A4%E4%B8%AA%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E6%98%BE%E5%AD%98%E5%B7%B2%E7%BB%8F%E4%B8%8D%E5%A4%9F%E4%BA%86%EF%BC%9F"><span class="toc-text">4. 名额还剩两个，为什么显存已经不够了？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E5%81%9A%E4%B8%AA%E5%8F%8C-Pod-%E5%AE%9E%E9%AA%8C%EF%BC%8C%E5%88%86%E5%88%AB%E9%AA%8C%E8%AF%81%E5%85%B1%E4%BA%AB%E5%92%8C%E5%88%87%E6%8D%A2"><span class="toc-text">5. 做个双 Pod 实验，分别验证共享和切换</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E7%A1%AE%E8%AE%A4%E6%B5%8B%E8%AF%95%E8%8A%82%E7%82%B9"><span class="toc-text">5.1 确认测试节点</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E8%AE%A9%E4%B8%A4%E4%B8%AA%E8%BF%9B%E7%A8%8B%E5%85%88%E8%AE%A1%E7%AE%97%EF%BC%8C%E5%86%8D%E4%BF%9D%E7%95%99%E5%BC%A0%E9%87%8F%E4%BC%91%E7%9C%A0"><span class="toc-text">5.2 让两个进程先计算，再保留张量休眠</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-3-%E4%B8%80%E8%BE%B9%E7%9C%8B-GPU%EF%BC%8C%E4%B8%80%E8%BE%B9%E7%9C%8B-Pod-%E6%97%A5%E5%BF%97"><span class="toc-text">5.3 一边看 GPU，一边看 Pod 日志</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-4-%E5%A6%82%E4%BD%95%E7%9B%B4%E6%8E%A5%E7%9C%8B%E5%88%B0%E4%B8%8A%E4%B8%8B%E6%96%87%E5%88%87%E6%8D%A2%EF%BC%9F"><span class="toc-text">5.4 如何直接看到上下文切换？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E6%8A%8A-PyTorch-%E6%8D%A2%E6%88%90-Isaac-Sim%EF%BC%8C%E5%93%AA%E4%BA%9B%E7%8E%AF%E8%8A%82%E8%A6%81%E9%87%8D%E6%96%B0%E9%AA%8C%E8%AF%81%EF%BC%9F"><span class="toc-text">6. 把 PyTorch 换成 Isaac Sim，哪些环节要重新验证？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-%E4%B8%A4%E4%B8%AA-gVisor-%E6%B2%99%E7%AE%B1%E6%80%8E%E6%A0%B7%E8%AE%BF%E9%97%AE%E5%90%8C%E4%B8%80%E5%BC%A0%E5%8D%A1%EF%BC%9F"><span class="toc-text">6.1 两个 gVisor 沙箱怎样访问同一张卡？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-%E4%BB%8E%E8%83%BD%E7%9C%8B%E8%A7%81-GPU-%E5%88%B0%E8%83%BD%E7%94%9F%E6%88%90%E6%9C%89%E6%95%88%E5%9B%BE%E5%83%8F"><span class="toc-text">6.2 从能看见 GPU 到能生成有效图像</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-3-%E5%AE%BF%E4%B8%BB%E6%9C%BA%E5%8F%91%E7%8E%B0%E6%9F%90%E4%B8%AA%E6%B2%99%E7%AE%B1%E6%98%BE%E5%AD%98%E8%B6%85%E9%A2%9D%EF%BC%8C%E5%86%8D%E5%81%9C%E6%8E%89%E5%AE%83%EF%BC%8C%E6%9D%A5%E5%BE%97%E5%8F%8A%E5%90%97%EF%BC%9F"><span class="toc-text">6.3 宿主机发现某个沙箱显存超额，再停掉它，来得及吗？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E4%B8%80%E5%BC%A0%E5%8D%A1%E5%88%B0%E5%BA%95%E5%BA%94%E8%AF%A5%E6%94%BE%E5%87%A0%E4%B8%AA%E4%BB%BF%E7%9C%9F%E5%AE%9E%E4%BE%8B%EF%BC%9F"><span class="toc-text">7. 一张卡到底应该放几个仿真实例？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#7-1-%E5%85%88%E6%B5%8B%E6%98%BE%E5%AD%98%EF%BC%8C%E5%86%8D%E6%B5%8B%E5%90%9E%E5%90%90"><span class="toc-text">7.1 先测显存，再测吞吐</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#7-2-%E7%94%A8%E5%9B%9B%E7%BB%84%E5%AF%B9%E7%85%A7%E5%88%A4%E6%96%AD%E5%85%B1%E4%BA%AB%E5%80%BC%E4%B8%8D%E5%80%BC%E5%BE%97"><span class="toc-text">7.2 用四组对照判断共享值不值得</span></a></li></ol></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
