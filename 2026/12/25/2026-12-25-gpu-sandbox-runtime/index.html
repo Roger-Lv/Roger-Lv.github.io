@@ -1,0 +1,426 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>为什么少一个 Unix socket，GPU 沙箱就启动不了？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="两个 GPU 渲染模板因缺少 NVIDIA socket 启动失败，对照节点却能正常运行。沿着 runc、gVisor 和 CDI 的挂载记录，查清哪些配置会让一个可选的管理接口成为启动依赖。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="为什么少一个 Unix socket，GPU 沙箱就启动不了？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/25/2026-12-25-gpu-sandbox-runtime/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="两个 GPU 渲染模板因缺少 NVIDIA socket 启动失败，对照节点却能正常运行。沿着 runc、gVisor 和 CDI 的挂载记录，查清哪些配置会让一个可选的管理接口成为启动依赖。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-25T09:04:59.000Z">
+<meta property="article:modified_time" content="2026-12-25T09:07:48.218Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="GPU">
+<meta property="article:tag" content="NVIDIA">
+<meta property="article:tag" content="Kubernetes">
+<meta property="article:tag" content="gVisor">
+<meta property="article:tag" content="容器运行时">
+<meta property="article:tag" content="CDI">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "为什么少一个 Unix socket，GPU 沙箱就启动不了？",
+  "url": "https://roger-lv.github.io/2026/12/25/2026-12-25-gpu-sandbox-runtime/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-25T09:04:59.000Z",
+  "dateModified": "2026-12-25T09:07:48.218Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/25/2026-12-25-gpu-sandbox-runtime/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '为什么少一个 Unix socket，GPU 沙箱就启动不了？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/posts/stack-table.css"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">426</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">558</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">为什么少一个 Unix socket，GPU 沙箱就启动不了？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-phrase">为什么少一个 Unix socket，</span><span class="title-phrase">GPU 沙箱就启动不了？</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-25T09:04:59.000Z" title="Published 2026-12-25 17:04:59">2026-12-25</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>一组强化学习采样任务使用同一套客户端参数创建沙箱。CPU 沙箱能读写文件、执行命令，换成三个 GPU 模板却都收到 HTTP 500。两个渲染模板报同一个 NVIDIA socket 不存在，一个 PyTorch 模板报挂载列表解析失败。</p>
+<p>在一台用来对照的节点上，这个 socket 也不存在，GPU 容器却运行正常。为什么同样缺少一个文件，结果会不同？</p>
+<p><strong>关键在于容器启动时是否要求挂载这个 socket。</strong> 普通 CUDA 计算无需连接 <code>nvidia-persistenced</code>。一旦容器配置中声明了绑定挂载，运行时就必须先打开宿主机上的源路径。这一步失败时，应用还没开始执行。</p>
+<blockquote>
+<p>两次渲染失败的直接原因已经明确。第三次失败是否同源、挂载由谁注入、请求落在哪些节点，仍需故障现场的记录。对照节点只用来说明如何区分几种运行机制。</p>
+</blockquote>
+<h2 id="1-从-HTTP-500-找到容器启动的失败点">1. 从 HTTP 500 找到容器启动的失败点</h2>
+<p>CPU 和 GPU 请求可能落在不同节点，也可能选用不同运行时。沿着 HTTP 响应中的错误链向内看，就能把三次失败分成两组。</p><div class="article-path"><path-figure src="/figures/gpu-sandbox-errors.json"><details><summary>同一个 500，两条排查路径 · 分步图解</summary><ol><li><strong>先看两次渲染请求</strong>。沿着 HTTP 500 里的错误往前查。两次都停在 runc 创建容器的阶段，渲染程序还没开始执行。</li><li><strong>源路径在当时不可见</strong>。runc 报告找不到持久化服务的 socket。可以确认挂载卡在这里，谁添加了这项挂载还需要查配置。</li><li><strong>再看 PyTorch 请求</strong>。这次是 runsc 解析挂载列表时报错。它读到了空内容，日志里没有指出具体是哪条挂载出了问题。</li><li><strong>沿管道回查写入端</strong>。用容器 ID 找到 gofer 更早的日志。只有查到它打开同一 socket 也失败，才有依据把两类报错联系起来。</li></ol></details></path-figure></div>
+<table class="stack-table"><thead>
+<tr>
+<th>样本</th>
+<th>失败阶段</th>
+<th>原始报错中的关键片段</th>
+<th>能确认的事实</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="样本">两个渲染模板</td>
+<td data-label="失败阶段">runc 创建容器</td>
+<td data-label="原始报错中的关键片段"><code>open /run/nvidia-persistenced/socket: no such file or directory</code></td>
+<td data-label="能确认的事实">runc 处理挂载请求时，在它所见的文件系统中找不到源路径</td>
+</tr>
+<tr>
+<td data-label="样本">一个 PyTorch 模板</td>
+<td data-label="失败阶段">gVisor 的 runsc 启动容器</td>
+<td data-label="原始报错中的关键片段"><code>reading mounts file: error unmarshaling mounts: unexpected end of JSON input</code></td>
+<td data-label="能确认的事实">runsc 未读到完整的挂载列表，日志中的 JSON 内容为空</td>
+</tr>
+</tbody></table>
+<p>为什么模板列表还显示 <code>ready</code>？这套服务在构造已发布模板的响应时，将 <code>buildStatus</code> 固定填为 <code>ready</code>。创建时，数据面会另行等待 Pod 就绪，并把 Kubernetes 报告的 <code>RunContainerError</code> 映射为 HTTP 500。二者分别描述模板目录和一次具体的启动尝试。延长超时或修改出站网络策略都无法补齐缺失的挂载源。</p>
+<h2 id="2-Kubernetes-如何把一张-GPU-交给容器">2. Kubernetes 如何把一张 GPU 交给容器</h2>
+<p>Pod 申请 <code>nvidia.com/gpu: 1</code> 时，调度器根据资源数量等约束选择节点。节点上的 kubelet 设备管理器选定设备 ID，再调用 NVIDIA Device Plugin 的 <code>Allocate</code>。以 containerd 为例，kubelet 通过容器运行时接口（CRI）转交插件返回的设备信息。应用能否使用分配到的 GPU，还取决于运行时如何配置设备、驱动库和挂载。<a target="_blank" rel="noopener" href="https://kubernetes.io/docs/concepts/extend-kubernetes/compute-storage-net/device-plugins/">Kubernetes 设备插件机制</a></p>
+<h3 id="驱动、Toolkit-和-CDI-各负责什么">驱动、Toolkit 和 CDI 各负责什么</h3>
+<table class="stack-table"><thead>
+<tr>
+<th>组件</th>
+<th>职责</th>
+<th>排障时看什么</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="组件">NVIDIA Driver</td>
+<td data-label="职责">宿主机内核驱动管理硬件，用户态驱动库向应用提供接口</td>
+<td data-label="排障时看什么">设备节点、驱动版本和用户态库路径</td>
+</tr>
+<tr>
+<td data-label="组件">NVIDIA Container Toolkit</td>
+<td data-label="职责">发现设备、驱动库和服务端点，可通过运行时 Hook 注入资源，也可生成 CDI 描述</td>
+<td data-label="排障时看什么">实际调用的运行时二进制、配置文件和生成日志</td>
+</tr>
+<tr>
+<td data-label="组件">CDI（Container Device Interface）</td>
+<td data-label="职责">规定设备命名方式，以及如何向 OCI 运行时配置添加设备节点、挂载、环境变量及 Hook</td>
+<td data-label="排障时看什么"><code>kind</code>、<code>devices</code> 和两层 <code>containerEdits</code></td>
+</tr>
+<tr>
+<td data-label="组件">containerd 和 OCI 运行时</td>
+<td data-label="职责">containerd 准备容器配置，runc 或 runsc 等运行时执行创建和启动</td>
+<td data-label="排障时看什么">RuntimeClass 对应的 handler、OCI 配置及运行时日志</td>
+</tr>
+</tbody></table>
+<p>OCI（Open Container Initiative）定义了容器运行时配置的格式。排查时常见的 <code>config.json</code> 就是这份配置，可以从中查到挂载、设备和 Hook。</p>
+<p>镜像里的 CUDA Runtime、框架和算子库负责运行应用。宿主机提供与内核驱动配套的驱动接口，例如 <code>libcuda.so.1</code>。即使镜像内容完全相同，换一台节点也可能改变最终注入的文件和设备。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/arch-overview.html">NVIDIA Container Toolkit 架构</a></p>
+<h3 id="两条常见的-GPU-注入路径">两条常见的 GPU 注入路径</h3>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">Pod 申请 GPU → 调度到节点 → kubelet 调用 Device Plugin 的 Allocate</span><br><span class="line">                             │</span><br><span class="line">                             ├─ Legacy 示例</span><br><span class="line">                             │  NVIDIA_VISIBLE_DEVICES 标识设备</span><br><span class="line">                             │  → NVIDIA Runtime 添加 prestart Hook</span><br><span class="line">                             │  → runc 创建期间由 Hook 配置 GPU 资源</span><br><span class="line">                             │</span><br><span class="line">                             └─ 原生 CDI 示例</span><br><span class="line">                                CRI 的 CDIDevices 携带完整设备名</span><br><span class="line">                                → containerd 解析匹配的 CDI 规范</span><br><span class="line">                                → 将设备与挂载写入 OCI 配置，交给运行时执行</span><br></pre></td></tr></table></figure>
+<p><code>envvar</code> 和 <code>cdi-cri</code> 描述插件怎样传递设备标识，<code>legacy</code> 描述 NVIDIA Runtime 怎样注入资源。NVIDIA Runtime 可以在修改配置后调用 runc，因此仅凭报错中出现 runc，无法判断使用了哪条注入路径。</p>
+<p>磁盘上有 CDI 文件，也要核对容器实际请求的设备名。反过来，即使没有静态文件，NVIDIA Runtime 还支持按请求在内存中生成规范的 JIT-CDI。<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin#configuration-option-details">NVIDIA Device Plugin 的设备传递策略</a> · <a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/cdi-support.html">NVIDIA CDI 支持</a></p>
+<h2 id="3-一个可选的管理接口，如何变成启动依赖">3. 一个可选的管理接口，如何变成启动依赖</h2>
+<p>在无图形桌面的计算节点上，最后一个 GPU 客户端退出后，驱动可能释放该 GPU 的部分初始化状态。启用持久化后，<code>nvidia-persistenced</code> 可在后台保持设备文件打开，减少后续任务重复初始化的开销。它不会为下一个任务保留上一个进程的模型、CUDA 上下文或显存内容。</p>
+<p>守护进程通过 Unix 域套接字（socket）提供本机管理接口。例如，<code>nvidia-smi</code> 可以经由它调整持久化模式。即使业务容器无法访问该管理接口，宿主机仍可为它保持 GPU 初始化状态。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/deploy/driver-persistence/latest/persistence-daemon.html">NVIDIA 驱动持久化机制</a></p>
+<h3 id="一次公共挂载会影响哪些设备">一次公共挂载会影响哪些设备</h3>
+<p>下面的 YAML 用两个虚构设备条目说明作用范围，省略了驱动库、权限和 Hook。它仅用于解释结构，不适合作为部署配置。</p><div class="article-path"><path-figure src="/figures/gpu-sandbox-cdi.json"><details><summary>换一张卡，哪条挂载还在？ · 分步图解</summary><ol><li><strong>先选 GPU 0</strong>。示例里，设备 0 提供 &#x2F;dev&#x2F;nvidia0。合并顶层配置时，公共控制设备和 socket 挂载也会一同加入。</li><li><strong>假设源路径不存在</strong>。即使 GPU 设备节点存在，运行时仍要逐项处理挂载。打开这个 socket 路径时，创建过程就可能中止。</li><li><strong>只把设备换成 GPU 1</strong>。设备节点换成 &#x2F;dev&#x2F;nvidia1。顶层公共挂载没有变化，仍然会检查同一条缺失的路径。</li><li><strong>只取消这项挂载要求</strong>。仍使用 GPU 1，假设没有其他组件再添加这条挂载。该项检查随之消失，其他启动条件仍需分别验证。</li></ol></details></path-figure></div>
+<figure class="highlight yaml"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br></pre></td><td class="code"><pre><span class="line"><span class="attr">cdiVersion:</span> <span class="string">&quot;0.7.0&quot;</span></span><br><span class="line"><span class="attr">kind:</span> <span class="string">nvidia.com/gpu</span></span><br><span class="line"><span class="attr">devices:</span></span><br><span class="line">  <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">&quot;0&quot;</span></span><br><span class="line">    <span class="attr">containerEdits:</span></span><br><span class="line">      <span class="attr">deviceNodes:</span></span><br><span class="line">        <span class="bullet">-</span> <span class="attr">path:</span> <span class="string">/dev/nvidia0</span></span><br><span class="line">  <span class="bullet">-</span> <span class="attr">name:</span> <span class="string">&quot;1&quot;</span></span><br><span class="line">    <span class="attr">containerEdits:</span></span><br><span class="line">      <span class="attr">deviceNodes:</span></span><br><span class="line">        <span class="bullet">-</span> <span class="attr">path:</span> <span class="string">/dev/nvidia1</span></span><br><span class="line"><span class="attr">containerEdits:</span></span><br><span class="line">  <span class="attr">deviceNodes:</span></span><br><span class="line">    <span class="bullet">-</span> <span class="attr">path:</span> <span class="string">/dev/nvidiactl</span></span><br><span class="line">  <span class="attr">mounts:</span></span><br><span class="line">    <span class="bullet">-</span> <span class="attr">hostPath:</span> <span class="string">/run/nvidia-persistenced/socket</span></span><br><span class="line">      <span class="attr">containerPath:</span> <span class="string">/run/nvidia-persistenced/socket</span></span><br><span class="line">      <span class="attr">options:</span> [<span class="string">rbind</span>]</span><br></pre></td></tr></table></figure>
+<p>请求 <code>nvidia.com/gpu=0</code> 时，运行时合并设备 0 的专属修改和顶层公共修改。换成设备 1，专属设备节点会变，公共 socket 挂载依然保留。因此，多个镜像、不同 GPU 都可能在相同的挂载步骤失败。影响范围取决于哪些容器实际使用这份规范。<a target="_blank" rel="noopener" href="https://github.com/cncf-tags/container-device-interface/blob/main/SPEC.md#oci-edits">CDI 规范中的容器配置修改</a></p>
+<table class="stack-table"><thead>
+<tr>
+<th>运行时所见的源路径</th>
+<th>启动配置中的挂载要求</th>
+<th>对这一步的影响</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="运行时所见的源路径">找不到</td>
+<td data-label="启动配置中的挂载要求">没有要求</td>
+<td data-label="对这一步的影响">运行时不会尝试这次挂载</td>
+</tr>
+<tr>
+<td data-label="运行时所见的源路径">找不到</td>
+<td data-label="启动配置中的挂载要求">明确要求</td>
+<td data-label="对这一步的影响">打开源路径可返回 <code>ENOENT</code>，容器创建失败</td>
+</tr>
+<tr>
+<td data-label="运行时所见的源路径">找得到</td>
+<td data-label="启动配置中的挂载要求">明确要求</td>
+<td data-label="对这一步的影响">可以继续尝试挂载，权限、路径类型和监听进程仍需单独核对</td>
+</tr>
+</tbody></table>
+<p>一种可能的故障过程是，生成 CDI 时 socket 存在，后来守护进程退出或路径发生变化，静态配置仍保留原挂载。另一种可能是生成器与运行时看到的挂载命名空间或驱动根目录不同。要区分它们，需要对照<strong>故障时刻的有效挂载源、生成记录和运行时所见路径</strong>。单凭 <code>ENOENT</code> 无法确定是谁添加了挂载。</p>
+<h3 id="为什么-gVisor-只报-JSON-为空">为什么 gVisor 只报 JSON 为空</h3>
+<p>以一个公开的 runsc 版本为例，runsc 创建 gofer 进程，并通过管道接收解析后的挂载列表。gofer 先准备根文件系统、执行挂载、解析目标路径，随后才写出 JSON。若它在写入前退出，读取端会在空内容上解析 JSON，于是报 <code>unexpected end of JSON input</code>。<a target="_blank" rel="noopener" href="https://github.com/google/gvisor/blob/release-20261012.0/runsc/container/container.go#L1528-L1535">管道建立</a> · <a target="_blank" rel="noopener" href="https://github.com/google/gvisor/blob/release-20261012.0/runsc/cmd/gofer.go#L196-L260">gofer 的处理顺序</a> · <a target="_blank" rel="noopener" href="https://github.com/google/gvisor/blob/release-20261012.0/runsc/specutils/specutils.go#L342-L353">读取端错误</a></p>
+<p>这里的 <code>mounts file</code> 指运行时内部传递挂载列表的通道。客户端补传 <code>mounts: []</code> 无法修复这条通道。应沿容器 ID 向前查 gofer 的首条错误。若它也在打开同一 socket 时收到 <code>ENOENT</code>，才能把两类错误归为同一类挂载故障。若先出现其他挂载、权限、Hook 或 nvproxy 兼容性错误，应分别处理。</p>
+<h2 id="4-对照节点上，谁生成-CDI，谁实际使用它">4. 对照节点上，谁生成 CDI，谁实际使用它</h2>
+<p>回到那台没有 socket 的 Linux 节点。它的磁盘上恰好有一份 CDI 文件。要知道这份文件和运行中的容器有什么关系，需要分别核对文件的写入记录和容器的启动记录。</p>
+<h3 id="谁写入了文件？">谁写入了文件？</h3>
+<table class="stack-table"><thead>
+<tr>
+<th>线索</th>
+<th>宿主机刷新服务</th>
+<th>NVIDIA Device Plugin 自行生成</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="线索">常见文件</td>
+<td data-label="宿主机刷新服务"><code>/var/run/cdi/nvidia.yaml</code></td>
+<td data-label="NVIDIA Device Plugin 自行生成"><code>/var/run/cdi/k8s.device-plugin.nvidia.com-gpu.json</code></td>
+</tr>
+<tr>
+<td data-label="线索">常见 <code>kind</code></td>
+<td data-label="宿主机刷新服务"><code>nvidia.com/gpu</code></td>
+<td data-label="NVIDIA Device Plugin 自行生成"><code>k8s.device-plugin.nvidia.com/gpu</code></td>
+</tr>
+<tr>
+<td data-label="线索">核实依据</td>
+<td data-label="宿主机刷新服务">systemd 单元的输出路径、执行日志和文件修改时间</td>
+<td data-label="NVIDIA Device Plugin 自行生成">插件启用 CDI 的策略、生成日志和写入宿主机的挂载目录</td>
+</tr>
+</tbody></table>
+<p>文件名和 <code>kind</code> 都是线索。两种生成器可以共存，手工生成也能产生相同的文件名。要将生成日志中的输出路径、写入时间和文件内容对上。<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.18.1/cmd/nvidia-device-plugin/plugin-manager.go#L46-L55">插件的设备命名</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.18.1/internal/cdi/cdi.go#L79-L83">插件生成条件</a> · <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.18.1/internal/cdi/cdi.go#L162-L193">文件写入逻辑</a></p>
+<p>在对照节点上，<code>nvidia-cdi-refresh.service</code> 指定的输出文件与磁盘上的唯一一份规范一致，成功日志与文件修改时间精确到同一秒。生成日志记录了找不到 socket，最终规范中也没有这项挂载。文件里出现的 <code>/usr/bin/nvidia-persistenced</code> 是可执行文件。只搜索进程名会把它误判为 socket。</p>
+<p><strong>这份静态文件由宿主机刷新服务生成。</strong> 该服务类型为 <code>oneshot</code>，一次生成成功后状态可以是 <code>inactive (dead)</code>。判断是否成功应同时看上次执行结果、时间和输出文件。</p>
+<h3 id="GPU-容器实际用了哪条路径？">GPU 容器实际用了哪条路径？</h3>
+<p>这台机器同时运行系统 containerd 和 Kubernetes 发行版自带的 containerd。宿主机默认配置写着 <code>auto</code>，Kubernetes 使用的 NVIDIA 包装脚本却显式指向另一份配置，其中是 <code>mode = &quot;legacy&quot;</code>。只打开默认配置会漏掉这层选择。</p><div class="article-path"><path-figure src="/figures/gpu-sandbox-evidence.json"><details><summary>对照节点上的两条证据链 · 分步图解</summary><ol><li><strong>文件是谁写的？</strong>。刷新服务的输出路径与节点上这份文件一致。成功日志的时间和文件修改时间也能对到同一秒。</li><li><strong>规范里要求了什么？</strong>。按完整路径核对挂载。规范里有同名可执行文件，没有持久化服务的 socket 挂载。</li><li><strong>另查实际分配记录</strong>。插件用环境变量传递设备标识。沿 Kubernetes 使用的运行时包装脚本查到另一份配置，模式为 legacy。</li><li><strong>以抽查容器的配置为准</strong>。按 Pod UID 和容器名核对 OCI 配置，找到了 Legacy Hook，没有该 socket 挂载。结论只适用于这批对照样本。</li></ol></details></path-figure></div>
+<p>三份记录指向了同一条启动路径。</p>
+<ol>
+<li>Device Plugin 日志显示 <code>deviceListStrategy=[&quot;envvar&quot;]</code>、<code>passDeviceSpecs=true</code>。</li>
+<li>抽查的 kubelet GPU 分配记录均包含 <code>NVIDIA_VISIBLE_DEVICES</code> 和设备信息，未发现对应的 CDI 设备名。</li>
+<li>按 Pod UID 和容器名匹配运行中的 OCI 配置。抽查的配置都含 <code>nvidia-container-runtime-hook</code>，均未声明该 socket 挂载。</li>
+</ol>
+<p><strong>抽查的 GPU 容器使用了 Legacy Hook。</strong> 它们的启动配置没有要求挂载这个 socket，修改节点上的静态 CDI 文件也不会改变这条路径。没有证据表明这台机器承载过三次失败请求。</p>
+<h2 id="5-排除-socket-会影响什么">5. 排除 socket 会影响什么</h2>
+<p>NVIDIA Container Toolkit 的 IPC 发现逻辑可以向容器提供多个宿主机服务端点。这里的 IPC 指进程间通信。要评估变更影响，需要先分清各端点的使用方。<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.19.1/internal/discover/ipc.go#L32-L65">NVIDIA IPC 发现源码</a></p>
+<table class="stack-table"><thead>
+<tr>
+<th>端点或机制</th>
+<th>谁会用到</th>
+<th>取消相应挂载的影响</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="端点或机制"><code>/run/nvidia-persistenced/socket</code></td>
+<td data-label="谁会用到">容器内需要联系宿主机持久化守护进程的管理工具</td>
+<td data-label="取消相应挂载的影响">工具失去这条管理通道。宿主机仍可自行维持持久化状态，常规 CUDA 计算不直接依赖此通道</td>
+</tr>
+<tr>
+<td data-label="端点或机制"><code>/run/nvidia-fabricmanager/socket</code></td>
+<td data-label="谁会用到">通过该 Unix socket 使用 Fabric Manager 的管理客户端</td>
+<td data-label="取消相应挂载的影响">客户端可能无法连接。NVSwitch 节点仍需按硬件要求维护宿主机互联服务</td>
+</tr>
+<tr>
+<td data-label="端点或机制"><code>/tmp/nvidia-mps</code></td>
+<td data-label="谁会用到">通过默认管道目录连接 CUDA 多进程服务（MPS）、共享一张 GPU 的进程</td>
+<td data-label="取消相应挂载的影响">依赖该目录的多进程共享方案可能失效，需核对 MPS 服务和管道位置</td>
+</tr>
+<tr>
+<td data-label="端点或机制">CUDA IPC</td>
+<td data-label="谁会用到">通过句柄共享 GPU 显存或事件的多个进程</td>
+<td data-label="取消相应挂载的影响">上述挂载开关不会直接关闭 CUDA IPC API。多进程通信仍需按应用实际配置验证</td>
+</tr>
+</tbody></table>
+<p>相关机制见 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/tesla/fabric-manager-user-guide/index.html">Fabric Manager 接口</a>、<a target="_blank" rel="noopener" href="https://docs.nvidia.com/deploy/mps/latest/when-to-use-mps.html">CUDA MPS</a> 和 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-programming-guide/04-special-topics/inter-process-communication.html">CUDA IPC</a>。</p>
+<h3 id="变更要落到实际生成方">变更要落到实际生成方</h3>
+<p>Toolkit 从 <a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/release-notes.html">v1.19.1</a> 起在 <code>nvcdi</code> 中提供 <code>disable-ipc-discoverer</code>。它会一起跳过上述三类端点的自动发现，无法只选其中一个。其他组件显式添加的挂载也不会被这个开关自动删除。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>场景</th>
+<th>可考虑的处理</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="场景">宿主机刷新服务生成，确认三类端点都不需要</td>
+<td data-label="可考虑的处理">在服务读取的环境文件（通常为 <code>/etc/nvidia-container-toolkit/nvidia-cdi-refresh.env</code>）中评估 <code>NVIDIA_CTK_CDI_GENERATE_FEATURE_FLAGS=disable-ipc-discoverer</code>，保留已有特性设置。<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/nvidia-container-toolkit/blob/v1.19.1/cmd/nvidia-ctk/cdi/generate/generate.go#L232-L238">CLI 参数定义</a></td>
+</tr>
+<tr>
+<td data-label="场景">Device Plugin 生成，且插件内嵌库支持该特性</td>
+<td data-label="可考虑的处理">核对插件版本、部署方式和生效配置。支持的独立 Helm Chart 可通过 <code>cdi.featureFlags</code> 传入 <code>CDI_FEATURE_FLAGS</code>。<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.19.3/deployments/helm/nvidia-device-plugin/templates/daemonset-device-plugin.yml#L167-L170">公开版本示例</a></td>
+</tr>
+<tr>
+<td data-label="场景">需要保留 MPS 或 Fabric Manager</td>
+<td data-label="可考虑的处理">若服务本应存在，先恢复真实端点并核实路径。确需只移除持久化 socket 时，在受控生成流程中过滤对应的 <code>hostPath</code>，检查公共和设备级修改，保留其他挂载</td>
+</tr>
+<tr>
+<td data-label="场景">实际走 Legacy Hook，或使用的规范没有该挂载</td>
+<td data-label="可考虑的处理">追踪 Hook、模板及其他配置来源。修改无关的静态 CDI 文件无法消除该依赖</td>
+</tr>
+</tbody></table>
+<p><strong>宿主机 CLI 和插件内嵌库需要分别核对。</strong> 例如公开的 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.18.1/go.mod#L7">Device Plugin v0.18.1</a> 依赖 Toolkit v1.18.1，其<a target="_blank" rel="noopener" href="https://github.com/NVIDIA/k8s-device-plugin/blob/v0.18.1/vendor/github.com/NVIDIA/nvidia-container-toolkit/pkg/nvcdi/driver-nvml.go#L49-L63">内嵌生成代码</a> 直接启用 IPC 发现。即使宿主机升级了 <code>nvidia-ctk</code>，已构建好的插件镜像仍使用自己的库。排查时应先确认实际版本和生成物，再判断参数是否生效。</p>
+<h2 id="6-下一次遇到同类故障，按什么顺序排查">6. 下一次遇到同类故障，按什么顺序排查</h2>
+<p><strong>第一步，找到失败的容器。</strong> 从请求 ID 找到当时处理请求的数据面和创建时间，再用历史调度事件、Pod UID、容器 ID 及节点日志关联 <code>spec.nodeName</code> 和实际 RuntimeClass。请求 ID 中的控制面实例名无法定位 GPU 宿主机。创建失败后 Pod 可能很快被清理，预热池 Pod 的调度时间也可能早于创建请求。</p>
+<p><strong>第二步，对照配置与运行时所见路径。</strong> 下列只读命令可用于采用 systemd 和常见 CDI 目录的 Linux 节点。首先核实实际搜索目录。目录不存在或当前用户无权读取时，保留相应错误信息。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 确认 socket 类型和监听状态</span></span><br><span class="line"><span class="built_in">stat</span> -L /run/nvidia-persistenced/socket</span><br><span class="line">ss -xl | grep -F <span class="string">&#x27;nvidia-persistenced/socket&#x27;</span></span><br><span class="line"></span><br><span class="line"><span class="comment"># 只找 socket 路径，避免误匹配同名可执行文件</span></span><br><span class="line">grep -rFl <span class="string">&#x27;nvidia-persistenced/socket&#x27;</span> /etc/cdi /var/run/cdi</span><br><span class="line"></span><br><span class="line"><span class="comment"># 文件类型与修改时间可以和生成日志相互核对</span></span><br><span class="line"><span class="built_in">ls</span> -l --full-time /etc/cdi /var/run/cdi</span><br><span class="line"></span><br><span class="line"><span class="comment"># 核对刷新服务最近一次生成的时间和结果</span></span><br><span class="line">systemctl show nvidia-cdi-refresh.service \</span><br><span class="line">  -p LoadState -p Result -p ExecMainExitTimestamp</span><br><span class="line">journalctl -u nvidia-cdi-refresh.service --no-pager -n 200 \</span><br><span class="line">  | grep -E <span class="string">&#x27;persistenced/socket|Finished|Failed&#x27;</span></span><br></pre></td></tr></table></figure>
+<p>如果留存了故障容器的 OCI 配置，可在本地只提取相关挂载，避免导出完整的环境变量、命令行和凭据。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">jq -r <span class="string">&#x27;.mounts[]?</span></span><br><span class="line"><span class="string">  | select((.source // &quot;&quot;) | endswith(&quot;/nvidia-persistenced/socket&quot;))</span></span><br><span class="line"><span class="string">  | [.source, .destination] | @tsv&#x27;</span> config.json</span><br></pre></td></tr></table></figure>
+<p>将 OCI 的 <code>source</code> 对应到 CDI 的 <code>hostPath</code>。如果两者不一致，检查设备插件、运行时包装脚本和 Hook 是否另行注入。即使当前登录终端能看到路径，也要核对故障时刻运行时的挂载命名空间和驱动根目录。历史配置已被清理时，应保留“无法确认”的结论。</p>
+<p><strong>第三步，验证改动是否真正解决问题。</strong> 在单个测试节点上保存原配置，比较变更前后的设备、库、Hook 和挂载清单。按原有隔离方式分别验证容器冷启动、最小 CUDA 运算和实际离屏渲染。使用 gVisor 或 MPS 的业务还要单独验证其对应路径。仅凭 <code>nvidia-smi</code> 能列出 GPU，无法判定 CUDA 运算和图形渲染可用。若驱动库缺失或共享能力回退，恢复原配置并由同一生成方重新生成。不要用普通空文件代替 Unix socket。</p>
+<p>判断这类故障时，先问三个问题。<strong>谁要求挂载这个路径？哪份配置把它带进了失败容器？创建当时，运行时能否打开它？</strong> 答案决定了应该恢复宿主机服务、更新设备规范，还是继续追查另一条运行时路径。</p>
+<script defer src="/js/path-figure.js"></script></article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/25/2026-12-25-gpu-sandbox-runtime/">https://roger-lv.github.io/2026/12/25/2026-12-25-gpu-sandbox-runtime/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/GPU/">GPU</a><a class="post-meta__tags" href="/tags/NVIDIA/">NVIDIA</a><a class="post-meta__tags" href="/tags/Kubernetes/">Kubernetes</a><a class="post-meta__tags" href="/tags/gVisor/">gVisor</a><a class="post-meta__tags" href="/tags/%E5%AE%B9%E5%99%A8%E8%BF%90%E8%A1%8C%E6%97%B6/">容器运行时</a><a class="post-meta__tags" href="/tags/CDI/">CDI</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/25/2026-12-25-go-http-redirect-upload/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">Go HTTP 重定向：上传时，POST 为何变成 GET？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/24/2026-12-24-gvisor-systrap-nvproxy/"><time class="post-index-label" datetime="2026-12-24T11:26:11.000Z">2026-12-24</time><span class="post-index-title">从 getpid() 到 GPU ioctl，读懂 gVisor 与 nvproxy</span></a></li><li><a class="post-index-row" href="/2024/09/28/2024-09-28-NVIDIA-device-plugin-for-Kubernetes%E5%8E%9F%E7%90%86%E5%88%86%E6%9E%90/"><time class="post-index-label" datetime="2024-09-27T16:00:00.000Z">2024-09-28</time><span class="post-index-title">NVIDIA device plugin for Kubernetes原理分析</span></a></li><li><a class="post-index-row" href="/2025/02/16/2025-02-16-k8s%E4%B8%AD%E9%80%9A%E8%BF%87pod%E8%8E%B7%E5%8F%96gpu%E4%BD%BF%E7%94%A8%E8%BF%9B%E7%A8%8B%E5%88%B0pod%E7%9A%84%E6%98%A0%E5%B0%84%E5%85%B3%E7%B3%BB%20-%20%E5%89%AF%E6%9C%AC/"><time class="post-index-label" datetime="2025-02-15T16:00:00.000Z">2025-02-16</time><span class="post-index-title">k8s中通过pod获取gpu使用进程到pod的映射关系</span></a></li><li><a class="post-index-row" href="/2026/07/31/2026-07-31-2026%E5%B9%B4%E6%98%BE%E5%8D%A1%E5%85%A8%E6%99%AF%E6%8C%87%E5%8D%97-%E4%BB%8E%E6%B8%B8%E6%88%8F%E5%A4%A9%E6%A2%AF%E5%9B%BE%E5%88%B0AI%E7%AE%97%E5%8A%9B%E5%B7%85%E5%B3%B0/"><time class="post-index-label" datetime="2026-07-30T16:00:00.000Z">2026-07-31</time><span class="post-index-title">2026年显卡全景指南：从游戏天梯图到AI算力巅峰</span></a></li><li><a class="post-index-row" href="/2026/08/24/2026-08-24-K8s-GPU%E5%A4%8D%E7%94%A8%E4%B8%8EHAMi%E5%BC%82%E6%9E%84%E6%9E%B6%E6%9E%84%E5%85%A8%E8%A7%A3/"><time class="post-index-label" datetime="2026-08-23T16:00:00.000Z">2026-08-24</time><span class="post-index-title">深入解析 K8s GPU 复用:从通用方案到 HAMi 异构架构全解</span></a></li><li><a class="post-index-row" href="/2026/10/15/2026-10-15-AI-Infra-%E5%85%A8%E6%99%AF%E5%A4%8D%E7%9B%98GPU-%E6%80%A7%E8%83%BD%E3%80%81%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83%E4%B8%8E%E8%B0%83%E5%BA%A6%E5%B1%82%E6%B7%B1%E5%BA%A6%E8%A7%A3%E6%9E%90/"><time class="post-index-label" datetime="2026-10-14T16:00:00.000Z">2026-10-15</time><span class="post-index-title">AI Infra 全景复盘:GPU 性能、分布式训练与调度层深度解析</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%BB%8E-HTTP-500-%E6%89%BE%E5%88%B0%E5%AE%B9%E5%99%A8%E5%90%AF%E5%8A%A8%E7%9A%84%E5%A4%B1%E8%B4%A5%E7%82%B9"><span class="toc-text">1. 从 HTTP 500 找到容器启动的失败点</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-Kubernetes-%E5%A6%82%E4%BD%95%E6%8A%8A%E4%B8%80%E5%BC%A0-GPU-%E4%BA%A4%E7%BB%99%E5%AE%B9%E5%99%A8"><span class="toc-text">2. Kubernetes 如何把一张 GPU 交给容器</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E9%A9%B1%E5%8A%A8%E3%80%81Toolkit-%E5%92%8C-CDI-%E5%90%84%E8%B4%9F%E8%B4%A3%E4%BB%80%E4%B9%88"><span class="toc-text">驱动、Toolkit 和 CDI 各负责什么</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%B8%A4%E6%9D%A1%E5%B8%B8%E8%A7%81%E7%9A%84-GPU-%E6%B3%A8%E5%85%A5%E8%B7%AF%E5%BE%84"><span class="toc-text">两条常见的 GPU 注入路径</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E4%B8%80%E4%B8%AA%E5%8F%AF%E9%80%89%E7%9A%84%E7%AE%A1%E7%90%86%E6%8E%A5%E5%8F%A3%EF%BC%8C%E5%A6%82%E4%BD%95%E5%8F%98%E6%88%90%E5%90%AF%E5%8A%A8%E4%BE%9D%E8%B5%96"><span class="toc-text">3. 一个可选的管理接口，如何变成启动依赖</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%B8%80%E6%AC%A1%E5%85%AC%E5%85%B1%E6%8C%82%E8%BD%BD%E4%BC%9A%E5%BD%B1%E5%93%8D%E5%93%AA%E4%BA%9B%E8%AE%BE%E5%A4%87"><span class="toc-text">一次公共挂载会影响哪些设备</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%B8%BA%E4%BB%80%E4%B9%88-gVisor-%E5%8F%AA%E6%8A%A5-JSON-%E4%B8%BA%E7%A9%BA"><span class="toc-text">为什么 gVisor 只报 JSON 为空</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E5%AF%B9%E7%85%A7%E8%8A%82%E7%82%B9%E4%B8%8A%EF%BC%8C%E8%B0%81%E7%94%9F%E6%88%90-CDI%EF%BC%8C%E8%B0%81%E5%AE%9E%E9%99%85%E4%BD%BF%E7%94%A8%E5%AE%83"><span class="toc-text">4. 对照节点上，谁生成 CDI，谁实际使用它</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E8%B0%81%E5%86%99%E5%85%A5%E4%BA%86%E6%96%87%E4%BB%B6%EF%BC%9F"><span class="toc-text">谁写入了文件？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#GPU-%E5%AE%B9%E5%99%A8%E5%AE%9E%E9%99%85%E7%94%A8%E4%BA%86%E5%93%AA%E6%9D%A1%E8%B7%AF%E5%BE%84%EF%BC%9F"><span class="toc-text">GPU 容器实际用了哪条路径？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E6%8E%92%E9%99%A4-socket-%E4%BC%9A%E5%BD%B1%E5%93%8D%E4%BB%80%E4%B9%88"><span class="toc-text">5. 排除 socket 会影响什么</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%8F%98%E6%9B%B4%E8%A6%81%E8%90%BD%E5%88%B0%E5%AE%9E%E9%99%85%E7%94%9F%E6%88%90%E6%96%B9"><span class="toc-text">变更要落到实际生成方</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E4%B8%8B%E4%B8%80%E6%AC%A1%E9%81%87%E5%88%B0%E5%90%8C%E7%B1%BB%E6%95%85%E9%9A%9C%EF%BC%8C%E6%8C%89%E4%BB%80%E4%B9%88%E9%A1%BA%E5%BA%8F%E6%8E%92%E6%9F%A5"><span class="toc-text">6. 下一次遇到同类故障，按什么顺序排查</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
