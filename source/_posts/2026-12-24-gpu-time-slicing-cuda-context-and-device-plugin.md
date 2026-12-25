@@ -22,9 +22,9 @@ GPU Time-Slicing（时间片共享）让多个任务轮流使用同一张 GPU �
 
 A 停止计算，B 有机会更早执行。只要 A 还持有场景、纹理和缓冲区，B 就用不上这部分容量。
 
-本文从两个进程出发，跟踪一次 CUDA Context（上下文）切换，再沿着 NVIDIA Device Plugin 的源码，看两个不同的设备 ID 如何指向同一张卡。最后用一个双 Pod 实验验证推断，再把计算任务换成真正的仿真场景。
+本文从两个进程出发，先看 Linux 怎样调度 CPU 线程，再跟踪 GPU 怎样切换 CUDA Context（上下文）。读完驱动和 NVIDIA Device Plugin 的源码后，我们用一个双 Pod 实验验证同卡共享，最后回到 Isaac Sim 的相机渲染场景。
 
-> **阅读范围**　假设 Linux 节点只有一张可用的整卡，使用经典 Kubernetes Device Plugin 接口，未开启 MIG、MPS 或其他计算分区机制。源码分别选用 NVIDIA 开源内核模块 `580.65.06`、Device Plugin `v0.17.4` 和 Kubernetes `v1.33.2`。版本用于定位代码。开头的故障、文中的时间顺序和显存数字都是教学示例，未经真机压测。
+> **阅读范围**　假设 Linux 节点只有一张可用的整卡，使用经典 Kubernetes Device Plugin 接口，未开启 MIG、MPS 或其他计算分区机制。源码分别选用 Linux `v6.12`、NVIDIA 开源内核模块 `580.65.06`、Device Plugin `v0.17.4` 和 Kubernetes `v1.33.2`。版本用于定位代码。开头的故障、文中的时间顺序和显存数字都是教学示例，未经真机压测。
 
 ## 1. 如果没有 Kubernetes，两份程序能共用一张卡吗？
 
@@ -70,7 +70,7 @@ flowchart TD
 
 ### 2.1 两个程序同时运行，GPU 怎样让它们都往前走？
 
-假设 A 和 B 各提交了一串计算任务。主机端发起一次异步 Kernel 调用之后，CPU 可以继续做别的事，GPU 可能还没开始执行这次调用。于是，两个进程可以同时处于运行状态，GPU 上却在交替执行它们的计算任务。
+假设 A 和 B 各提交了一串计算任务。两个进程的运行时间可以重叠，GPU 上的计算任务则可以交替执行。
 
 在本文的普通多进程 CUDA 模型下，同一个上下文中相互独立的 Kernel 有机会并发执行。来自不同上下文的 Kernel 通过分时调度轮流推进。以下只观察一条计算执行时间线，不把复制引擎、Vulkan 图形队列和视频引擎都算进去。
 
@@ -124,24 +124,119 @@ flowchart TD
 
 还有一个名字相近的 API，叫 [`cuCtxSetCurrent()`](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-driver-api/group__CUDA__CTX.html)。它给**调用它的 CPU 线程**绑定当前上下文，决定之后的驱动调用使用哪个环境。CPU 线程切换当前上下文，并不等于 GPU 会立刻抢占正在运行的任务。两个进程也无须互相调用这个 API 来让出 GPU。
 
-### 2.3 源码里能找到真正的时间片参数吗？
+### 2.3 Linux 把 CPU 从 A 切给 B，GPU 也要跟着切吗？
 
-可以。NVIDIA 开源内核模块把提交 GPU 命令的通道（Channel）组织成通道组（TSG，Time Slice Group）。调度器可以通过运行列表（Runlist）管理待调度的工作。应用看到的 CUDA Stream、CUDA Context 和驱动中的通道组位于不同层次，不能假设它们一一对应。
+**两个切换可以独立发生。** 把两个沙箱中负责提交计算的 CPU 线程分别称为 A、B。假设 A 通过 [CUDA 异步调用](https://docs.nvidia.com/cuda/archive/12.9.1/cuda-c-programming-guide/index.html#concurrent-execution-between-host-and-device) 提交了一次物理计算，接着阻塞等待网络消息。Linux 可以把这个 CPU 核分给已就绪的 B。此时 GPU 仍可能在算 A 提交的任务，甚至可能还没开始算。
 
-沿着 [`kernel_channel_group.c` 的 `kchangrpInit_IMPL`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group.c#L151-L185) 往下读，可以看到通道组初始化时先选择运行列表，再读取默认时间片。关键赋值如下，换行做了调整。
+```mermaid
+sequenceDiagram
+    participant A as 线程 A
+    participant L as Linux 调度器
+    participant B as 线程 B
+    participant G as GPU
+    A->>G: 通过驱动异步提交 A1
+    A->>L: 等待网络消息，进入阻塞
+    L->>B: 选中 B 使用这个 CPU 核
+    par CPU 继续工作
+        B->>B: 准备下一批输入
+    and GPU 独立推进
+        G->>G: 执行已提交的 A1
+    end
+    B->>G: 通过驱动提交 B1
+    G->>G: 到达切换点后执行 B1
+```
+
+图 4　为了看清两个调度器的区别，这里只画一个 CPU 核。B 获得 CPU 时，连 B1 的输入都还没准备好，GPU 自然无法跟着切到 B1。
+
+看一眼 [Linux v6.12 的 `__schedule()`](https://github.com/torvalds/linux/blob/v6.12/kernel/sched/core.c#L6641-L6694)。下面保留了选择任务与切换线程的两处调用，省略了锁和统计相关的代码。
 
 ```c
+next = pick_next_task(rq, prev, &rf);
+/* 中间代码省略。只有选中不同的任务才需要切换。 */
+if (likely(prev != next)) {
+    /* ... */
+    rq = context_switch(rq, prev, next, &rf);
+}
+```
+
+这里的 `rq` 是 CPU 的运行队列，`prev` 和 `next` 是 Linux 任务。即使 NVIDIA 驱动的一部分也运行在 Linux 内核里，这段代码选中的依然是要占用 CPU 的线程。顺着一次提交往下看，各层的分工就清楚了。
+
+| 组件 | 在这个例子中负责什么 |
+|---|---|
+| Linux CPU 调度器 | 决定 A 或 B 何时能在 CPU 上准备数据、调用驱动。限制 [`cpu.max`](https://docs.kernel.org/admin-guide/cgroup-v2.html) 可能让提交变慢，无法据此给 GPU 设定同等比例的配额。 |
+| NVIDIA 用户态与内核态驱动 | 用户态驱动将 CUDA 流映射到设备工作队列。内核态驱动管理通道、通道组和调度参数，并与设备侧通信。 |
+| GPU 管理固件 | 在采用 [GSP 固件](https://download.nvidia.com/XFree86/Linux-x86_64/580.65.06/README/gsp.html) 的平台，GPU 上的系统处理器（GPU System Processor）承担部分初始化和资源管理。 |
+| GPU 调度硬件和执行引擎 | 调度硬件从已就绪的工作中进行选择，执行引擎推进计算，需要时配合完成抢占和恢复。 |
+
+### 2.4 Channel、TSG、Runlist 如何配合？
+
+图 1 把每个进程的提交路径简化成了一条队列。现在把 A 的路径展开。假设驱动为 A 准备了通道 7 和 8，为 B 准备了通道 12。
+
+- **Channel（通道）回答“去哪里取命令”。** 应用把工作提交到 CUDA Stream，驱动再映射到设备队列。以一种常见的提交方式为例，命令放入缓冲区，通道的 GPFIFO 队列条目记录去哪里取这批命令、要取多长。
+- **TSG（Time Slice Group，时间片组）回答“哪些通道共用一份时间”。** 假设通道 7 和 8 属于同一个 TSG，它们就共同消耗 A 组本轮的时间片。
+- **Runlist（运行列表）回答“这个引擎可以调度哪些组和通道”。** 其中列出组头和通道条目。提交新计算时，通常只需向已有通道追加工作，无须为每次 Kernel 调用重建列表。
+
+```mermaid
+flowchart TD
+    subgraph Setup["建立调度关系"]
+        D["驱动创建通道并分组"] --> A["TSG A，含两个通道"]
+        D --> B["TSG B，含一个通道"]
+        A --> R["同一个 Runlist"]
+        B --> R
+    end
+    subgraph Submit["应用持续提交工作"]
+        U["进程 A"] --> QA["通道 7 和 8 的命令队列"]
+        V["进程 B"] --> QB["通道 12 的命令队列"]
+    end
+    R -->|候选组与时间片配置| H["GPU 调度与取命令"]
+    QA -->|有待执行的命令| H
+    QB -->|有待执行的命令| H
+    H --> E["执行引擎"]
+```
+
+图 5　Runlist 给出可参与调度的组，通道队列提供待执行的命令。CUDA Stream、CUDA Context、TSG 与 Pod 之间没有固定的一一对应关系。
+
+**GPU 怎样知道哪些通道属于 A 组？** NVIDIA 公开了 [Ampere GA100 的 Runlist 条目格式](https://github.com/NVIDIA/open-gpu-doc/blob/master/manuals/ampere/ga100/dev_ram.ref.txt#L692-L726)。以此为例，把图 5 的关系写成一张简化的表，按条目顺序往下读。
+
+| 位置 | 条目 | 硬件从中读到什么 |
+|---|---|---|
+| 0 | TSG A 组头 | `TSG_LENGTH = 2`，后面两个通道属于 A，组头还带有时间片参数 |
+| 1 | 通道 7 | 属于 A 组 |
+| 2 | 通道 8 | A 组的第二个通道，到此结束 |
+| 3 | TSG B 组头 | `TSG_LENGTH = 1`，后面一个通道属于 B |
+| 4 | 通道 12 | 属于 B 组 |
+
+假设 GPU 正在执行通道 7 上的计算，通道 8 和 12 也有工作。A 组的时间片用完后，即使通道 8 还有命令，它也不会因此单独获得一个新时间片。若设备接下来选中 B 组，就可以在完成必要的状态切换后，从通道 12 取命令。等再次轮到 A 组，设备才继续推进这组的工作。
+
+**`TSG_LENGTH` 让硬件知道接下来要读几个通道条目。** 在 GA100 的格式中，单次时间片的长度由组头里的 `TIMESLICE_TIMEOUT` 和 `TIMESLICE_SCALE` 决定。A 组有两个通道，推不出它能拿到 B 组两倍的计算时间。
+
+> **读硬件手册时留意两个细节。** 这份手册中的 [Host](https://github.com/NVIDIA/open-gpu-doc/blob/master/manuals/ampere/ga100/dev_ram.ref.txt#L54-L60) 指 GPU 内部负责取命令的硬件模块。在 [Blackwell GB202 的公开寄存器定义](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/common/inc/swref/published/blackwell/gb202/dev_runlist.h#L74-L86) 中，也能看到按 TSG 和按 Runlist 抢占的两种类型。这些字段不足以确定 RTX 5090 的默认时间片或实际轮转顺序。
+
+### 2.5 沿着驱动源码验证，时间片到底设在哪里？
+
+在 NVIDIA 开源驱动 `580.65.06` 中，可以分别追踪**通道组的建立**和**后续命令的提交**。先顺着图 5 中建立调度关系的过程看。
+
+**第一步，初始化 TSG。** [`kchangrpInit_IMPL`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group.c#L151-L185) 根据引擎类型选取初始 Runlist，分配组 ID，读取默认时间片，并创建用于保存成员通道的列表。下面保留了其中两条赋值语句。
+
+```c
+pKernelChannelGroup->runlistId = kfifoGetDefaultRunlist_HAL(
+    pGpu, pKernelFifo, pKernelChannelGroup->engineType);
+/* ... */
 pKernelChannelGroup->timesliceUs =
     kfifoChannelGroupGetDefaultTimeslice_HAL(pKernelFifo);
 ```
 
-`Us` 表示微秒。继续跟到 [`kernel_fifo.c` 的 `kfifoChannelGroupSetTimeslice_IMPL`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/nvidia/src/kernel/gpu/fifo/kernel_fifo.c#L1668-L1705)，可以看到三个动作。
+`timesliceUs` 以微秒为单位，保存在组对象上。接下来的 [`kfifoChannelGroupSetTimeslice_IMPL`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/nvidia/src/kernel/gpu/fifo/kernel_fifo.c#L1668-L1705) 检查最小值，记录参数，然后调用 `kfifoChannelGroupSetTimesliceSched`。
 
-1. 检查请求的时间片是否小于运行列表允许的最小值。
-2. 把该值记入通道组的 `timesliceUs` 字段。
-3. 调用 `kfifoChannelGroupSetTimesliceSched`，把参数交给后续调度逻辑。
+这里值得多追一层。在这个版本的开源模块中，[宏定义](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/nvidia/generated/g_kernel_fifo_nvoc.h#L1066-L1073) 指向的[内联函数](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/nvidia/generated/g_kernel_fifo_nvoc.h#L1797-L1799) 直接返回 `NV_OK`。到这里能确认驱动已经记录了参数。若想看**显式修改时间片**时的设备通信，要另看 [`kchangrpapiCtrlCmdSetTimeslice_IMPL`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group_api.c#L1320-L1356)。在 GSP 客户端分支中，驱动通过 `NV_RM_RPC_CONTROL` 向固件发起远程过程调用（RPC），成功后更新本地记录。
 
-这段代码能说明驱动在哪里处理时间片参数。至于 GPU 何时选择 B、何时完成状态保存，还涉及固件和硬件。接下来追踪插件的 `replicas`，看看这个值最终传到了哪里。
+**第二步，把 Channel 加入组。** [`kernel_channel.c`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/nvidia/src/kernel/gpu/fifo/kernel_channel.c#L870-L889) 调用 [`kchangrpAddChannel_IMPL`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group.c#L537-L579)。如果通道已绑定 Runlist，驱动会检查它与组的 `runlistId` 是否一致。检查通过后，`kfifoChannelListAppend` 把通道加入 `pChanList`。驱动随即递增 `chanCount`。
+
+**第三步，让这组通道参与调度。** [`kchangrpapiCtrlCmdGpFifoSchedule_IMPL`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/nvidia/src/kernel/gpu/fifo/kernel_channel_group_api.c#L1103-L1205) 遍历组中通道，检查能否调度及 Runlist 是否一致，再为尚未绑定的通道补上同一个 `runlistId`。在 GSP 客户端路径下，组调度请求随后通过 RPC 发往设备侧。组被允许参与调度后，具体哪一刻轮到它，要看设备当时的执行状态。
+
+**最后看一次普通提交。** 图 5 中持续提交工作的部分，可以对照 NVIDIA 开源的 `nvidia-push` 实现。[`FillGpEntry`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/common/unix/nvidia-push/src/nvidia-push.c#L203-L218) 把命令缓冲区的地址与长度编码到条目中，[`nvWriteGpEntry`](https://github.com/NVIDIA/open-gpu-kernel-modules/blob/580.65.06/src/common/unix/nvidia-push/src/nvidia-push.c#L382-L424) 写入队列并通知设备。这里用公开实现说明队列如何更新，具体 CUDA 版本的内部调用路径可能不同。
+
+现在已经看到两个独立的量，`chanCount` 记录组内通道数，`timesliceUs` 记录组的时间片参数。Kubernetes 配置里的 `replicas: 4` 又是在数什么？
 
 ## 3. Kubernetes 怎样让一张卡分给四个容器？
 
@@ -199,7 +294,7 @@ sequenceDiagram
     K->>R: 携带设备配置创建容器
 ```
 
-图 4　调度器选择节点，节点上的 kubelet 选择设备 ID，插件把这个 ID 解释成容器运行时能使用的设备信息。应用每次提交 Kernel 时都无须重新走一遍这个流程。
+图 6　调度器选择节点，节点上的 kubelet 选择设备 ID，插件把这个 ID 解释成容器运行时能使用的设备信息。应用每次提交 Kernel 时都无须重新走一遍这个流程。
 
 沿着这张图看 [Kubernetes Device Plugin 接口](https://kubernetes.io/docs/concepts/extend-kubernetes/compute-storage-net/device-plugins/)，最值得追的是两个方向相反的操作。**上报时把一个物理 ID 展开，分配时再把逻辑 ID 还原。**
 
@@ -217,7 +312,7 @@ for i := 0; i < replicas; i++ {
 }
 ```
 
-这里拷贝的是一个 Go 结构体。循环里没有申请显存，也没有调用上一节的驱动函数设置时间片。打开 [`devices.go` 的 `NewAnnotatedID`](https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.4/internal/rm/devices.go#L241-L266)，可以看到真正的 ID 格式。
+这里拷贝的是一个 Go 结构体。`replicas` 控制循环次数，既不创建 TSG，也不改写 `timesliceUs`。打开 [`devices.go` 的 `NewAnnotatedID`](https://github.com/NVIDIA/k8s-device-plugin/blob/v0.17.4/internal/rm/devices.go#L241-L266)，可以看到真正的 ID 格式。
 
 ```go
 return AnnotatedID(fmt.Sprintf("%s::%d", id, replica))
@@ -271,7 +366,7 @@ pie showData
     "尚未分配" : 6
 ```
 
-图 5　还有两个共享名额空闲，整卡可用显存只剩 6 GB。即使 GPU 此刻完全空闲，B 这笔需要 8 GB 可用显存的分配仍可能失败。
+图 7　还有两个共享名额空闲，整卡可用显存只剩 6 GB。即使 GPU 此刻完全空闲，B 这笔需要 8 GB 可用显存的分配仍可能失败。
 
 显存问题可以拆成三问。
 
@@ -350,7 +445,7 @@ spec:
               print("hold_end", time.time(), "value", y[0, 0].item())
 ```
 
-`torch.cuda.synchronize()` 让 CPU 等已提交的 CUDA 工作完成。休眠前的同步很关键，否则 CPU 虽然睡着了，GPU 可能还在执行积压任务。程序最后还会读取 `y`，以便明确看到休眠期间张量仍然有效。
+对照图 4，单独调用 `time.sleep(20)` 只能说明主机线程睡着了。这里在每轮乘法后调用 `torch.cuda.synchronize()`，确保记录 `hold_start` 时该进程先前提交的计算已经完成。醒来后程序还会读取 `y`，可以确认张量在休眠期间一直有效。
 
 ### 5.3 一边看 GPU，一边看 Pod 日志
 
@@ -415,7 +510,7 @@ flowchart TD
     V -.-> B
 ```
 
-图 6　实线突出应用和驱动请求，虚线表示数据挂载或监控。图中省去了返回观测和设备初始化的细节。第 3 节的插件在容器启动时完成设备分配，运行时的 GPU 请求不经过它。
+图 8　实线突出应用和驱动请求，虚线表示数据挂载或监控。图中省去了返回观测和设备初始化的细节。第 3 节的插件在容器启动时完成设备分配，运行时的 GPU 请求不经过它。
 
 这里有两种不同的隔离。**gVisor 的 Sentry 在用户态实现应用所需的内核接口，nvproxy 校验和转发支持的 NVIDIA 设备请求。** 两个沙箱各有自己的应用内核，但最终仍依赖同一个宿主机 NVIDIA 驱动和物理设备。若需求明确要求独立的 Linux 客户机内核，或要求一方引发整卡复位时另一方继续运行，这套组合无法单独满足。
 
