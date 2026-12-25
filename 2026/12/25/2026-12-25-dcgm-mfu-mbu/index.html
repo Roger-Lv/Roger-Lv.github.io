@@ -1,0 +1,377 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>一张 H100 怎么算出了 11.2 TB/s？从 DCGM 看懂 MFU 和 MBU | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="一张 H100 SXM 每秒生成 800 个 token，按权重大小估算的带宽却超过峰值三倍。用 7B 模型和三张交互图，拆开权重复用、KV Cache 读取和算力利用率。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="一张 H100 怎么算出了 11.2 TB&#x2F;s？从 DCGM 看懂 MFU 和 MBU">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/25/2026-12-25-dcgm-mfu-mbu/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="一张 H100 SXM 每秒生成 800 个 token，按权重大小估算的带宽却超过峰值三倍。用 7B 模型和三张交互图，拆开权重复用、KV Cache 读取和算力利用率。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-25T09:14:12.000Z">
+<meta property="article:modified_time" content="2026-12-25T09:18:25.078Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="GPU">
+<meta property="article:tag" content="NVIDIA">
+<meta property="article:tag" content="KV Cache">
+<meta property="article:tag" content="大模型推理">
+<meta property="article:tag" content="DCGM">
+<meta property="article:tag" content="MFU">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "一张 H100 怎么算出了 11.2 TB/s？从 DCGM 看懂 MFU 和 MBU",
+  "url": "https://roger-lv.github.io/2026/12/25/2026-12-25-dcgm-mfu-mbu/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-25T09:14:12.000Z",
+  "dateModified": "2026-12-25T09:18:25.078Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/25/2026-12-25-dcgm-mfu-mbu/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '一张 H100 怎么算出了 11.2 TB/s？从 DCGM 看懂 MFU 和 MBU',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/posts/stack-table.css"><link rel="stylesheet" href="/css/posts/gpu-readings.css"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">427</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">558</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">一张 H100 怎么算出了 11.2 TB/s？从 DCGM 看懂 MFU 和 MBU</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-phrase">一张 H100 怎么算出了 11.2 TB/s？</span><span class="title-phrase">从 DCGM 看懂 MFU 和 MBU</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-25T09:14:12.000Z" title="Published 2026-12-25 17:14:12">2026-12-25</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>假设你在给推理服务做监控。单张 H100 SXM 跑一个 7B 稠密模型，权重用 BF16 存，大小约 14 GB。服务每秒生成 800 个 token。想知道用了多少显存带宽，顺手把两个数相乘，得到 <strong>11.2 TB/s</strong>。</p>
+<p>翻一下 <a target="_blank" rel="noopener" href="https://www.nvidia.com/en-us/data-center/h100/">H100 的规格表</a>，这张卡的显存峰值带宽只有 3.35 TB/s。再看监控，GPU Util 接近 100%，DRAM Active 在 70% 左右。三个数看起来对不上。</p>
+<p>问题出在“每秒 800 个 token”里。服务每秒做了多少次前向计算？每次为几条请求生成了 token？把这两个数拆开，就能解释那条高达硬件峰值 3.34 倍的曲线。</p>
+<p>下文用同一个 7B 模型做推演。吞吐、耗时和监控读数都是为方便复算设定的示例值，硬件峰值取 H100 SXM 80 GB 的公开规格。GB、TB 用十进制，KiB、MiB 用二进制。</p>
+<h2 id="800-个-token，权重读了多少遍">800 个 token，权重读了多少遍</h2>
+<p>看一段稳定的解码（Decode）过程。引擎每次把 8 条请求组成一批，跑一次前向计算，每条请求各生成一个 token。每步耗时 10 ms，一秒跑 100 步，整批吞吐正好是 800 tokens/s。对其中任意一个用户来说，生成速度仍是每秒 100 个 token。</p>
+<p>看模型里的一层线性变换，就能知道批处理省在哪里。只处理一条请求时，输入是一个向量。把 8 条请求放在一起，输入就变成有 8 行的矩阵。GPU 把一块权重从显存搬进来，可以用它算完这 8 行对应的结果，再去读下一块权重。</p>
+<p>按每步完整读取一遍权重、批内充分复用来算，每秒的权重读取量是 <strong>14 GB × 100 步 = 1.4 TB</strong>。开头的算法给每条请求都算了一整份权重，多算了 7 份。实际硬件究竟读了几遍，还要看算子实现和缓存命中情况。</p>
+<p>这也解释了为什么把请求攒成一批，可以显著提高机器的总吞吐，而单个用户看到的出字速度可能原地不动。</p>
+<h2 id="上下文越长，第二笔开销越大">上下文越长，第二笔开销越大</h2>
+<p>解码时，新 token 还要和历史 token 做注意力计算。引擎把各层已经算好的 Key 和 Value 存进 KV Cache。假设这 8 条请求没有共享前缀，每条历史都得单独读。</p>
+<p>给这个 7B 模型指定一组配置。共 32 层，使用分组查询注意力（GQA），每层有 8 个 KV 头，每个头 128 维，KV 也用 BF16。一个历史 token 在所有层合计留下 128 KiB 的数据。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">2（K 和 V）× 32 层 × 8 个 KV 头 × 128 维 × 2 字节 = 128 KiB</span><br></pre></td></tr></table></figure>
+<p>每条请求有 4,096 个历史 token 时，一条要读 512 MiB，8 条合计 4 GiB，约 4.295 GB。加上 14 GB 权重，每步的模型读取量约为 <strong>18.295 GB</strong>。这里用的是这一步注意力实际覆盖的历史长度，显存池里预留给未来请求的空块不计入。<a target="_blank" rel="noopener" href="https://jax-ml.github.io/scaling-book/inference/">Transformer 推理中的权重复用与 KV Cache 计算</a></p>
+<p>Databricks 在<a target="_blank" rel="noopener" href="https://www.databricks.com/blog/llm-inference-performance-engineering-best-practices">大模型推理性能分析</a>中把模型所需带宽占硬件峰值带宽的比例称为 MBU（Model Bandwidth Utilization）。对这个单卡、每条请求每步生成一个 token 的例子，可以写成</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">每步模型读取量 ≈ 权重字节数 + 每个历史 token 的 KV 字节数 × 各请求历史长度之和</span><br><span class="line">MBU ≈ 每步模型读取量 ÷ 每步耗时 ÷ 显存峰值带宽</span><br><span class="line">    ≈ 18.295 GB ÷ 0.010 s ÷ 3,350 GB/s</span><br><span class="line">    ≈ 54.6%</span><br></pre></td></tr></table></figure>
+<p>换个读法更直观。以峰值带宽读完这批数据，理想情况下需要 5.46 ms。实际一步花了 10 ms，两者相除也是 54.6%。余下的 4.54 ms 不能直接归给某一项开销，计算和访存可以重叠，实际带宽也会波动。</p>
+<table class="stack-table"><thead>
+<tr>
+<th style="text-align:right">每步请求数</th>
+<th style="text-align:right">每条历史长度</th>
+<th style="text-align:right">每步耗时</th>
+<th style="text-align:right">每步模型读取量</th>
+<th style="text-align:right">整批吞吐</th>
+<th style="text-align:right">MBU</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="每步请求数" style="text-align:right">1</td>
+<td data-label="每条历史长度" style="text-align:right">4,096</td>
+<td data-label="每步耗时" style="text-align:right">10 ms</td>
+<td data-label="每步模型读取量" style="text-align:right">14.537 GB</td>
+<td data-label="整批吞吐" style="text-align:right">100 tokens/s</td>
+<td data-label="MBU" style="text-align:right">43.4%</td>
+</tr>
+<tr>
+<td data-label="每步请求数" style="text-align:right">8</td>
+<td data-label="每条历史长度" style="text-align:right">4,096</td>
+<td data-label="每步耗时" style="text-align:right">10 ms</td>
+<td data-label="每步模型读取量" style="text-align:right">18.295 GB</td>
+<td data-label="整批吞吐" style="text-align:right">800 tokens/s</td>
+<td data-label="MBU" style="text-align:right">54.6%</td>
+</tr>
+<tr>
+<td data-label="每步请求数" style="text-align:right">8</td>
+<td data-label="每条历史长度" style="text-align:right">4,096</td>
+<td data-label="每步耗时" style="text-align:right">20 ms</td>
+<td data-label="每步模型读取量" style="text-align:right">18.295 GB</td>
+<td data-label="整批吞吐" style="text-align:right">400 tokens/s</td>
+<td data-label="MBU" style="text-align:right">27.3%</td>
+</tr>
+<tr>
+<td data-label="每步请求数" style="text-align:right">8</td>
+<td data-label="每条历史长度" style="text-align:right">32,768</td>
+<td data-label="每步耗时" style="text-align:right">25 ms</td>
+<td data-label="每步模型读取量" style="text-align:right">48.360 GB</td>
+<td data-label="整批吞吐" style="text-align:right">320 tokens/s</td>
+<td data-label="MBU" style="text-align:right">57.7%</td>
+</tr>
+</tbody></table>
+<p>最后一行最值得看。上下文从 4K 增加到 32K，MBU 从 54.6% 提高到 57.7%，每秒生成的 token 却从 800 降到了 320。现在每步光是读 KV 就要 34.36 GB，超过权重的两倍。<strong>带宽用得更充分，每个 token 也变得更贵了。</strong></p>
+<p>还可以算出一个有用的分界点。8 条等长请求下，每条历史达到约 13,350 个 token，读 KV 和读权重的字节数就差不多了。假如只把权重从 BF16 压到 8 位，忽略量化元数据，4K 时每步能省约 38% 的读取量，32K 时只能省约 14%。如果服务以长对话为主，可以再测一组降低 KV 精度的实验。这两个百分比描述的是字节节省量，实际延迟收益还要测。</p>
+<p><a href="#decode-mbu">打开交互式 MBU 计算器</a>，调整批量、历史长度和每步耗时，复算上表。</p><gpu-metrics id="decode-mbu" tabindex="-1">单卡解码 · 8 条请求，4K 历史，10 ms 一步，MBU 约 54.6%。</gpu-metrics>
+<h2 id="DRAM-Active-有-70-，为什么-MBU-只有-54-6">DRAM Active 有 70%，为什么 MBU 只有 54.6%</h2>
+<p>NVIDIA 的 Data Center GPU Manager（DCGM）可以在节点上采集 GPU 的硬件活动。经由 DCGM Exporter，Prometheus 能持续抓取这些数据。排查开头的曲线时，先区分三个量。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>量</th>
+<th>分子来自哪里</th>
+<th>这个例子里能知道什么</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="量">DRAM Active</td>
+<td data-label="分子来自哪里">显存接口收发数据的活跃周期</td>
+<td data-label="这个例子里能知道什么">假设采样值为 70%</td>
+</tr>
+<tr>
+<td data-label="量">实际 HBM 带宽</td>
+<td data-label="分子来自哪里">高带宽显存（HBM）实际读写的字节数</td>
+<td data-label="这个例子里能知道什么">需要读取硬件字节计数器</td>
+</tr>
+<tr>
+<td data-label="量">MBU</td>
+<td data-label="分子来自哪里">约定的模型必要搬运量</td>
+<td data-label="这个例子里能知道什么">由模型配置、批次和耗时估出 54.6%</td>
+</tr>
+</tbody></table>
+<p><a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/dcgm/latest/learn/modules/profiling.html">DCGM 的 1005 号字段</a>记录显存接口活跃程度，常见字段名为 <code>DCGM_FI_PROF_DRAM_ACTIVE</code>，新版也叫 <code>DCGM_FI_PROF_DRAM_UTIL_RATIO</code>。它可以帮助判断显存接口忙不忙。只凭这个比例，无法知道其中多少流量来自权重、多少来自 KV，又有多少是中间结果的读写。</p>
+<p>举个例子，两个相邻算子分别执行时，前一个可能把中间张量写回显存，后一个再读回来。融合两个算子，有机会省掉这次往返。模型权重、上下文和输出 token 数都没变，硬件搬运的字节却少了。于是完全可能看到 DRAM Active 下降、每步耗时缩短、MBU 上升。</p>
+<p>如果怀疑有这类多余流量，可以挑一小段稳定解码，测量所选范围内的 <code>dram__bytes_read.sum</code> 和 <code>dram__bytes_write.sum</code>，求和后除以同一范围的实际耗时。再按每步或每个输出 token 比较优化前后的读写量。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cupti/main/main.html">NVIDIA CUPTI 的字节计数器</a></p>
+<p><strong>只靠 DCGM，适合画 DRAM Active 的趋势线。</strong> 把它乘以标称带宽，至多得到需要实测校准的硬件带宽估计。拿 70% 减去 54.6% 就宣布浪费了 15.4 个百分点，缺少依据。</p>
+<h2 id="GPU-Util-接近-100-，又有多少算力在工作">GPU Util 接近 100%，又有多少算力在工作</h2>
+<p>在 CUDA 计算任务中，GPU Util 统计采样窗口内至少有一个 kernel 在执行的时间占比。假设一张简化的 GPU 有 8 个流式多处理器（SM）。一个小的核函数（kernel）在整个采样窗口里只用到 2 个 SM。另一个 kernel 能铺满 8 个 SM，但只跑了四分之一的时间。两者的 SM Active 都是 25%，GPU Util 却分别是 100% 和 25%。</p>
+<p>前一种情况值得看线程块数量够不够，后一种情况值得找两次 kernel 之间的空档。一个平均数对应了两个完全不同的排查方向。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/deploy/nvidia-smi/index.html">nvidia-smi 对 GPU Util 的定义</a> · <a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/dcgm/latest/dcgm-api/dcgm-api-field-ids.html">DCGM 硬件计数器定义</a></p>
+<p>再放大到一个 SM。CUDA 把同一线程块中的线程按 32 个一组组织成 Warp。一个 Warp 发出显存读取后，可以留在 SM 上等结果，调度器则去寻找其他已经就绪的 Warp。这个区别决定了如何理解下面三个数。</p>
+<ul>
+<li><strong>SM Active</strong> 统计有至少一个 Warp 驻留的 SM 周期占比，再对所有 SM 取平均。等待数据也能计入。</li>
+<li><strong>SM Occupancy</strong> 看驻留的 Warp 数相对于硬件上限有多少。假设每个 SM 都一直驻留 16 个 Warp，上限为 64，SM Active 可以是 100%，Occupancy 则是 25%。</li>
+<li><strong>Tensor Active</strong> 看矩阵计算管线的活跃程度。它已经包含空闲 SM 和空闲周期的影响。再乘一次 SM Active 会重复扣减。</li>
+</ul>
+<p><a href="#sm-activity-lab">GPU Util 与 SM Active 交互图</a>　切换“少量线程块”和“间歇提交”，看看相同的 25% SM Active 怎样分布在不同的时间和 SM 上。再拖动 Warp 滑块，观察哪一项指标跟着改变。</p><gpu-metrics id="sm-activity-lab" tabindex="-1">SM 活动 · 2 个 SM 全程活跃，或 8 个 SM 活跃四分之一时长，SM Active 都是 25%。</gpu-metrics>
+<p>如果 Warp 驻留得很多，计算管线却不忙，可以用 Nsight Compute 的 Scheduler Statistics 查看有多少 Warp 已经就绪、多少真正发射了指令。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html">CUDA 线程组织</a> · <a target="_blank" rel="noopener" href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html">Nsight Compute 调度器统计</a></p>
+<p>在已启用 DCGM 的节点上，可以先查 GPU 0 支持的计数器组，再采集 SM Active、SM Occupancy、Tensor Active、DRAM Active 和 SM 时钟。单卡排查时，把这几列和同一时间段的引擎日志放在一起看。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">dcgmi profile -l -i 0</span><br><span class="line">dcgmi dmon -i 0 -e 1002,1003,1004,1005,100</span><br></pre></td></tr></table></figure>
+<p>如果某些计数器需要轮流采样，就别把两列数据当成同一个瞬间的精确读数。秒级采样也无法单独还原一次 10 ms 的解码，适合比对稳定运行的一段时间。<a target="_blank" rel="noopener" href="https://docs.nvidia.com/datacenter/dcgm/latest/user-guide/feature-overview.html#profiling-metrics">DCGM 采样与计数器复用</a></p>
+<h2 id="用同一个模型算一次-MFU">用同一个模型算一次 MFU</h2>
+<p><a target="_blank" rel="noopener" href="https://arxiv.org/pdf/2204.02311#page=66">PaLM 论文附录 B</a>给出了模型算力利用率 MFU（Model FLOPs Utilization）的计算方法。分子只计模型完成有效工作所需的浮点运算，分母用同一段时间内参与任务的全部 GPU 能提供的峰值算力。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">MFU = 每个 token 的模型 FLOPs × 全局有效 tokens/s ÷ 所有参与 GPU 的峰值 FLOP/s 之和</span><br></pre></td></tr></table></figure>
+<p>对参数量为 N 的稠密 Transformer，先只算参数矩阵乘法。一次乘加算两次浮点运算，前向约为 2N，反向计算输入梯度和权重梯度再花约 4N，训练合计约 6N。长上下文要另加注意力计算，MoE 要按实际经过的层和专家计算。</p>
+<p>沿用 7B 模型，H100 SXM 的 BF16 稠密峰值取 <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/2605.20799#page=6">989.4 TFLOP/s</a>。只算参数矩阵乘法，得到以下三个估计值。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>场景</th>
+<th style="text-align:right">每个 token 的计算量</th>
+<th style="text-align:right">全局吞吐</th>
+<th style="text-align:right">模型有效算力</th>
+<th style="text-align:right">MFU</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="场景">单卡解码，1 条请求</td>
+<td data-label="每个 token 的计算量" style="text-align:right">14 GFLOPs</td>
+<td data-label="全局吞吐" style="text-align:right">100 tokens/s</td>
+<td data-label="模型有效算力" style="text-align:right">1.4 TFLOP/s</td>
+<td data-label="MFU" style="text-align:right">0.14%</td>
+</tr>
+<tr>
+<td data-label="场景">单卡解码，8 条请求</td>
+<td data-label="每个 token 的计算量" style="text-align:right">14 GFLOPs</td>
+<td data-label="全局吞吐" style="text-align:right">800 tokens/s</td>
+<td data-label="模型有效算力" style="text-align:right">11.2 TFLOP/s</td>
+<td data-label="MFU" style="text-align:right">1.13%</td>
+</tr>
+<tr>
+<td data-label="场景">8 卡训练</td>
+<td data-label="每个 token 的计算量" style="text-align:right">42 GFLOPs</td>
+<td data-label="全局吞吐" style="text-align:right">80,000 tokens/s</td>
+<td data-label="模型有效算力" style="text-align:right">3,360 TFLOP/s</td>
+<td data-label="MFU" style="text-align:right">42.45%</td>
+</tr>
+</tbody></table>
+<p>开头的 11.2 又出现了，这次单位是 <strong>TFLOP/s</strong>。8 条请求共享同一份权重，每条请求仍要用自己的输入做乘加。所以计算量可以乘以 800，权重读取量却只能按每秒 100 步来估。</p>
+<h2 id="没有训练日志时，DCGM-能估到哪一步">没有训练日志时，DCGM 能估到哪一步</h2>
+<p>集群管理员通常能看到 GPU 指标，却拿不到每个模型的结构和有效 token 数。对于以 Tensor Core 矩阵计算为主的任务，可以按 <a target="_blank" rel="noopener" href="https://developer.nvidia.com/blog/measure-gpu-compute-efficiency-at-scale-with-nvidia-tensor-flop-utilization">NVIDIA 的 TFU（Tensor FLOP Utilization）方法</a>估算 Tensor Core 吞吐相对峰值的比例。管线活跃度按周期统计，降频后每秒能执行的周期变少，所以还要看实际频率。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">单个采样点的 TFU = Tensor Active × min(SM 实际频率 ÷ 参考频率, 1)</span><br><span class="line">H100 SXM 示例     = 50% × 1,650 MHz ÷ 1,830 MHz ≈ 45.08%</span><br></pre></td></tr></table></figure>
+<p>1,830 MHz 是这组 H100 峰值算力对应的参考频率。按 GPU 和时间对齐样本，先逐点计算，再对同一任务的所有卡和整个观测窗口求平均。真实空闲要保留，采集缺失要单独标记。Exporter 版本不同，SM 频率可能用 MHz 或 Hz，分子分母的单位要一致。</p>
+<p>假设 8 卡训练开启激活重计算后，Tensor Active 和频率保持不变，全局有效吞吐从 80,000 降到 60,000 tokens/s。TFU 仍是 45.08%，MFU 却从 42.45% 降到 31.84%。为了省显存而重做的前向乘法让 Tensor Core 保持忙碌，这部分乘法不会增加有效 token 数。</p>
+<p><a href="#mfu-tfu-lab">MFU 与 TFU 交互图</a>　在“8 卡训练”和“8 卡训练＋重计算”之间切换，先看吞吐量变化对 MFU 的影响。再单独调低 SM 频率，看看 TFU 会怎么变。三个滑块可独立调节，用于演示计算公式。</p><gpu-metrics id="mfu-tfu-lab" tabindex="-1">8 卡训练 · 重计算使示例 MFU 从 42.45% 降到 31.84%，TFU 保持 45.08%。</gpu-metrics>
+<p>在 <a target="_blank" rel="noopener" href="https://arxiv.org/pdf/2605.20799#page=7">608 个 H100 训练任务的研究</a>中，应用上报的 MFU 和硬件估算的 TFU 均值分别为 25.1% 和 25.0%，逐任务平均绝对差却有 6.2 个百分点。研究者顺着差距排查，还找出了部分模型 FLOPs 统计错误。平台可以借 TFU 发现值得复查的任务，给单个任务下结论时还要核对应用的计数方式。</p>
+<h2 id="给推理引擎补三个数">给推理引擎补三个数</h2>
+<p>回到那张带宽图。GPU 监控已经有了，解码引擎只要再记录每步耗时、参与的请求数、这些请求参与注意力的历史长度之和，就能复算本文的单卡例子。下面这段 Python 只依赖标准库，输入每一步的耗时和各条请求的历史长度。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br></pre></td><td class="code"><pre><span class="line">WEIGHTS = <span class="number">7_000_000_000</span> * <span class="number">2</span></span><br><span class="line">KV_PER_TOKEN = <span class="number">2</span> * <span class="number">32</span> * <span class="number">8</span> * <span class="number">128</span> * <span class="number">2</span></span><br><span class="line">PEAK_BW = <span class="number">3.35e12</span></span><br><span class="line"></span><br><span class="line"><span class="keyword">def</span> <span class="title function_">decode_window</span>(<span class="params">steps</span>):</span><br><span class="line">    elapsed = model_bytes = tokens = <span class="number">0</span></span><br><span class="line">    <span class="keyword">for</span> step_ms, lengths <span class="keyword">in</span> steps:</span><br><span class="line">        elapsed += step_ms / <span class="number">1000</span></span><br><span class="line">        model_bytes += WEIGHTS + KV_PER_TOKEN * <span class="built_in">sum</span>(lengths)</span><br><span class="line">        tokens += <span class="built_in">len</span>(lengths)</span><br><span class="line">    <span class="keyword">return</span> tokens / elapsed, model_bytes / (PEAK_BW * elapsed)</span><br><span class="line"></span><br><span class="line"><span class="keyword">for</span> batch, history, ms <span class="keyword">in</span> [(<span class="number">1</span>, <span class="number">4096</span>, <span class="number">10</span>), (<span class="number">8</span>, <span class="number">4096</span>, <span class="number">10</span>),</span><br><span class="line">                           (<span class="number">8</span>, <span class="number">4096</span>, <span class="number">20</span>), (<span class="number">8</span>, <span class="number">32768</span>, <span class="number">25</span>)]:</span><br><span class="line">    rate, mbu = decode_window([(ms, [history] * batch)])</span><br><span class="line">    <span class="built_in">print</span>(<span class="string">f&quot;<span class="subst">&#123;rate:<span class="number">.0</span>f&#125;</span> tokens/s, MBU <span class="subst">&#123;mbu:<span class="number">.1</span>%&#125;</span>&quot;</span>)</span><br></pre></td></tr></table></figure>
+<p>连续批处理会在每一步换入和移出请求。把同一段纯解码窗口里的步骤一起传给 <code>decode_window</code>，先累加字节和耗时，再相除。假设两步都处理 8 条 4K 请求，分别耗时 10 ms 和 20 ms，窗口 MBU 约为 <strong>36.4%</strong>。直接对两步的百分比做算术平均会得到 41.0%，因为耗时较长的那一步被低估了。</p>
+<p>这段代码只计权重和历史 KV 的读取，略去新增 KV 的写入、激活值和临时缓冲区。它假设单卡、全量注意力、每步非空且每条请求正好生成一个 token。混合预填充和解码时要分开核算工作量，投机解码需要记录实际接受的 token 数，多卡推理还要按权重、KV 的切分和复制方式核算各卡流量。要报告整段服务的利用率，分母还应包括两步之间的空闲时间。</p>
+<p>下次再看到一张卡的带宽曲线超过硬件峰值，先从引擎日志取一秒，数数做了多少次前向、输出了多少个 token。前一个数决定权重要算几遍，后一个数决定用户总共收到了多少结果。把它们分开，11.2 TB/s 的疑问就解开了。</p>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/25/2026-12-25-dcgm-mfu-mbu/">https://roger-lv.github.io/2026/12/25/2026-12-25-dcgm-mfu-mbu/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/GPU/">GPU</a><a class="post-meta__tags" href="/tags/NVIDIA/">NVIDIA</a><a class="post-meta__tags" href="/tags/kv-cache-spaced/">KV Cache</a><a class="post-meta__tags" href="/tags/%E5%A4%A7%E6%A8%A1%E5%9E%8B%E6%8E%A8%E7%90%86/">大模型推理</a><a class="post-meta__tags" href="/tags/DCGM/">DCGM</a><a class="post-meta__tags" href="/tags/MFU/">MFU</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/25/2026-12-25-gpu-sandbox-runtime/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">为什么少一个 Unix socket，GPU 沙箱就启动不了？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2024/09/28/2024-09-28-NVIDIA-device-plugin-for-Kubernetes%E5%8E%9F%E7%90%86%E5%88%86%E6%9E%90/"><time class="post-index-label" datetime="2024-09-27T16:00:00.000Z">2024-09-28</time><span class="post-index-title">NVIDIA device plugin for Kubernetes原理分析</span></a></li><li><a class="post-index-row" href="/2025/02/16/2025-02-16-k8s%E4%B8%AD%E9%80%9A%E8%BF%87pod%E8%8E%B7%E5%8F%96gpu%E4%BD%BF%E7%94%A8%E8%BF%9B%E7%A8%8B%E5%88%B0pod%E7%9A%84%E6%98%A0%E5%B0%84%E5%85%B3%E7%B3%BB%20-%20%E5%89%AF%E6%9C%AC/"><time class="post-index-label" datetime="2025-02-15T16:00:00.000Z">2025-02-16</time><span class="post-index-title">k8s中通过pod获取gpu使用进程到pod的映射关系</span></a></li><li><a class="post-index-row" href="/2026/07/31/2026-07-31-2026%E5%B9%B4%E6%98%BE%E5%8D%A1%E5%85%A8%E6%99%AF%E6%8C%87%E5%8D%97-%E4%BB%8E%E6%B8%B8%E6%88%8F%E5%A4%A9%E6%A2%AF%E5%9B%BE%E5%88%B0AI%E7%AE%97%E5%8A%9B%E5%B7%85%E5%B3%B0/"><time class="post-index-label" datetime="2026-07-30T16:00:00.000Z">2026-07-31</time><span class="post-index-title">2026年显卡全景指南：从游戏天梯图到AI算力巅峰</span></a></li><li><a class="post-index-row" href="/2026/12/24/2026-12-24-gvisor-systrap-nvproxy/"><time class="post-index-label" datetime="2026-12-24T11:26:11.000Z">2026-12-24</time><span class="post-index-title">从 getpid() 到 GPU ioctl，读懂 gVisor 与 nvproxy</span></a></li><li><a class="post-index-row" href="/2026/12/25/2026-12-25-gpu-sandbox-runtime/"><time class="post-index-label" datetime="2026-12-25T09:04:59.000Z">2026-12-25</time><span class="post-index-title">为什么少一个 Unix socket，GPU 沙箱就启动不了？</span></a></li><li><a class="post-index-row" href="/2026/11/05/2026-11-05-%E4%BB%8EK8s%E5%88%B0AI-Infra%E8%B7%A8%E8%B6%8A%E4%BA%94%E9%81%93%E6%8A%80%E6%9C%AF%E9%B8%BF%E6%B2%9F/"><time class="post-index-label" datetime="2026-11-04T16:00:00.000Z">2026-11-05</time><span class="post-index-title">从 K8s 到 AI Infra：跨越五道技术鸿沟</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#800-%E4%B8%AA-token%EF%BC%8C%E6%9D%83%E9%87%8D%E8%AF%BB%E4%BA%86%E5%A4%9A%E5%B0%91%E9%81%8D"><span class="toc-text">800 个 token，权重读了多少遍</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%8A%E4%B8%8B%E6%96%87%E8%B6%8A%E9%95%BF%EF%BC%8C%E7%AC%AC%E4%BA%8C%E7%AC%94%E5%BC%80%E9%94%80%E8%B6%8A%E5%A4%A7"><span class="toc-text">上下文越长，第二笔开销越大</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#DRAM-Active-%E6%9C%89-70-%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88-MBU-%E5%8F%AA%E6%9C%89-54-6"><span class="toc-text">DRAM Active 有 70%，为什么 MBU 只有 54.6%</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#GPU-Util-%E6%8E%A5%E8%BF%91-100-%EF%BC%8C%E5%8F%88%E6%9C%89%E5%A4%9A%E5%B0%91%E7%AE%97%E5%8A%9B%E5%9C%A8%E5%B7%A5%E4%BD%9C"><span class="toc-text">GPU Util 接近 100%，又有多少算力在工作</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E7%94%A8%E5%90%8C%E4%B8%80%E4%B8%AA%E6%A8%A1%E5%9E%8B%E7%AE%97%E4%B8%80%E6%AC%A1-MFU"><span class="toc-text">用同一个模型算一次 MFU</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E6%B2%A1%E6%9C%89%E8%AE%AD%E7%BB%83%E6%97%A5%E5%BF%97%E6%97%B6%EF%BC%8CDCGM-%E8%83%BD%E4%BC%B0%E5%88%B0%E5%93%AA%E4%B8%80%E6%AD%A5"><span class="toc-text">没有训练日志时，DCGM 能估到哪一步</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E7%BB%99%E6%8E%A8%E7%90%86%E5%BC%95%E6%93%8E%E8%A1%A5%E4%B8%89%E4%B8%AA%E6%95%B0"><span class="toc-text">给推理引擎补三个数</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="/js/gpu-metrics.js"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
