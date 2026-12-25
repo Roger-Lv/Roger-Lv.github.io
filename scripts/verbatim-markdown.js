@@ -124,6 +124,19 @@ hexo.extend.filter.register('before_post_render', post => {
           const layout = '%%{init: {"flowchart":{"subGraphTitleMargin":{"top":6,"bottom":16}}}}%%'
           return [fence + language, layout, code, '    B ~~~ D', fence].join('\n')
         }
+        // Leave room for incoming edges above the GPU and sandbox labels.
+        if (post.source === '_posts/2026-12-24-gpu-time-slicing-cuda-context-and-device-plugin.md' &&
+            language.trim() === 'mermaid') {
+          let layout
+          if (code.includes('subgraph Card[')) {
+            layout = { flowchart: { nodeSpacing: 82, subGraphTitleMargin: { top: 6, bottom: 16 } } }
+          } else if (code.includes('subgraph SA[')) {
+            layout = { flowchart: { nodeSpacing: 110, rankSpacing: 78, subGraphTitleMargin: { top: 10, bottom: 24 } } }
+          } else if (code.startsWith('gantt')) {
+            layout = { gantt: { useWidth: 720, barHeight: 22, barGap: 6, fontSize: 14, sectionFontSize: 14 } }
+          }
+          if (layout) return [fence + language, '%%{init: ' + JSON.stringify(layout) + '}%%', code, fence].join('\n')
+        }
         if (language.trim() !== 'text') return block
         const diagram = highlight(code, { lang: 'plaintext', stripIndent: false, gutter: false })
         return '<hexoPostRenderCodeBlock>' + diagram + '</hexoPostRenderCodeBlock>'
