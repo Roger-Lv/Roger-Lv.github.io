@@ -1,0 +1,401 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>报名失败却扣了名额，Redis 事务会回滚吗？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="一次报名需要扣减名额、写入名单和创建通知任务。用 Redis 7.2.11 复现 EXEC 返回错误后仍然生效的两次写入，再对照 WATCH、Lua 脚本和重复提交的处理方式。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="报名失败却扣了名额，Redis 事务会回滚吗？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/28/2026-12-28-redis-exec-lua-rollback/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="一次报名需要扣减名额、写入名单和创建通知任务。用 Redis 7.2.11 复现 EXEC 返回错误后仍然生效的两次写入，再对照 WATCH、Lua 脚本和重复提交的处理方式。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-28T02:39:00.000Z">
+<meta property="article:modified_time" content="2026-12-28T02:42:22.274Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Redis">
+<meta property="article:tag" content="事务">
+<meta property="article:tag" content="架构设计">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "报名失败却扣了名额，Redis 事务会回滚吗？",
+  "url": "https://roger-lv.github.io/2026/12/28/2026-12-28-redis-exec-lua-rollback/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-28T02:39:00.000Z",
+  "dateModified": "2026-12-28T02:42:22.274Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/28/2026-12-28-redis-exec-lua-rollback/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: '报名失败却扣了名额，Redis 事务会回滚吗？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/posts/stack-table.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">430</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">558</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">报名失败却扣了名额，Redis 事务会回滚吗？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-phrase">报名失败却扣了名额，</span><span class="title-phrase">Redis 事务会回滚吗？</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-28T02:39:00.000Z" title="Published 2026-12-28 10:39:00">2026-12-28</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%90%8E%E7%AB%AF/">Backend Engineering</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>从一次活动报名出发，分析 Redis 事务在命令入队和执行阶段的错误处理，以及如何利用 Lua 脚本实现并发报名和幂等重试。</p>
+</blockquote>
+<h2 id="1-一次活动报名">1. 一次活动报名</h2>
+<p>假设我们正在开发一个技术分享会的报名系统。用户点击报名后，服务需要完成三件事。</p>
+<ol>
+<li>将活动的剩余名额减一。</li>
+<li>将用户 ID 加入报名名单。</li>
+<li>创建一条通知任务，提醒邮件服务发送确认邮件。</li>
+</ol>
+<p>活动 42 只开放一个名额。用户 <code>u17</code> 是第一个报名的人。</p>
+<p>如果把这三份数据都保存在 Redis 中，很容易想到用一个事务完成这三次写入。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line">MULTI</span><br><span class="line">DECR  event:42:left</span><br><span class="line">SADD  event:42:users u17</span><br><span class="line">RPUSH event:42:mail u17</span><br><span class="line">EXEC</span><br></pre></td></tr></table></figure>
+<p><code>DECR</code> 对剩余名额做减法，<code>SADD</code> 将用户加入集合，<code>RPUSH</code> 把通知任务追加到列表末尾。</p>
+<p>先假设只收到这一次请求。服务收到 Redis 的回复后，发现第二条写入报错，于是向用户返回「报名失败」。</p>
+<p>用户刷新页面，发现剩余名额已经变成了 0。更奇怪的是，邮件服务还能从队列中取到一条发给他的确认通知。</p>
+<p><strong>Redis 在执行事务时，如果其中一条命令报错，之前成功的写入会保留，后面的命令也会继续执行。</strong></p>
+<span id="more"></span>
+<p>问题出在活动创建时的一段初始化代码。为了表示报名名单为空，程序执行了下面两条命令。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">SET event:42:left 1</span><br><span class="line">SET event:42:users &quot;&quot;</span><br></pre></td></tr></table></figure>
+<p>第二条命令创建了一个值为空字符串的键。报名服务却把这个键当作集合使用。</p>
+<p>在 Redis 中，空字符串也有明确的数据类型。一个新活动还没有报名者时，可以先不创建名单键。第一次执行 <code>SADD</code> 时，Redis 会创建集合并加入第一个成员。对已经存在的字符串执行 <code>SADD</code>，则会收到 <code>WRONGTYPE</code> 错误。</p>
+<h2 id="2-为什么三条命令都返回了-QUEUED？">2. 为什么三条命令都返回了 QUEUED？</h2>
+<p><code>MULTI</code> 使当前连接进入事务状态。随后的命令经过入队检查，Redis 返回 <code>QUEUED</code>，表示它已经接受了这条命令。直到收到 <code>EXEC</code>，Redis 才逐条执行这些命令。图中展示的是 Redis 内部的执行过程，其他客户端无法在事务执行到一半时插入查询。</p><div class="article-path"><path-figure src="/figures/redis-signup.json"><details><summary>一次 EXEC 里的三次写入 · 分步图解</summary><ol><li><strong>三条命令都已入队</strong>。服务已经收到了三次 QUEUED。三条命令仍在排队，名单键的类型错误还没有暴露。</li><li><strong>第一条命令返回 0</strong>。DECR 把余量从 1 减到 0。这个 0 代表剩余名额，扣减已经生效。</li><li><strong>第二条命令返回 WRONGTYPE</strong>。SADD 要求操作集合，读到的却是字符串。名单没有改变，已经扣掉的名额也没有恢复。</li><li><strong>第三条命令仍然执行</strong>。RPUSH 把 u17 加入通知队列，返回队列长度 1。此时余量为 0，通知已入队，名单里却没有这位用户。</li></ol></details></path-figure></div>
+<p>这次 <code>EXEC</code> 返回的是一个包含三个元素的数组。把错误信息简写后，结果如下。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">1) 0</span><br><span class="line">2) WRONGTYPE</span><br><span class="line">3) 1</span><br></pre></td></tr></table></figure>
+<p>第一个 <code>0</code> 表示扣减成功，剩余名额为 0。第二项是名单写入错误。第三个 <code>1</code> 表示追加成功，通知列表现在有一条记录。</p>
+<p>因此，即使客户端把这次操作包装成一个异常，服务端也已经完成了两次写入。排查时需要保留命令的排列顺序，才能知道每一项回复对应哪次操作。</p>
+<p><a target="_blank" rel="noopener" href="https://redis.io/docs/latest/develop/using-commands/transactions/">Redis 事务的执行规则</a> · <a target="_blank" rel="noopener" href="https://redis.io/docs/latest/commands/sadd/">SADD 对不存在的键和已有成员的处理</a></p>
+<h2 id="3-哪些情况下整组命令都不会执行？">3. 哪些情况下整组命令都不会执行？</h2>
+<h3 id="3-1-命令入队失败">3.1 命令入队失败</h3>
+<p>重新创建活动。这次把剩余名额设为 1，先不创建报名名单。只改一处，发送 <code>SADD</code> 时漏掉用户 ID。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line">MULTI</span><br><span class="line">DECR  event:42:left</span><br><span class="line">SADD  event:42:users</span><br><span class="line">RPUSH event:42:mail u17</span><br><span class="line">EXEC</span><br></pre></td></tr></table></figure>
+<p>即使不读取名单，Redis 也能判断这条命令缺少参数。客户端在发送 <code>SADD</code> 时就会收到参数数量错误。如果继续提交，<code>EXEC</code> 返回 <code>EXECABORT</code>。</p>
+<p>此时名额仍然是 1，通知队列也是空的。排在最前面的 <code>DECR</code> 从未执行。客户端如果在入队时就发现错误，也可以在提交前用 <code>DISCARD</code> 放弃队列。<code>EXEC</code> 执行完毕后再调用它，无法撤销已经完成的写入。</p>
+<h3 id="3-2-WATCH-发现其他请求修改了数据">3.2 WATCH 发现其他请求修改了数据</h3>
+<p>再考虑另外一种情况。两个人同时报名，服务需要根据剩余名额决定是否接受请求。</p>
+<p>Redis 提供了 <code>WATCH</code>，允许客户端在读取之前监视一个键。如果在提交事务之前，这个键被其他客户端修改了，Redis 就会放弃当前事务中的命令。这种先读取、提交时再检查冲突的方式叫做乐观并发控制。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>%%{init: {&quot;sequence&quot;:{&quot;actorMargin&quot;:24,&quot;width&quot;:68,&quot;diagramMarginX&quot;:5,&quot;actorFontSize&quot;:14,&quot;messageFontSize&quot;:13}}}%%
+sequenceDiagram
+    participant A as u17
+    participant R as Redis
+    participant B as u23
+    A-&gt;&gt;R: WATCH
+    A-&gt;&gt;R: GET
+    R--&gt;&gt;A: 余量 1
+    B-&gt;&gt;R: 提交报名
+    R--&gt;&gt;B: 余量 0
+    A-&gt;&gt;R: EXEC
+    R--&gt;&gt;A: 空值</pre></div>
+<p>图里的两位用户分别对应报名服务中的两条 Redis 连接。<code>u17</code> 使用同一条连接完成 <code>WATCH</code>、读取和提交。<code>u23</code> 用另一条连接先完成报名。</p>
+<p><code>u17</code> 收到的空值表示本次事务没有执行。此时重新读取会发现余量为 0。这个 0 来自 <code>u23</code> 的成功报名。</p>
+<p>这里为了说明冲突，只监视了余量。如果业务判断还依赖报名名单，使用 <code>WATCH</code> 实现时也要把相应的键纳入监视范围，并在冲突后重新读取和判断。</p>
+<h3 id="3-3-三种结果的区别">3.3 三种结果的区别</h3>
+<table class="stack-table"><thead>
+<tr>
+<th>发生了什么</th>
+<th>客户端看到的结果</th>
+<th>本次事务执行了什么</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="发生了什么">入队时缺少参数</td>
+<td data-label="客户端看到的结果">EXECABORT</td>
+<td data-label="本次事务执行了什么">整组都没执行</td>
+</tr>
+<tr>
+<td data-label="发生了什么">监视的余量已被修改</td>
+<td data-label="客户端看到的结果">EXEC 返回空值</td>
+<td data-label="本次事务执行了什么">整组都没执行</td>
+</tr>
+<tr>
+<td data-label="发生了什么">执行时名单类型错误</td>
+<td data-label="客户端看到的结果">回复数组中有 WRONGTYPE</td>
+<td data-label="本次事务执行了什么">扣减和通知入队成功</td>
+</tr>
+</tbody></table>
+<p>从 Redis 7.2.11 的实现也可以看到这个区别。<code>execCommand</code> 先检查入队错误和 <code>WATCH</code> 冲突，命中这两个条件时会提前返回。通过检查后，它才遍历事务队列，依次调用各条命令的实现。</p>
+<p><a target="_blank" rel="noopener" href="https://github.com/redis/redis/blob/7.2.11/src/multi.c#L159-L179">提交前的检查</a> · <a target="_blank" rel="noopener" href="https://github.com/redis/redis/blob/7.2.11/src/multi.c#L186-L243">执行事务队列的循环</a></p>
+<h2 id="4-把三条命令改成-Lua-脚本会怎样？">4. 把三条命令改成 Lua 脚本会怎样？</h2>
+<p>之前在<a href="/2026/12/14/2026-12-14-redis-cache-stale-fill-generation/">商品价格缓存的例子</a>中，我们把检查缓存代次和写入价格放进一段 Lua 脚本，避免另一个请求在两次操作之间修改数据。</p>
+<p>那么，同样把报名操作放进 Lua，是不是也能保证失败时退回名额？</p>
+<p>恢复最初的错误条件。余量为 1，名单键又被初始化成了空字符串。将三个键依次传给脚本，<code>ARGV[1]</code> 是用户 ID。</p>
+<figure class="highlight lua"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">redis.call(<span class="string">&#x27;DECR&#x27;</span>, KEYS[<span class="number">1</span>])</span><br><span class="line">redis.call(<span class="string">&#x27;SADD&#x27;</span>, KEYS[<span class="number">2</span>], ARGV[<span class="number">1</span>])</span><br><span class="line"><span class="keyword">return</span> redis.call(<span class="string">&#x27;RPUSH&#x27;</span>, KEYS[<span class="number">3</span>], ARGV[<span class="number">1</span>])</span><br></pre></td></tr></table></figure>
+<p>执行第二行时，<code>redis.call</code> 抛出错误。脚本没有捕获这个错误，因而终止执行。最后一行不会再向队列写入通知。</p>
+<p>但第一行已经把名额从 1 减到了 0。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TB
+    A[&quot;事务&lt;br&#x2F;&gt;扣减成功&quot;] --&gt; B[&quot;名单写入失败&quot;]
+    B --&gt; C[&quot;继续执行&lt;br&#x2F;&gt;通知入队&quot;]
+    C --&gt; D[&quot;余量 0&lt;br&#x2F;&gt;通知 1 条&quot;]
+    E[&quot;Lua 脚本&lt;br&#x2F;&gt;扣减成功&quot;] --&gt; F[&quot;名单写入失败&quot;]
+    F --&gt; G[&quot;脚本中止&lt;br&#x2F;&gt;跳过通知&quot;]
+    G --&gt; H[&quot;余量 0&lt;br&#x2F;&gt;通知 0 条&quot;]</pre></div>
+<p>两种方式都能保证执行期间其他客户端的命令不会插入。至于某条命令失败以后，已经成功的操作能不能自动撤销，这是另一个问题。</p>
+<p><code>redis.pcall</code> 可以把命令错误作为返回值交给脚本处理。已经写入的数据仍然保留，后面应该怎么做由脚本决定。</p>
+<p><a target="_blank" rel="noopener" href="https://redis.io/docs/latest/develop/programmability/eval-intro/">Redis Lua 的执行语义</a> · <a target="_blank" rel="noopener" href="https://redis.io/docs/latest/develop/programmability/lua-api/">redis.call 与 redis.pcall</a> · <a target="_blank" rel="noopener" href="https://github.com/redis/redis/blob/7.2.11/src/script_lua.c#L973-L999">Redis 7.2.11 的错误处理代码</a></p>
+<h2 id="5-如何设计一个可以重试的报名接口？">5. 如何设计一个可以重试的报名接口？</h2>
+<h3 id="5-1-名额和名单需要分别保存吗？">5.1 名额和名单需要分别保存吗？</h3>
+<p>先把名单类型修好，考虑一次更加常见的失败。</p>
+<p>用户 <code>u17</code> 的报名事务已经执行成功，但客户端在收到回复之前发生了超时。假设服务直接把原来的三条命令再发一次。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">第一次 EXEC    [ 0, 1, 1]</span><br><span class="line">第二次 EXEC    [-1, 0, 2]</span><br></pre></td></tr></table></figure>
+<p>第二次 <code>SADD</code> 发现用户已经在集合里，返回 0。这个结果完全合法。前面的 <code>DECR</code> 仍然扣了一个名额，后面的 <code>RPUSH</code> 也多创建了一条通知。</p>
+<p><strong>集合保证了同一个用户只出现一次，整个报名流程却执行了两次。</strong></p>
+<p>对于容量固定、每人限报一次、活动期间不取消的分享会，可以简化数据模型。只保留活动容量和报名名单，剩余名额通过计算得到。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">剩余名额 = 活动容量 − 已报名人数</span><br></pre></td></tr></table></figure>
+<p>Redis 的散列（Hash）可以在一个键中保存多个字段。我们用它来保存活动容量和报名名单。创建活动时只写入一个固定字段 <code>capacity</code>，以后每位报名者占用一个以 <code>user:</code> 开头的字段。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line">HSET event:42:book capacity 1</span><br><span class="line"></span><br><span class="line">报名成功后的数据</span><br><span class="line"></span><br><span class="line">event:42:book</span><br><span class="line">    capacity    1</span><br><span class="line">    user:u17    1</span><br></pre></td></tr></table></figure>
+<p><code>HLEN</code> 返回 Hash 中的字段总数。当前一共有两个字段，扣除 <code>capacity</code>，恰好有一位报名者。这里有一项明确约束，活动名称、日期等其他信息需要放在别处，否则也会被算成人数。</p>
+<p><a target="_blank" rel="noopener" href="https://redis.io/docs/latest/commands/hset/">Redis Hash 的写入命令</a> · <a target="_blank" rel="noopener" href="https://redis.io/docs/latest/commands/hlen/">HLEN 的计数规则</a></p>
+<h3 id="5-2-在第一次写入前完成业务判断">5.2 在第一次写入前完成业务判断</h3>
+<p>报名服务从登录身份获取用户 ID，将活动键传给 <code>KEYS[1]</code>，将用户 ID 传给 <code>ARGV[1]</code>。下面是实验中实际执行的脚本。示例约定容量为不超过六位的正整数。</p>
+<figure class="highlight lua"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br><span class="line">13</span><br><span class="line">14</span><br><span class="line">15</span><br><span class="line">16</span><br><span class="line">17</span><br><span class="line">18</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">local</span> key = KEYS[<span class="number">1</span>]</span><br><span class="line"><span class="keyword">local</span> uid = ARGV[<span class="number">1</span>]</span><br><span class="line"><span class="keyword">if</span> <span class="keyword">not</span> uid <span class="keyword">or</span> uid == <span class="string">&#x27;&#x27;</span> <span class="keyword">then</span> <span class="keyword">return</span> <span class="string">&#x27;BAD_USER&#x27;</span> <span class="keyword">end</span></span><br><span class="line"></span><br><span class="line"><span class="keyword">local</span> raw = redis.call(<span class="string">&#x27;HGET&#x27;</span>, key, <span class="string">&#x27;capacity&#x27;</span>)</span><br><span class="line"><span class="keyword">if</span> <span class="keyword">not</span> raw <span class="keyword">or</span> #raw &gt; <span class="number">6</span> <span class="keyword">or</span> <span class="keyword">not</span> raw:<span class="built_in">match</span>(<span class="string">&#x27;^[1-9]%d*$&#x27;</span>) <span class="keyword">then</span></span><br><span class="line">    <span class="keyword">return</span> <span class="string">&#x27;CONFIG_ERROR&#x27;</span></span><br><span class="line"><span class="keyword">end</span></span><br><span class="line"></span><br><span class="line"><span class="keyword">local</span> field = <span class="string">&#x27;user:&#x27;</span> .. uid</span><br><span class="line"><span class="keyword">if</span> redis.call(<span class="string">&#x27;HEXISTS&#x27;</span>, key, field) == <span class="number">1</span> <span class="keyword">then</span></span><br><span class="line">    <span class="keyword">return</span> <span class="string">&#x27;ALREADY&#x27;</span></span><br><span class="line"><span class="keyword">end</span></span><br><span class="line"><span class="keyword">local</span> used = redis.call(<span class="string">&#x27;HLEN&#x27;</span>, key) - <span class="number">1</span></span><br><span class="line"><span class="keyword">if</span> used &gt;= <span class="built_in">tonumber</span>(raw) <span class="keyword">then</span> <span class="keyword">return</span> <span class="string">&#x27;FULL&#x27;</span> <span class="keyword">end</span></span><br><span class="line"></span><br><span class="line">redis.call(<span class="string">&#x27;HSET&#x27;</span>, key, field, <span class="string">&#x27;1&#x27;</span>)</span><br><span class="line"><span class="keyword">return</span> <span class="string">&#x27;CREATED&#x27;</span></span><br></pre></td></tr></table></figure>
+<p>如果活动键的类型错误，读取容量时就会失败。如果整个键已经丢失，也读不到容量，脚本会返回配置错误。两种情况下都不接受新的报名。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>%%{init: {&quot;flowchart&quot;:{&quot;nodeSpacing&quot;:20,&quot;padding&quot;:9}}}%%
+flowchart TB
+    A[&quot;容量校验通过&quot;] --&gt; B{&quot;已报名？&quot;}
+    B --&gt;|是| C[&quot;ALREADY&lt;br&#x2F;&gt;已有记录&quot;]
+    B --&gt;|否| D{&quot;还有名额？&quot;}
+    D --&gt;|是| E[&quot;写入用户字段&lt;br&#x2F;&gt;CREATED&quot;]
+    D --&gt;|否| F[&quot;FULL&lt;br&#x2F;&gt;没有名额&quot;]</pre></div>
+<p>为什么先检查用户是否已经报名，再检查剩余名额？</p>
+<p>假设 <code>u17</code> 刚好占用了最后一个名额。他的第一次请求已经成功，第二次请求到达时，活动也确实已经满员。如果先检查人数，用户会看到「报名失败，活动已满」。</p>
+<p>现在，第一次调用返回 <code>CREATED</code>，同一个人再次请求返回 <code>ALREADY</code>。接口可以把这两个结果都解释为报名成功。此时另一个用户 <code>u23</code> 来报名，才会收到 <code>FULL</code>。</p>
+<p><strong>检查和写入放在同一段脚本里，真正改变报名状态的操作只有最后一次 HSET。</strong> 这个保证依赖于同一活动的写入都经过该脚本，活动容量固定，数据在整个报名期间保持完整。若允许取消后重新报名，还需要区分同一用户的不同报名操作。</p>
+<h3 id="5-3-确认邮件由谁负责？">5.3 确认邮件由谁负责？</h3>
+<p>前面的脚本没有把 <code>RPUSH</code> 补回去。把邮件入队放在 <code>HSET</code> 后面，仍然会留下报名成功、通知创建失败的可能。</p>
+<p>对这个小型活动，报名名单可以作为补发依据。后台任务定期核对报名记录和发信记录，按活动 ID、用户 ID 和通知类型生成唯一的任务标识，为缺少确认邮件的用户补建任务。即使报名请求超时，后台任务仍能发现这位用户。</p>
+<p>发信服务已经接受请求、本地却没有记下结果时，重试仍可能重复发信。需要结合服务商提供的幂等标识或回执查询处理。只在本地给任务加唯一约束，无法判断一封邮件有没有被外部服务接受。</p>
+<p>如果业务要求报名记录和发信任务一起持久化，可以改用关系数据库作为报名的权威数据源。在同一个数据库事务里完成容量检查与占用、写入报名记录和待发送事件，再由后台进程负责投递。具体流程可以参考<a href="/2026/12/04/2026-12-04-transactional-outbox/">《Transactional Outbox》</a>。</p>
+<h2 id="6-在-Redis-7-2-11-上验证">6. 在 Redis 7.2.11 上验证</h2>
+<p>本次实验使用 Python 3.13.5 和 Redis 7.2.11。实验程序临时启动一个独立的 Redis 实例，通过本机 Unix 套接字访问，直接读取每一项命令回复。每组实验开始前重新初始化数据。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>实验条件</th>
+<th>实际结果</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="实验条件">SADD 漏传用户 ID</td>
+<td data-label="实际结果">EXECABORT，余量 1，通知 0 条</td>
+</tr>
+<tr>
+<td data-label="实验条件">名单键为字符串，执行事务</td>
+<td data-label="实际结果">余量 0，名单写入失败，通知 1 条</td>
+</tr>
+<tr>
+<td data-label="实验条件">名单键为字符串，执行 Lua</td>
+<td data-label="实际结果">余量 0，名单写入失败，通知 0 条</td>
+</tr>
+<tr>
+<td data-label="实验条件">另一条连接先完成报名</td>
+<td data-label="实际结果">原连接的 EXEC 返回空值，名单只有 u23</td>
+</tr>
+<tr>
+<td data-label="实验条件">同一事务连续提交两次</td>
+<td data-label="实际结果">余量 −1，名单 1 人，通知 2 条</td>
+</tr>
+<tr>
+<td data-label="实验条件">新方案缺少活动键、键类型错误或容量为 0</td>
+<td data-label="实际结果">均未新增报名记录</td>
+</tr>
+<tr>
+<td data-label="实验条件">新方案依次提交 u17、u17、u23</td>
+<td data-label="实际结果">依次返回 CREATED、ALREADY、FULL</td>
+</tr>
+</tbody></table>
+<p>最后再做一次并发测试。活动容量设为 1，建立 32 条独立连接，每条连接使用不同的用户 ID。等所有连接就绪后，同时放行报名请求。</p>
+<p>连续执行 10 轮，每轮都有 1 个请求返回 <code>CREATED</code>，31 个返回 <code>FULL</code>。用成功用户的 ID 再提交一次，每轮都返回 <code>ALREADY</code>，名单仍然只有一个用户。</p>
+<p><a href="/examples/redis-signup.py">下载完整实验程序 redis-signup.py</a>。在 macOS 或 Linux 上准备好 Python 3.10 以上版本和 <code>redis-server</code>，执行 <code>python3 redis-signup.py</code> 即可复验。</p>
+<p>实验用重复提交模拟客户端没有拿到第一次结果后的重试。没有实际切断网络，也没有测试主从切换、持久化恢复和邮件投递。</p>
+<h2 id="7-生产环境中的检查与恢复">7. 生产环境中的检查与恢复</h2>
+<p>遇到开头的故障，最危险的处理方式是看到报名接口报错，就无条件把余量加一。入队失败时根本没有扣减，网络超时时报名又可能已经成功。</p>
+<p>对于已经出现数据不一致的旧系统，先暂停受影响活动的写入和通知发送，保留原始数据。根据可靠的报名记录逐笔核对，再重算余量、撤销没有对应报名的待发通知。若没有独立记录可以判断用户是否报名成功，需要人工核实。只看一个余量值，无法还原当时的操作。</p>
+<p>上线后可以分别观察以下信号。</p>
+<ul>
+<li><strong>命令执行结果</strong>。分别统计入队错误、<code>WATCH</code> 冲突和 <code>EXEC</code> 数组中的单条命令错误，记录失败命令的位置。</li>
+<li><strong>报名状态</strong>。核对活动容量与实际报名人数。单独告警键类型错误、容量缺失和活动数据意外过期。</li>
+<li><strong>通知积压</strong>。统计已经报名但还没有发信记录的人数，以及其中等待时间最长的一条记录。</li>
+</ul>
+<p>Redis 事务和 Lua 脚本都可以把一组操作连续执行。设计报名接口时，更值得先问的是，<strong>如果下一条命令失败，前面已经成功的写入会让系统处于什么状态？</strong></p>
+<p>在这个例子里，把剩余名额改成由名单计算，报名就只剩下一次写入。用户重试时有记录可查，后台补发邮件时也有名单可核对。</p>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>客户端收到了完整的 EXEC 回复，依次是 0、WRONGTYPE、1。邮件服务还没开始消费。此时应该怎样处理？</legend><div class="quiz-option"><input type="radio" id="quiz-exec-0" name="quiz-exec"><label for="quiz-exec-0">直接重发整组命令</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>第一次扣减和入队已经生效。重发可能继续扣减名额，再增加一条通知。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-exec-1" name="quiz-exec"><label for="quiz-exec-1">先核对名额、名单和待发通知</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>0 是扣减后的余量，1 是入队后的队列长度。只有中间的名单写入失败，应该按实际状态修复。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-exec-2" name="quiz-exec"><label for="quiz-exec-2">在原连接上发送 DISCARD</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>EXEC 已经执行完毕。DISCARD 只能放弃还在排队的命令，不能撤销已完成的写入。</p></div></div></fieldset>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>新方案中，u17 报名占了唯一的名额，但没有收到响应。使用同一身份重试，为什么要先调用 HEXISTS？</legend><div class="quiz-option"><input type="radio" id="quiz-retry-0" name="quiz-retry"><label for="quiz-retry-0">因为 HLEN 会把一个用户重复计算两次</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>同一个 Hash 字段只计一次。计算人数时只需要扣除固定的 capacity 字段。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-retry-1" name="quiz-retry"><label for="quiz-retry-1">因为 HEXISTS 可以锁定用户，直到收到响应</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>HEXISTS 只查询字段。并发请求之间的执行顺序由整段 Lua 脚本保证，网络响应仍可能丢失。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-retry-2" name="quiz-retry"><label for="quiz-retry-2">因为已经报名和没有名额可以同时成立</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>报名成功的用户再次查询时，活动已经满员。先检查身份，才能告诉他名额已经属于他。</p></div></div></fieldset>
+<script defer src="/js/path-figure.js"></script></article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/28/2026-12-28-redis-exec-lua-rollback/">https://roger-lv.github.io/2026/12/28/2026-12-28-redis-exec-lua-rollback/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Redis/">Redis</a><a class="post-meta__tags" href="/tags/%E4%BA%8B%E5%8A%A1/">事务</a><a class="post-meta__tags" href="/tags/%E6%9E%B6%E6%9E%84%E8%AE%BE%E8%AE%A1/">架构设计</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/28/2026-12-28-pytorch-dataloader-batch-range/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">一批 6 条样本，DataLoader 为什么发了 6 次 GET？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/14/2026-12-14-redis-cache-stale-fill-generation/"><time class="post-index-label" datetime="2026-12-14T06:05:00.000Z">2026-12-14</time><span class="post-index-title">价格改成 119 元，Redis 为什么又缓存了 99 元？</span></a></li><li><a class="post-index-row" href="/2024/07/29/2024-07-21-Redis%E5%B8%B8%E7%94%A8%E6%93%8D%E4%BD%9C/"><time class="post-index-label" datetime="2024-07-28T16:00:00.000Z">2024-07-29</time><span class="post-index-title">Redis常用操作</span></a></li><li><a class="post-index-row" href="/2024/08/11/2024-08-11-Redis%E5%AE%9E%E7%8E%B0%E5%88%86%E5%B8%83%E5%BC%8F%E9%94%81%E5%8F%8ARedisson/"><time class="post-index-label" datetime="2024-08-10T16:00:00.000Z">2024-08-11</time><span class="post-index-title">Redis实现分布式锁及Redisson</span></a></li><li><a class="post-index-row" href="/2026/12/17/2026-12-17-redis-streams-pending-recovery/"><time class="post-index-label" datetime="2026-12-17T11:18:00.000Z">2026-12-17</time><span class="post-index-title">Redis Streams：消费组 lag 已经归零，为什么 100 积分还没到账？</span></a></li><li><a class="post-index-row" href="/2024/07/31/2024-07-31-SpringBoot-Transactional%E5%92%8C@Transaction/"><time class="post-index-label" datetime="2024-07-30T16:00:00.000Z">2024-07-31</time><span class="post-index-title">SpringBoot Transactional和@Transaction</span></a></li><li><a class="post-index-row" href="/2026/12/10/2026-12-10-sqlite-wal-long-reader/"><time class="post-index-label" datetime="2026-12-10T06:15:00.000Z">2026-12-10</time><span class="post-index-title">订单仍在提交，SQLite 的 WAL 文件为什么一直涨？</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%B8%80%E6%AC%A1%E6%B4%BB%E5%8A%A8%E6%8A%A5%E5%90%8D"><span class="toc-text">1. 一次活动报名</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E4%B8%BA%E4%BB%80%E4%B9%88%E4%B8%89%E6%9D%A1%E5%91%BD%E4%BB%A4%E9%83%BD%E8%BF%94%E5%9B%9E%E4%BA%86-QUEUED%EF%BC%9F"><span class="toc-text">2. 为什么三条命令都返回了 QUEUED？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E5%93%AA%E4%BA%9B%E6%83%85%E5%86%B5%E4%B8%8B%E6%95%B4%E7%BB%84%E5%91%BD%E4%BB%A4%E9%83%BD%E4%B8%8D%E4%BC%9A%E6%89%A7%E8%A1%8C%EF%BC%9F"><span class="toc-text">3. 哪些情况下整组命令都不会执行？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E5%91%BD%E4%BB%A4%E5%85%A5%E9%98%9F%E5%A4%B1%E8%B4%A5"><span class="toc-text">3.1 命令入队失败</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-WATCH-%E5%8F%91%E7%8E%B0%E5%85%B6%E4%BB%96%E8%AF%B7%E6%B1%82%E4%BF%AE%E6%94%B9%E4%BA%86%E6%95%B0%E6%8D%AE"><span class="toc-text">3.2 WATCH 发现其他请求修改了数据</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-3-%E4%B8%89%E7%A7%8D%E7%BB%93%E6%9E%9C%E7%9A%84%E5%8C%BA%E5%88%AB"><span class="toc-text">3.3 三种结果的区别</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E6%8A%8A%E4%B8%89%E6%9D%A1%E5%91%BD%E4%BB%A4%E6%94%B9%E6%88%90-Lua-%E8%84%9A%E6%9C%AC%E4%BC%9A%E6%80%8E%E6%A0%B7%EF%BC%9F"><span class="toc-text">4. 把三条命令改成 Lua 脚本会怎样？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E5%A6%82%E4%BD%95%E8%AE%BE%E8%AE%A1%E4%B8%80%E4%B8%AA%E5%8F%AF%E4%BB%A5%E9%87%8D%E8%AF%95%E7%9A%84%E6%8A%A5%E5%90%8D%E6%8E%A5%E5%8F%A3%EF%BC%9F"><span class="toc-text">5. 如何设计一个可以重试的报名接口？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#5-1-%E5%90%8D%E9%A2%9D%E5%92%8C%E5%90%8D%E5%8D%95%E9%9C%80%E8%A6%81%E5%88%86%E5%88%AB%E4%BF%9D%E5%AD%98%E5%90%97%EF%BC%9F"><span class="toc-text">5.1 名额和名单需要分别保存吗？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-2-%E5%9C%A8%E7%AC%AC%E4%B8%80%E6%AC%A1%E5%86%99%E5%85%A5%E5%89%8D%E5%AE%8C%E6%88%90%E4%B8%9A%E5%8A%A1%E5%88%A4%E6%96%AD"><span class="toc-text">5.2 在第一次写入前完成业务判断</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#5-3-%E7%A1%AE%E8%AE%A4%E9%82%AE%E4%BB%B6%E7%94%B1%E8%B0%81%E8%B4%9F%E8%B4%A3%EF%BC%9F"><span class="toc-text">5.3 确认邮件由谁负责？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E5%9C%A8-Redis-7-2-11-%E4%B8%8A%E9%AA%8C%E8%AF%81"><span class="toc-text">6. 在 Redis 7.2.11 上验证</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E7%94%9F%E4%BA%A7%E7%8E%AF%E5%A2%83%E4%B8%AD%E7%9A%84%E6%A3%80%E6%9F%A5%E4%B8%8E%E6%81%A2%E5%A4%8D"><span class="toc-text">7. 生产环境中的检查与恢复</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
