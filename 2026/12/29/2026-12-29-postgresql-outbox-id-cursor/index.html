@@ -1,0 +1,381 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>Outbox 按 ID 轮询，为什么漏发了 101？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="两笔订单都支付成功，后台却只发出了 102。用七组 PostgreSQL 实验，看看自增 ID、创建时间和 SKIP LOCKED 怎样影响 Outbox 轮询，以及如何找回被跳过的事件。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Outbox 按 ID 轮询，为什么漏发了 101？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/29/2026-12-29-postgresql-outbox-id-cursor/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="两笔订单都支付成功，后台却只发出了 102。用七组 PostgreSQL 实验，看看自增 ID、创建时间和 SKIP LOCKED 怎样影响 Outbox 轮询，以及如何找回被跳过的事件。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-29T06:12:00.000Z">
+<meta property="article:modified_time" content="2026-12-29T06:14:35.344Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="事务">
+<meta property="article:tag" content="数据库">
+<meta property="article:tag" content="消息队列">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "Outbox 按 ID 轮询，为什么漏发了 101？",
+  "url": "https://roger-lv.github.io/2026/12/29/2026-12-29-postgresql-outbox-id-cursor/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-29T06:12:00.000Z",
+  "dateModified": "2026-12-29T06:14:35.344Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/29/2026-12-29-postgresql-outbox-id-cursor/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'Outbox 按 ID 轮询，为什么漏发了 101？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/posts/stack-table.css"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">433</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">558</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">Outbox 按 ID 轮询，为什么漏发了 101？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-phrase">Outbox 按 ID 轮询，</span><span class="title-phrase">为什么漏发了 101？</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-29T06:12:00.000Z" title="Published 2026-12-29 14:12:00">2026-12-29</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%90%8E%E7%AB%AF/">Backend Engineering</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>从两笔订单的支付过程出发，理解 PostgreSQL 的发号顺序、事务可见性，以及后台程序应该怎样记录消息的发送进度。</p>
+</blockquote>
+<p>用户支付成功后，订单服务把订单改成了「已支付」，同时写入一条支付成功事件。后台程序每秒查询一次事件表，通过消息队列通知库存服务。</p>
+<p>晚上对账时，发现订单 A 和 B 都已支付，库存服务却只为 B 扣了库存。检查数据库，A 的事件还在，编号是 101。再看后台日志，程序已经处理到了 102，最近几次查询返回的都是空结果。</p>
+<p><strong>后台把「已经发出 102」理解成了「102 及以前的消息都已发完」。在 PostgreSQL 里，先拿到 101 的事务，完全可以晚于 102 提交。</strong></p>
+<span id="more"></span>
+<h2 id="一、用一个数字记录发送进度">一、用一个数字记录发送进度</h2>
+<p>在 <a href="/2026/12/04/2026-12-04-transactional-outbox/">Transactional Outbox</a> 中，订单和待发送事件写在同一个数据库事务里。保存事件的表叫 Outbox，负责从表里取出事件、发送给消息队列的后台程序叫 Relay。</p>
+<p>先看一笔正常的支付。订单服务在同一个事务里更新订单、插入事件 101，然后提交。接下来，Relay 从数据库读出 101，等消息队列确认收到它（ACK）后，再回到数据库标记发送成功。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>%%{init: {&quot;sequence&quot;:{&quot;actorMargin&quot;:19,&quot;width&quot;:58,&quot;height&quot;:35,&quot;diagramMarginX&quot;:6,&quot;actorFontSize&quot;:14,&quot;messageFontSize&quot;:13,&quot;messageMargin&quot;:24}}}%%
+sequenceDiagram
+    participant D as 数据库
+    participant R as Relay
+    participant Q as 消息队列
+    R-&gt;&gt;D: 查询待发
+    D--&gt;&gt;R: 返回 101
+    R-&gt;&gt;Q: 发送 101
+    Q--&gt;&gt;R: ACK
+    R-&gt;&gt;D: 标记已发</pre></div>
+<p>为了方便对账，表里保留了每条消息的发送时间 <code>sent_at</code>。随着历史事件越来越多，有一种直观的优化办法。既然上次已经处理到 100，这次就从 100 后面开始查，每次最多取 10 条。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> id, order_no</span><br><span class="line"><span class="keyword">FROM</span> outbox</span><br><span class="line"><span class="keyword">WHERE</span> sent_at <span class="keyword">IS</span> <span class="keyword">NULL</span></span><br><span class="line">  <span class="keyword">AND</span> id <span class="operator">&gt;</span> <span class="number">100</span></span><br><span class="line"><span class="keyword">ORDER</span> <span class="keyword">BY</span> id</span><br><span class="line">LIMIT <span class="number">10</span>;</span><br></pre></td></tr></table></figure>
+<p>如果本次查到了 101 和 102，两条都收到确认，就把 102 保存下来，下次查询 <code>id &gt; 102</code>。这个记录上次查询位置的值，通常称为<strong>游标</strong>。</p>
+<p>假设只有一个 Relay，每一批都完整发送成功，游标也保存成功。还会漏发吗？</p>
+<h2 id="二、101-去了哪里？">二、101 去了哪里？</h2>
+<p>接下来重新开始，游标仍为 100。让两个用户分别支付订单 A 和 B。A 先写入事件，数据库分配了 101。把 A 暂停在 <code>COMMIT</code> 前面，让 B 完成支付，再让 Relay 查一次。</p><div class="article-path"><path-figure src="/figures/postgres-outbox-cursor.json"><details><summary>101 被哪一步跳过了？ · 分步图解</summary><ol><li><strong>A 先拿到 101</strong>。A 写入了支付事件，还没有提交。现在换一个连接查询，暂时看不到 101。</li><li><strong>B 先提交，第一轮只取到 102</strong>。B 拿到 102 后立即提交。此时 Relay 用 ID &gt; 100 查询，只有 102 可见。</li><li><strong>102 发送成功，游标前移</strong>。队列确认了 102。Relay 填写发送时间，并把下次查询的条件改为 ID &gt; 102。</li><li><strong>A 提交，第二轮却取到空集</strong>。中间已经能看到待发的 101。它小于游标 102，左下角的查询结果仍然为空。</li></ol></details></path-figure></div>
+<p>Relay 第一次查询时，B 已经提交，A 还没有提交。查询只返回 102。Relay 发出这条消息，填好 <code>sent_at</code>，把游标从 100 更新为 102。</p>
+<p>接下来让 A 提交。此时从一个新连接查表，会看到两行。最后一列是把查询条件逐行代入的结果。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>事件 ID</th>
+<th>订单状态</th>
+<th>发送时间</th>
+<th>被过滤的原因</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="事件 ID">101</td>
+<td data-label="订单状态">A 已支付</td>
+<td data-label="发送时间">空</td>
+<td data-label="被过滤的原因">101 小于 102</td>
+</tr>
+<tr>
+<td data-label="事件 ID">102</td>
+<td data-label="订单状态">B 已支付</td>
+<td data-label="发送时间">已填写</td>
+<td data-label="被过滤的原因">已发送</td>
+</tr>
+</tbody></table>
+<p><strong>两次查询都没取到 101，原因却不同。第一次，数据库还不能把它返回给 Relay。第二次，数据库已经能返回它，Relay 自己加上的条件把它过滤掉了。</strong></p>
+<p>这也解释了为什么重启进程没有用。只要重启后仍从保存的 102 继续，再查多少次都找不到 101。</p>
+<h2 id="三、发号和提交分别发生在什么时候？">三、发号和提交分别发生在什么时候？</h2>
+<p>实验中，每笔订单只产生一条支付成功事件。为便于观察，省去消息正文，让编号从 101 开始。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">CREATE TABLE</span> outbox (</span><br><span class="line">    id <span class="type">bigint</span> GENERATED ALWAYS <span class="keyword">AS</span> <span class="keyword">IDENTITY</span></span><br><span class="line">        (<span class="keyword">START</span> <span class="keyword">WITH</span> <span class="number">101</span> CACHE <span class="number">1</span>) <span class="keyword">PRIMARY KEY</span>,</span><br><span class="line">    order_no text <span class="keyword">NOT NULL</span> <span class="keyword">UNIQUE</span> <span class="keyword">REFERENCES</span> orders,</span><br><span class="line">    created_at timestamptz <span class="keyword">NOT NULL</span> <span class="keyword">DEFAULT</span> now(),</span><br><span class="line">    sent_at timestamptz</span><br><span class="line">);</span><br></pre></td></tr></table></figure>
+<p>PostgreSQL 的 <a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/ddl-identity-columns.html">IDENTITY 列</a>背后有一个序列。执行 <code>INSERT</code> 时，数据库调用 <code>nextval</code> 分配编号。事务 A 拿到 101 以后，B 就可以拿到 102，无需等 A 提交。这里已经把<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/sql-createsequence.html">序列缓存</a>设为 1。</p>
+<p>Relay 使用 PostgreSQL 默认的 <a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/transaction-iso.html">Read Committed（读已提交）</a>隔离级别。普通 <code>SELECT</code> 开始时，数据库会确定一个可见范围，也就是这条语句的快照。其他事务在此之前已经提交的修改才对这次查询可见。<code>ORDER BY id</code> 对这次能查到的行排序。</p>
+<p>那能不能发现缺号后，停下来等 101？</p>
+<p>把上面的实验改一个地方。第一次轮询结束后，让 A 执行 <code>ROLLBACK</code>。A 的订单回到待支付状态，事件也随之消失。已经分配的<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/functions-sequence.html">序列值不会随事务回滚而收回</a>。实验里再取一次编号，得到的是 103。</p>
+<p>两次实验的第一批结果都是 <code>[102]</code>。一次需要回头取 101，另一次永远等不到它。单靠缺号，Relay 无法决定该等多久。</p>
+<h2 id="四、换成创建时间，或者跳过被锁住的行呢？">四、换成创建时间，或者跳过被锁住的行呢？</h2>
+<h3 id="1-用创建时间和-ID-一起翻页">1. 用创建时间和 ID 一起翻页</h3>
+<p><a href="/2026/12/05/2026-12-05-postgresql-keyset-pagination/">游标分页</a>经常用两个字段确定一条记录的位置。假设上一批最后一条记录的创建时间和编号分别是 <code>$1</code>、<code>$2</code>。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> id, order_no, created_at</span><br><span class="line"><span class="keyword">FROM</span> outbox</span><br><span class="line"><span class="keyword">WHERE</span> sent_at <span class="keyword">IS</span> <span class="keyword">NULL</span></span><br><span class="line">  <span class="keyword">AND</span> (created_at, id) <span class="operator">&gt;</span> ($<span class="number">1</span>, $<span class="number">2</span>)</span><br><span class="line"><span class="keyword">ORDER</span> <span class="keyword">BY</span> created_at, id</span><br><span class="line">LIMIT <span class="number">10</span>;</span><br></pre></td></tr></table></figure>
+<p>这里的 <code>created_at</code> 默认使用 <a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/functions-datetime.html">now()</a>，它返回当前事务的开始时间。假设 A 在 10:00 开始，B 在 10:01 开始。B 先提交，Relay 保存了 <code>(10:01, 102)</code>。A 到 10:02 才提交，记录里的值依旧是 <code>(10:00, 101)</code>。</p>
+<p>加上 ID 可以给同一时刻创建的记录排出先后。晚提交的 A 仍然排在游标前面。</p>
+<h3 id="2-两条记录都已经提交">2. 两条记录都已经提交</h3>
+<p>再换一个场景。A 和 B 都提交完了，两个 Relay 同时来取消息。甲先锁住 101，乙为了继续工作，执行下面的查询。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> id, order_no</span><br><span class="line"><span class="keyword">FROM</span> outbox</span><br><span class="line"><span class="keyword">WHERE</span> sent_at <span class="keyword">IS</span> <span class="keyword">NULL</span> <span class="keyword">AND</span> id <span class="operator">&gt;</span> <span class="number">100</span></span><br><span class="line"><span class="keyword">ORDER</span> <span class="keyword">BY</span> id</span><br><span class="line">LIMIT <span class="number">10</span></span><br><span class="line"><span class="keyword">FOR</span> <span class="keyword">UPDATE</span> <span class="keyword">SKIP</span> LOCKED;</span><br></pre></td></tr></table></figure>
+<p><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/sql-select.html">SKIP LOCKED</a> 允许乙略过暂时拿不到行锁的记录。乙取到了 102。假如乙把共享进度推进到 102，甲又在发送前回滚，101 虽然解锁了，后续进程也不会再查它。</p>
+<p>这一次，101 从一开始就可见。两种故障有一个共同点，<strong>一批查询中最大的编号，无法证明它之前的工作都已完成。</strong></p>
+<h2 id="五、把发送进度记在每一条消息上">五、把发送进度记在每一条消息上</h2>
+<p>先回到单个 Relay。我们保留原来的排序，只去掉编号下限。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> id, order_no</span><br><span class="line"><span class="keyword">FROM</span> outbox</span><br><span class="line"><span class="keyword">WHERE</span> sent_at <span class="keyword">IS</span> <span class="keyword">NULL</span></span><br><span class="line"><span class="keyword">ORDER</span> <span class="keyword">BY</span> id</span><br><span class="line">LIMIT <span class="number">10</span>;</span><br></pre></td></tr></table></figure>
+<p>第一轮取到 102 并发完后，102 的发送时间有值了。第二轮开始时，101 已经提交，发送时间仍为空。它自然成了第一条待发记录。</p>
+<p>如果担心每次都要翻过大量已发送的历史数据，可以建立一个<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/indexes-partial.html">部分索引</a>，只为待发送的行建索引。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">CREATE</span> INDEX outbox_pending <span class="keyword">ON</span> outbox (id)</span><br><span class="line"><span class="keyword">WHERE</span> sent_at <span class="keyword">IS</span> <span class="keyword">NULL</span>;</span><br></pre></td></tr></table></figure>
+<p>这样，ID 仍然负责安排取数顺序。判断还有哪些工作要做，只需看每一行的发送状态。实际查询是否采用这个索引，可以在接近生产数据分布的表上用 <code>EXPLAIN</code> 检查。</p>
+<p>多个 Relay 并行时，还需要解决谁来发送、进程中途退出后谁来接手的问题。下面给出一种带租约的实现。租约表示某个进程在限定时间内拥有这条任务的处理权。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>%%{init: {&quot;flowchart&quot;:{&quot;diagramPadding&quot;:7,&quot;nodeSpacing&quot;:22,&quot;rankSpacing&quot;:35,&quot;padding&quot;:8}}}%%
+flowchart TB
+    A[&quot;待发送&quot;] --&gt;|&quot;短事务领取&quot;| B[&quot;登记领取编号和期限&quot;]
+    B --&gt;|&quot;提交后&quot;| C[&quot;向队列发送&quot;]
+    C --&gt;|&quot;收到确认&quot;| D[&quot;核对领取编号&quot;]
+    D --&gt;|&quot;仍由自己持有&quot;| E[&quot;写入发送时间&quot;]
+    C --&gt;|&quot;进程退出&quot;| F[&quot;租约到期&quot;]
+    F --&gt;|&quot;其他进程重新领取&quot;| B</pre></div>
+<ol>
+<li>领取时，在短事务里用 <code>FOR UPDATE SKIP LOCKED</code> 选出待发且无人领取或租约已到期的行，写入本次领取编号和到期时间，提交后释放行锁。</li>
+<li>发送时，在事务外调用消息队列。收到确认后，按事件 ID 和本次领取编号更新 <code>sent_at</code>。如果更新了零行，先检查任务是否已被重新领取，避免旧进程覆盖新进度。具体实现见<a href="/2026/12/12/2026-12-12-postgresql-job-lease-generation/">任务租约与领取代次</a>。</li>
+<li>恢复时，其他进程可以重新领取到期的任务。如果队列已经收下了消息，原进程恰好在写回前退出，库存服务就可能收到两次。重试沿用相同的事件 ID，库存服务可以在扣库存的同一个事务中写入带唯一约束的消费记录，重复事件跳过扣减。</li>
+</ol>
+<p>这里的两个编号各有用途。<strong>同一条消息重试时，事件 ID 保持不变，领取编号每次都要换。</strong></p>
+<h2 id="六、用三个数据库连接做七组实验">六、用三个数据库连接做七组实验</h2>
+<p>本地使用 PostgreSQL 18.3 和 psycopg 3.3.11。连接 A 和 B 分别支付两笔订单，第三个连接执行轮询。程序控制每次提交和查询的先后，无需靠休眠碰运气。</p>
+<p>数据库事务、行锁和发送时间的更新都实际执行。消息队列返回成功的步骤由程序模拟，未连接外部消息队列。最后两组用连接 A 在支付提交后另开事务持锁，模拟另一个 Relay。上节的租约方案属于生产设计，未纳入本次实验。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>组别与条件</th>
+<th>第一轮取到</th>
+<th>第二轮取到</th>
+<th>最后仍待发</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="组别与条件">A · 两笔先提交，按 ID 翻页</td>
+<td data-label="第一轮取到">101、102</td>
+<td data-label="第二轮取到">无</td>
+<td data-label="最后仍待发">无</td>
+</tr>
+<tr>
+<td data-label="组别与条件">B · A 晚提交，按 ID 翻页</td>
+<td data-label="第一轮取到">102</td>
+<td data-label="第二轮取到">无</td>
+<td data-label="最后仍待发">101</td>
+</tr>
+<tr>
+<td data-label="组别与条件">C · A 回滚，按 ID 翻页</td>
+<td data-label="第一轮取到">102</td>
+<td data-label="第二轮取到">无</td>
+<td data-label="最后仍待发">无</td>
+</tr>
+<tr>
+<td data-label="组别与条件">D · A 晚提交，按时间和 ID 翻页</td>
+<td data-label="第一轮取到">102</td>
+<td data-label="第二轮取到">无</td>
+<td data-label="最后仍待发">101</td>
+</tr>
+<tr>
+<td data-label="组别与条件">E · A 晚提交，只查待发</td>
+<td data-label="第一轮取到">102</td>
+<td data-label="第二轮取到">101</td>
+<td data-label="最后仍待发">无</td>
+</tr>
+<tr>
+<td data-label="组别与条件">F · 跳过行锁，按 ID 翻页</td>
+<td data-label="第一轮取到">102</td>
+<td data-label="第二轮取到">无</td>
+<td data-label="最后仍待发">101</td>
+</tr>
+<tr>
+<td data-label="组别与条件">G · 跳过行锁，只查待发</td>
+<td data-label="第一轮取到">102</td>
+<td data-label="第二轮取到">101</td>
+<td data-label="最后仍待发">无</td>
+</tr>
+</tbody></table>
+<p>对照 B 和 E，程序只改了查询条件。两组都先发出了 102，E 在第二轮找回了 101。再对照 F 和 G，同样的改动也能找回解锁后的记录。</p>
+<p>可以下载<a href="/examples/postgres-outbox-cursor.py">完整实验脚本</a>。本机需安装 PostgreSQL，普通用户可以直接运行 <code>initdb</code> 和 <code>pg_ctl</code>。在脚本所在目录执行以下命令。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">python3 -m venv .venv</span><br><span class="line">.venv/bin/python -m pip install <span class="string">&quot;psycopg[binary]==3.3.11&quot;</span></span><br><span class="line">.venv/bin/python postgres-outbox-cursor.py</span><br></pre></td></tr></table></figure>
+<p>脚本会在临时目录启动一个只接受本地 Unix 套接字连接的数据库，逐组核对订单状态、两轮取数结果和剩余记录，结束后停止并清理。每组还会多查一次，验证第三轮返回空集。<strong>B、D、F 的第三轮都是空集，表里却都还留着一条待发消息。</strong></p>
+<h2 id="七、线上怎样发现和补发？">七、线上怎样发现和补发？</h2>
+<p>如果只看 Relay 最近一次轮询是否成功，七组实验全都正常。值班时更有用的是看表里还剩什么。</p>
+<ul>
+<li><strong>最老一条待发消息等了多久？</strong> 同时观察待发数量和最早的 <code>created_at</code>。数量一直是 1，也可能有一笔订单卡了几个小时。这里算出的是从事务开始算起的年龄，长事务也会计入。</li>
+<li><strong>游标已经越过了多少条待发消息？</strong> 排查旧程序时，单独统计 <code>sent_at IS NULL AND id &lt;= last_id</code> 的记录。结合在途任务和租约判断，持续不消失的记录值得逐笔核对。</li>
+<li><strong>重试能否给后面的事件留出机会？</strong> 如果前 10 条始终失败，每轮都可能只取到它们。给失败事件安排下次重试时间，达到上限后单独告警和处理。</li>
+</ul>
+<p>回到订单 A。先修正筛选条件，再用事件 101 核对库存服务的消费记录。若库存已经扣过，核实后修复发送记录。若尚未处理，确认消费端能按事件 ID 去重，再沿用 101 补发，最后核对库存变更和事件表里的发送状态。旧表如果只保存全局游标，没有逐条发送记录，需要结合订单、队列和消费记录对账。</p>
+<p><a href="/2026/12/11/2026-12-11-postgresql-listen-notify-outbox-reconnect/">监听数据库通知</a>可以让 Relay 早点醒来。这里 Relay 一直醒着，关键在于它每次醒来查什么。</p>
+<p>再看 E 组最后的发送顺序，先发 102，后发 101。两笔独立订单可以分别扣库存。如果两条事件分别是同一订单的支付和退款，业务还需要按订单维护版本，检查前一个版本是否已经处理。找回消息和保证处理顺序，是两项独立的要求。</p>
+<h2 id="八、理解检查">八、理解检查</h2>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>上次处理到 100，这次只查到 102。仅凭这次查询，能知道 101 发生了什么吗？</legend><div class="quiz-option"><input type="radio" id="quiz-gap-0" name="quiz-gap"><label for="quiz-gap-0">101 对应的事务一定回滚了</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>也可能还没提交。实验 B 和 C 的第一次查询结果完全相同。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-gap-1" name="quiz-gap"><label for="quiz-gap-1">还不能确定，101 可能稍后才可见</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>发号与提交是两个动作。拿到 101 的事务可能仍在运行，也可能已经回滚。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-gap-2" name="quiz-gap"><label for="quiz-gap-2">只要等得足够久，一定能等到 101</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>已回滚的事务不会留下那条记录，序列也不会因此自动退回 101。</p></div></div></fieldset>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>两行都已提交。发送进程甲锁住 101，乙跳过它并发完 102。甲随后回滚，乙下一轮用哪种条件能取到 101？</legend><div class="quiz-option"><input type="radio" id="quiz-lock-0" name="quiz-lock"><label for="quiz-lock-0">只查询 ID 大于 102 的行</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>回滚会释放锁。101 的编号仍然小于 102。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-lock-1" name="quiz-lock"><label for="quiz-lock-1">查询发送时间为空且 ID 大于 102 的行</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>两个条件要同时满足。101 通过了发送状态检查，却仍会被编号过滤掉。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-lock-2" name="quiz-lock"><label for="quiz-lock-2">查询发送时间为空的行，按 ID 排序</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>甲回滚后，101 仍待发送且不再被锁住。乙已经标记了 102，下一轮只会取到 101。</p></div></div></fieldset>
+<script defer src="/js/path-figure.js"></script></article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/29/2026-12-29-postgresql-outbox-id-cursor/">https://roger-lv.github.io/2026/12/29/2026-12-29-postgresql-outbox-id-cursor/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/%E4%BA%8B%E5%8A%A1/">事务</a><a class="post-meta__tags" href="/tags/%E6%95%B0%E6%8D%AE%E5%BA%93/">数据库</a><a class="post-meta__tags" href="/tags/%E6%B6%88%E6%81%AF%E9%98%9F%E5%88%97/">消息队列</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/29/2026-12-29-pytorch-monitored-barrier/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">PyTorch 训练超时，先查 rank 2 还是 3？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/10/2026-12-10-sqlite-wal-long-reader/"><time class="post-index-label" datetime="2026-12-10T06:15:00.000Z">2026-12-10</time><span class="post-index-title">订单仍在提交，SQLite 的 WAL 文件为什么一直涨？</span></a></li><li><a class="post-index-row" href="/2026/12/16/2026-12-16-go-sql-transaction-connection-pool/"><time class="post-index-label" datetime="2026-12-16T06:03:00.000Z">2026-12-16</time><span class="post-index-title">Go 连接池：支付回执查询超时，为什么多开一条连接又读到了旧状态？</span></a></li><li><a class="post-index-row" href="/2026/12/23/2026-12-23-postgresql-row-lock-snapshot/"><time class="post-index-label" datetime="2026-12-23T06:05:50.000Z">2026-12-23</time><span class="post-index-title">拿到了 PostgreSQL 行锁，为什么还会删掉最后一位管理员？</span></a></li><li><a class="post-index-row" href="/2026/12/11/2026-12-11-postgresql-listen-notify-outbox-reconnect/"><time class="post-index-label" datetime="2026-12-11T06:05:00.000Z">2026-12-11</time><span class="post-index-title">PostgreSQL LISTEN / NOTIFY：订单已提交，重连的 Relay 为什么还在等？</span></a></li><li><a class="post-index-row" href="/2026/12/17/2026-12-17-redis-streams-pending-recovery/"><time class="post-index-label" datetime="2026-12-17T11:18:00.000Z">2026-12-17</time><span class="post-index-title">Redis Streams：消费组 lag 已经归零，为什么 100 积分还没到账？</span></a></li><li><a class="post-index-row" href="/2024/07/31/2024-07-31-SpringBoot-Transactional%E5%92%8C@Transaction/"><time class="post-index-label" datetime="2024-07-30T16:00:00.000Z">2024-07-31</time><span class="post-index-title">SpringBoot Transactional和@Transaction</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%80%E3%80%81%E7%94%A8%E4%B8%80%E4%B8%AA%E6%95%B0%E5%AD%97%E8%AE%B0%E5%BD%95%E5%8F%91%E9%80%81%E8%BF%9B%E5%BA%A6"><span class="toc-text">一、用一个数字记录发送进度</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BA%8C%E3%80%81101-%E5%8E%BB%E4%BA%86%E5%93%AA%E9%87%8C%EF%BC%9F"><span class="toc-text">二、101 去了哪里？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%89%E3%80%81%E5%8F%91%E5%8F%B7%E5%92%8C%E6%8F%90%E4%BA%A4%E5%88%86%E5%88%AB%E5%8F%91%E7%94%9F%E5%9C%A8%E4%BB%80%E4%B9%88%E6%97%B6%E5%80%99%EF%BC%9F"><span class="toc-text">三、发号和提交分别发生在什么时候？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%9B%9B%E3%80%81%E6%8D%A2%E6%88%90%E5%88%9B%E5%BB%BA%E6%97%B6%E9%97%B4%EF%BC%8C%E6%88%96%E8%80%85%E8%B7%B3%E8%BF%87%E8%A2%AB%E9%94%81%E4%BD%8F%E7%9A%84%E8%A1%8C%E5%91%A2%EF%BC%9F"><span class="toc-text">四、换成创建时间，或者跳过被锁住的行呢？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#1-%E7%94%A8%E5%88%9B%E5%BB%BA%E6%97%B6%E9%97%B4%E5%92%8C-ID-%E4%B8%80%E8%B5%B7%E7%BF%BB%E9%A1%B5"><span class="toc-text">1. 用创建时间和 ID 一起翻页</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-%E4%B8%A4%E6%9D%A1%E8%AE%B0%E5%BD%95%E9%83%BD%E5%B7%B2%E7%BB%8F%E6%8F%90%E4%BA%A4"><span class="toc-text">2. 两条记录都已经提交</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BA%94%E3%80%81%E6%8A%8A%E5%8F%91%E9%80%81%E8%BF%9B%E5%BA%A6%E8%AE%B0%E5%9C%A8%E6%AF%8F%E4%B8%80%E6%9D%A1%E6%B6%88%E6%81%AF%E4%B8%8A"><span class="toc-text">五、把发送进度记在每一条消息上</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%85%AD%E3%80%81%E7%94%A8%E4%B8%89%E4%B8%AA%E6%95%B0%E6%8D%AE%E5%BA%93%E8%BF%9E%E6%8E%A5%E5%81%9A%E4%B8%83%E7%BB%84%E5%AE%9E%E9%AA%8C"><span class="toc-text">六、用三个数据库连接做七组实验</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%83%E3%80%81%E7%BA%BF%E4%B8%8A%E6%80%8E%E6%A0%B7%E5%8F%91%E7%8E%B0%E5%92%8C%E8%A1%A5%E5%8F%91%EF%BC%9F"><span class="toc-text">七、线上怎样发现和补发？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%85%AB%E3%80%81%E7%90%86%E8%A7%A3%E6%A3%80%E6%9F%A5"><span class="toc-text">八、理解检查</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
