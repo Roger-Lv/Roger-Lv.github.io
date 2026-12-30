@@ -1,0 +1,374 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>DDP 只更新一次，为什么同步了四次？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="把四个微批攒成一步，两个进程最后都把权重从 20 改成了 12。用八组 PyTorch 实验逐轮查看梯度和 AllReduce，找出 no_sync 应该包住哪几行，以及日志里多出来的四次通信。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="DDP 只更新一次，为什么同步了四次？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/30/2026-12-30-pytorch-ddp-no-sync/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="把四个微批攒成一步，两个进程最后都把权重从 20 改成了 12。用八组 PyTorch 实验逐轮查看梯度和 AllReduce，找出 no_sync 应该包住哪几行，以及日志里多出来的四次通信。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-30T01:06:00.000Z">
+<meta property="article:modified_time" content="2026-12-30T01:09:46.761Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="分布式训练">
+<meta property="article:tag" content="DDP">
+<meta property="article:tag" content="PyTorch">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "DDP 只更新一次，为什么同步了四次？",
+  "url": "https://roger-lv.github.io/2026/12/30/2026-12-30-pytorch-ddp-no-sync/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-30T01:06:00.000Z",
+  "dateModified": "2026-12-30T01:09:46.761Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/30/2026-12-30-pytorch-ddp-no-sync/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'DDP 只更新一次，为什么同步了四次？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/posts/stack-table.css"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">434</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">558</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">DDP 只更新一次，为什么同步了四次？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-phrase">DDP 只更新一次，</span><span class="title-phrase">为什么同步了四次？</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-30T01:06:00.000Z" title="Published 2026-12-30 09:06:00">2026-12-30</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>显存只够放一小批数据。于是把训练循环改成连续做四次反向传播，最后才调用一次 <code>optimizer.step()</code>。打开性能跟踪，发现每次反向传播里都有一次 AllReduce。明明只更新了一次权重，为什么还要通信四次？</p>
+<p><strong>PyTorch DDP 在反向传播期间同步梯度。把更新权重的代码挪到循环外，前面四次反传仍然会各自同步。</strong> 要把同步留到最后一次，前三次的模型前向计算和反向传播都要放进 <code>no_sync()</code>。</p>
+<p>实验里的模型只有一个权重。每轮同步和最后才同步都能把权重从 20 更新到 12。只看这个结果，分不出哪一种多做了三次通信。</p>
+<span id="more"></span>
+<h2 id="一、先看一次反向传播">一、先看一次反向传播</h2>
+<p>假设两台机器各运行一个训练进程，分别编号为 0 和 1。这个编号叫 <strong>rank</strong>。每个进程都有一份相同的模型，读取不同的训练样本。这种训练方式叫分布式数据并行，简称 DDP。</p>
+<p>模型只有一个权重 <code>w</code>，输入固定为 1，所以预测值就是 <code>w</code>。初始值为 20。0 号进程拿到的目标值是 16，1 号拿到的是 8。</p>
+<p>前向计算负责算出预测值和损失。这里用一个简单的损失函数，预测值和目标值相差越大，损失越高。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">损失 = (w − 目标值)² / 2</span><br><span class="line">梯度 = w − 目标值</span><br></pre></td></tr></table></figure>
+<p>第二行是第一行对 <code>w</code> 求导的结果。反向传播负责算出这个梯度。0 号算出 <code>20 − 16 = 4</code>，1 号算出 <code>20 − 8 = 12</code>。如果各自按这个数去改权重，模型很快就不一样了。</p>
+<p>假设想用八个样本算一次平均梯度。每个进程分到四个样本，但一次只能放下一个，于是要分四轮处理。每轮送进模型的那一小批数据叫作<strong>微批</strong>。为方便手算，0 号的四个目标值都是 16，1 号的都是 8。\n\n八个样本的平均可以分两步算。每个进程负责四个样本，每轮的损失先除以 4，梯度也跟着除以 4。两个进程之间再取一次平均。第一轮，两个进程分别贡献 1 和 3。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>%%{init: {&quot;flowchart&quot;:{&quot;diagramPadding&quot;:6,&quot;nodeSpacing&quot;:18,&quot;rankSpacing&quot;:32,&quot;padding&quot;:8}}}%%
+flowchart TB
+    A[&quot;0 号 · 目标 16&quot;] --&gt; C[&quot;4 ÷ 4 &#x3D; 1&quot;]
+    B[&quot;1 号 · 目标 8&quot;] --&gt; D[&quot;12 ÷ 4 &#x3D; 3&quot;]
+    C --&gt; E[&quot;取平均 · 得到 2&quot;]
+    D --&gt; E
+    E --&gt; F[&quot;0 号梯度 2&quot;]
+    E --&gt; G[&quot;1 号梯度 2&quot;]</pre></div>
+<p><strong>AllReduce</strong> 让一组进程共同做一次计算，并让每个进程都拿到结果。在这个例子里，DDP 结合除法和求和，让两个进程都拿到平均梯度 <code>(1 + 3) / 2 = 2</code>。图中间表示一次共同计算，无需额外的服务器。</p>
+<p><code>backward()</code> 会把新梯度累加到参数的 <code>.grad</code> 里。只在第一轮开始前清零，四轮结束时，两边的 <code>.grad</code> 都依次经历 <code>2 → 4 → 6 → 8</code>。这就是<strong>梯度累积</strong>。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/generated/torch.Tensor.backward.html">PyTorch 对 backward 累加行为的说明</a></p>
+<p>最后调用一次 <code>optimizer.step()</code>。这里使用学习率为 1、没有动量的随机梯度下降法（SGD），所以新权重是 <code>20 − 8 = 12</code>。</p>
+<h2 id="二、前三轮各算各的，最后还能得到-8-吗？">二、前三轮各算各的，最后还能得到 8 吗？</h2>
+<p>现在只改同步时机。前三轮各自在本地累积，第四轮再一起算。拖动下图的进度条，注意第三轮结束时两边的梯度差了多少。</p><div class="article-path"><path-figure src="/figures/ddp-no-sync.json"><details><summary>四个微批，只在最后同步 · 分步图解</summary><ol><li><strong>第一轮，各自记下 1 和 3</strong>。两个进程都从权重 20 开始。本轮只在本地累加，0 号留下 1，1 号留下 3。</li><li><strong>第二轮，梯度没有清零</strong>。两边又各算一次。0 号在 1 上加 1，1 号在 3 上加 3。模型权重仍然相同。</li><li><strong>第三轮，梯度相差 6</strong>。此时两个进程的梯度分别是 3 和 9。前三轮都没改权重，也没交换梯度。</li><li><strong>第四轮，把累计值一起同步</strong>。0 号攒到 4，1 号攒到 12。取平均后，两边都得到 8。接下来各更新一次，权重都变成 12。</li></ol></details></path-figure></div>
+<p>第三轮结束，0 号攒了 3，1 号攒了 9。此时两边的权重仍然都是 20，第四轮算出来的新增梯度依旧是 1 和 3。</p>
+<p>于是第四次反传里，参加同步的两个数分别是 <code>3 + 1 = 4</code> 和 <code>9 + 3 = 12</code>。取平均后，每边都是 8。最后一次同步把前三次攒下的梯度一起算进去了。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">每轮同步    (1 + 3) / 2 × 4 = 8</span><br><span class="line">最后同步    (4 + 12) / 2    = 8</span><br></pre></td></tr></table></figure>
+<p>两次计算都把八个样本的梯度加起来除以 8，只是做加法的顺序不同。四轮期间权重保持不变，每个样本所占的比重也相同。实际模型使用浮点数计算，求和次序变化时，末几位可能略有不同。</p>
+<h2 id="三、no-sync-应该放在哪一行？">三、no_sync 应该放在哪一行？</h2>
+<p>很自然的写法是找到调用 <code>backward()</code> 的地方，把它包起来。下面是前三轮里的一轮。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line">output = model(x)</span><br><span class="line">loss = <span class="number">0.5</span> * (output - target).square().mean() / <span class="number">4</span></span><br><span class="line"><span class="keyword">with</span> model.no_sync():</span><br><span class="line">    loss.backward()</span><br></pre></td></tr></table></figure>
+<p>在 PyTorch 2.8.0 的普通 DDP 训练中，这里仍然会发起梯度同步。关键的一步发生在第一行。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>%%{init: {&quot;sequence&quot;:{&quot;actorMargin&quot;:15,&quot;width&quot;:54,&quot;height&quot;:34,&quot;diagramMarginX&quot;:4,&quot;actorFontSize&quot;:14,&quot;messageFontSize&quot;:13,&quot;messageMargin&quot;:23}}}%%
+sequenceDiagram
+    participant T as 训练循环
+    participant D as DDP
+    participant R as Reducer
+    T-&gt;&gt;D: 调用模型
+    D-&gt;&gt;R: 准备同步
+    D--&gt;&gt;T: 返回输出
+    T-&gt;&gt;D: 切换开关
+    T-&gt;&gt;R: 反传产生梯度
+    R--&gt;&gt;T: 已同步</pre></div>
+<p>DDP 内部有一个负责组织梯度同步的组件，叫 <strong>Reducer</strong>。它把若干参数的梯度放到一组，这一组叫作<strong>桶</strong>。同一个桶里的梯度都算好后，Reducer 就可以发起这个桶的 AllReduce。</p>
+<p>在本例中，<code>model(x)</code> 即将返回时，DDP 会检查本轮是否需要同步梯度。此时开关还开着，Reducer 已经为这次反传做了准备。等拿到输出再进入 <code>no_sync()</code>，开关虽然关了，先前的准备仍然有效。</p>
+<p>把前向计算也移进去。假设 <code>model</code> 已经由 DDP 包装，<code>window</code> 是本次更新要处理的几个微批，各微批样本数相同。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br><span class="line">12</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">from</span> contextlib <span class="keyword">import</span> nullcontext</span><br><span class="line"></span><br><span class="line">optimizer.zero_grad(set_to_none=<span class="literal">True</span>)</span><br><span class="line">k = <span class="built_in">len</span>(window)</span><br><span class="line"><span class="keyword">for</span> i, (x, target) <span class="keyword">in</span> <span class="built_in">enumerate</span>(window):</span><br><span class="line">    last = i == k - <span class="number">1</span></span><br><span class="line">    context = nullcontext() <span class="keyword">if</span> last <span class="keyword">else</span> model.no_sync()</span><br><span class="line">    <span class="keyword">with</span> context:</span><br><span class="line">        output = model(x)</span><br><span class="line">        loss = <span class="number">0.5</span> * (output - target).square().mean() / k</span><br><span class="line">        loss.backward()</span><br><span class="line">optimizer.step()</span><br></pre></td></tr></table></figure>
+<p><code>nullcontext()</code> 让最后一轮按普通方式执行。退出前三轮的 <code>no_sync()</code> 时，只会恢复同步开关。真正同步发生在第四轮的反传期间。</p>
+<p>对照 <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/generated/torch.nn.parallel.DistributedDataParallel.html#torch.nn.parallel.DistributedDataParallel.no_sync">PyTorch 2.8 的 no_sync 文档</a>，可以沿三处源码核实这个顺序。</p>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/nn/parallel/distributed.py#L1423-L1450">进入和退出 no_sync</a> 时，DDP 修改和恢复 <code>require_backward_grad_sync</code>。</li>
+<li><a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/nn/parallel/distributed.py#L1573-L1597">前向计算即将结束</a> 时，DDP 据此决定是否调用 <code>prepare_for_backward</code>。</li>
+<li><a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/csrc/distributed/c10d/reducer.cpp#L1482-L1498">Reducer 准备本次反传</a> 后，会响应梯度就绪的通知。跳过准备时，<a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/csrc/distributed/c10d/reducer.cpp#L683-L687">本例的处理函数会提前返回</a>，梯度继续留在本地累积。</li>
+</ol>
+<h2 id="四、两个进程各自记录到了什么？">四、两个进程各自记录到了什么？</h2>
+<p>上面的例子假设两台机器各跑一个进程。为了方便复现，实测用 PyTorch 2.8.0 在同一台机器上启动两个 CPU 进程，通过 Gloo 通信。每组都从 20 开始，记录每次 <code>backward()</code> 返回时的梯度，最后只更新一次。另用一个进程把八个样本一起算，参考梯度是 8，参考权重是 12。</p>
+<p>下表是实测值。同步次数按<strong>单个进程、一次权重更新</strong>统计。两个进程共同参加一次 AllReduce，各自都会记录到一次。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>做法</th>
+<th>0 号的梯度</th>
+<th>1 号的梯度</th>
+<th>梯度同步次数</th>
+<th>两边的新权重</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="做法">A · 每轮正常反传</td>
+<td data-label="0 号的梯度">2、4、6、8</td>
+<td data-label="1 号的梯度">2、4、6、8</td>
+<td data-label="梯度同步次数">4</td>
+<td data-label="两边的新权重">12、12</td>
+</tr>
+<tr>
+<td data-label="做法">B · 前三轮只包反传</td>
+<td data-label="0 号的梯度">2、4、6、8</td>
+<td data-label="1 号的梯度">2、4、6、8</td>
+<td data-label="梯度同步次数">4</td>
+<td data-label="两边的新权重">12、12</td>
+</tr>
+<tr>
+<td data-label="做法">C · 前三轮包住前向和反传</td>
+<td data-label="0 号的梯度">1、2、3、8</td>
+<td data-label="1 号的梯度">3、6、9、8</td>
+<td data-label="梯度同步次数">1</td>
+<td data-label="两边的新权重">12、12</td>
+</tr>
+<tr>
+<td data-label="做法">D · 四轮都包住</td>
+<td data-label="0 号的梯度">1、2、3、4</td>
+<td data-label="1 号的梯度">3、6、9、12</td>
+<td data-label="梯度同步次数">0</td>
+<td data-label="两边的新权重">16、8</td>
+</tr>
+</tbody></table>
+<p>B 和 C 的区别，翻到第一轮就能看见。B 的两个梯度都是 2，C 的两个梯度分别是 1 和 3。等到第四轮，两组的梯度又都变成了 8。</p>
+<p>再看 D。第四次反传结束后，0 号拿着 4，1 号拿着 12。两边各自调用 <code>step()</code>，权重分别变成 <code>20 − 4 = 16</code> 和 <code>20 − 12 = 8</code>。<strong>优化器不会替 DDP 补做一次梯度同步。</strong></p>
+<h2 id="五、为什么改对以后，跟踪里反而有五次通信？">五、为什么改对以后，跟踪里反而有五次通信？</h2>
+<p>现在给 C 组加一项日志。每个微批结束后，记录两个进程合起来的损失。程序在每轮反传后又做了一次求和。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">value = loss.detach().clone()</span><br><span class="line">dist.all_reduce(value)</span><br><span class="line">contribution = value.item() / dist.get_world_size()</span><br></pre></td></tr></table></figure>
+<p>这里的 <code>loss</code> 已经除过 4。0 号贡献 <code>4² / 2 / 4 = 2</code>，1 号贡献 <code>12² / 2 / 4 = 18</code>。两边求和再除以进程数 2，得到 10。这是这一轮对整步平均损失的贡献。四轮加起来是 40。</p>
+<p>这次通信由日志代码显式调用 <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/distributed.html#torch.distributed.all_reduce">dist.all_reduce</a>。即使写在 <code>no_sync()</code> 里面，各个进程仍然会参加。下面把反传和日志分别标记，逐个微批统计调用。</p>
+<p><img src="/figures/ddp-no-sync-calls.svg" alt="每个进程在四个微批中发起的 AllReduce。实测 E 组有 1 次梯度同步和 4 次指标汇总，F 组分别为 1 次和 1 次。" loading="lazy"></p>
+<p>E 组记录到五次调用。假设日志只展示整步平均损失，可以先把四次贡献加在各自的进程里。0 号攒到 8，1 号攒到 72，最后再一起求和，得到 <code>(8 + 72) / 2 = 40</code>。这就是 F 组。</p>
+<p>这项改动把每个进程的指标通信从四次减到一次。相应地，也要等整步完成才看得到全局值。即使日志只由 0 号打印，其他进程也要参加同一次归约。</p>
+<p>还要看每次传输了多少数据。这里的梯度和指标各只有一个数。大模型的一个梯度桶可能包含很多参数，日志指标可能仍然只有一个数。<strong>调用次数能告诉我们通信从哪里发起，还不能据此推算训练提速多少。</strong></p>
+<h2 id="六、最后只剩两个微批怎么办？">六、最后只剩两个微批怎么办？</h2>
+<p>训练到一轮数据的末尾，假设两个进程都只剩两个微批，准备把它们单独用来更新一次。仍从 <code>w = 20</code> 开始，第二个微批正常同步。只改变算损失时用的除数。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>实测组别</th>
+<th>每次损失除以</th>
+<th>同步前两边各自的梯度和</th>
+<th>同步后的梯度</th>
+<th>两边的新权重</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="实测组别">G · 按实际微批数</td>
+<td data-label="每次损失除以">2</td>
+<td data-label="同步前两边各自的梯度和">4、12</td>
+<td data-label="同步后的梯度">8</td>
+<td data-label="两边的新权重">12、12</td>
+</tr>
+<tr>
+<td data-label="实测组别">H · 沿用原计划</td>
+<td data-label="每次损失除以">4</td>
+<td data-label="同步前两边各自的梯度和">2、6</td>
+<td data-label="同步后的梯度">4</td>
+<td data-label="两边的新权重">16、16</td>
+</tr>
+</tbody></table>
+<p>表中同步前的和由本地梯度推算，反传返回后的梯度和权重由脚本读取。两组的通信次数完全相同，权重却相差 4。H 组只算进了应有梯度的一半。</p>
+<p>这正是示例代码先取 <code>len(window)</code> 的原因。实际接入时，可以只预先确定本次更新包含多少个微批，再逐个送入设备，无需把四批数据同时放进显存。</p>
+<p>这里有两个前提。</p>
+<ul>
+<li>同一次更新里，各微批的有效样本数相同。如果按有效 token 求平均，各微批长度又不同，需要重新核对整步的分母。<a href="/2026/12/10/2026-12-10-ddp-token-mean/">《四个 token、两个 rank，为什么 DDP 算出了零梯度？》</a>演示了怎样算这个分母。本文让每个样本占相同的比重，单独观察同步时机。</li>
+<li>两个进程都能走到约定的最后一次同步。如果一个进程先读完，另一个还要反传，就要检查双方接下来的通信能否配对。<a href="/2026/12/05/2026-12-05-pytorch-ddp-uneven-inputs/">《最后一批数据，DDP 在等谁？》</a>里用两个进程复现了这种情况。</li>
+</ul>
+<h2 id="七、在自己的训练循环里怎么查？">七、在自己的训练循环里怎么查？</h2>
+<p>先挑一次完整的参数更新，从清空梯度开始，跟到 <code>step()</code> 结束。按微批给反传和指标代码分别加上标签，再看 AllReduce 落在哪个标签下。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">from</span> torch.profiler <span class="keyword">import</span> record_function</span><br><span class="line"></span><br><span class="line"><span class="keyword">with</span> record_function(<span class="string">f&quot;backward_<span class="subst">&#123;i&#125;</span>&quot;</span>):</span><br><span class="line">    loss.backward()</span><br><span class="line"></span><br><span class="line"><span class="keyword">with</span> record_function(<span class="string">f&quot;metric_<span class="subst">&#123;i&#125;</span>&quot;</span>):</span><br><span class="line">    dist.all_reduce(value)</span><br></pre></td></tr></table></figure>
+<p><a href="/examples/ddp-no-sync.py">下载完整的八组实验脚本</a>。在安装了 Python 3.12、支持 CPU 性能分析和 Gloo 的环境里，将文件保存为 <code>ddp-no-sync.py</code> 后运行。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">python3.12 -m venv .venv</span><br><span class="line">.venv/bin/python -m pip install torch==2.8.0</span><br><span class="line">.venv/bin/python ddp-no-sync.py</span><br></pre></td></tr></table></figure>
+<p>脚本通过 <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/profiler.html">PyTorch Profiler</a> 记录 CPU 事件。找到名为 <code>c10d::allreduce_</code> 的调用后，沿父事件查到对应的反传或指标标签。只计发起调用的这层，避免又把同一次调用在 Gloo 内部的执行记一遍。两个进程分别统计，并核对结果。下面摘出三组输出中的调用次数，四个位置依次代表四个微批。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">B  grad_calls=[1, 1, 1, 1]  metric_calls=[0, 0, 0, 0]</span><br><span class="line">E  grad_calls=[0, 0, 0, 1]  metric_calls=[1, 1, 1, 1]</span><br><span class="line">F  grad_calls=[0, 0, 0, 1]  metric_calls=[0, 0, 0, 1]</span><br></pre></td></tr></table></figure>
+<p>把这个方法用到实际训练中，先确定三个数。</p>
+<ol>
+<li><strong>每次更新有几个微批？</strong> 确认清零和更新各发生一次，最后一个微批确实执行了正常的前向和反传。</li>
+<li><strong>一次正常反传有几个梯度桶？</strong> 本文只有一个参数、一个桶。对更大的模型，先观察预热后一次普通反传的调用数量。若每轮都稳定归约 6 个桶，四轮逐次同步预计调用 24 次，保留最后一轮预计调用 6 次。这是按桶数推算的例子。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/notes/ddp.html">DDP 梯度分桶与通信顺序</a></li>
+<li><strong>还有几次通信来自其他代码？</strong> 对照调用位置，把日志、评测等显式通信分开看。其他版本或后端的事件名称可能不同，先在已知调用上确认。实际使用 GPU 集群时，再结合设备时间线和整步耗时判断收益。</li>
+</ol>
+<p>回到最初的问题。把 <code>step()</code> 放在循环外，决定的是权重何时更新。把前三轮的模型调用也放进 <code>no_sync()</code>，才改变了这些梯度何时交给其他进程。</p>
+<h2 id="八、理解检查">八、理解检查</h2>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>四个微批只更新一次。前三次都在 no_sync 外算好模型输出，再进去计算损失和反传。这个单桶模型会同步几次梯度？</legend><div class="quiz-option"><input type="radio" id="quiz-scope-0" name="quiz-scope"><label for="quiz-scope-0">一次</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>只推迟优化器更新还不够。DDP 在前三次前向返回前已经安排了本轮同步。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-scope-1" name="quiz-scope"><label for="quiz-scope-1">四次</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>四次调用模型时都允许同步。要把前三次的模型调用也放进 no_sync。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-scope-2" name="quiz-scope"><label for="quiz-scope-2">零次</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>即使前三次都正确关闭同步，最后一次正常的前向和反向仍会触发同步。</p></div></div></fieldset>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>两个进程都记录到五次 AllReduce，反传里一次，指标里四次。只关心整步平均损失时，可以怎样减少调用？</legend><div class="quiz-option"><input type="radio" id="quiz-trace-0" name="quiz-trace"><label for="quiz-trace-0">把第 4 次反传也放进 no_sync</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>这样会跳过仅剩的梯度同步。D 组两个进程把同一个权重分别更新成了 16 和 8。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-trace-1" name="quiz-trace"><label for="quiz-trace-1">让 0 号单独调用一次全组 AllReduce</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>同一通信组的所有进程都要按约定参加。只让 0 号打印日志，其他进程仍需参加归约。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-trace-2" name="quiz-trace"><label for="quiz-trace-2">每个进程先累加本地指标，最后共同归约一次</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>F 组保留一次梯度同步和一次指标归约。整步平均损失仍是 40，代价是不能逐个微批看到全局指标。</p></div></div></fieldset>
+<script defer src="/js/path-figure.js"></script></article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/30/2026-12-30-pytorch-ddp-no-sync/">https://roger-lv.github.io/2026/12/30/2026-12-30-pytorch-ddp-no-sync/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83/">分布式训练</a><a class="post-meta__tags" href="/tags/DDP/">DDP</a><a class="post-meta__tags" href="/tags/pytorch-mixed/">PyTorch</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/29/2026-12-29-postgresql-outbox-id-cursor/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">Outbox 按 ID 轮询，为什么漏发了 101？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/05/2026-12-05-pytorch-ddp-uneven-inputs/"><time class="post-index-label" datetime="2026-12-05T01:11:00.000Z">2026-12-05</time><span class="post-index-title">最后一批数据，DDP 在等谁？</span></a></li><li><a class="post-index-row" href="/2026/12/10/2026-12-10-ddp-token-mean/"><time class="post-index-label" datetime="2026-12-10T01:15:00.000Z">2026-12-10</time><span class="post-index-title">四个 token、两个 rank，为什么 DDP 算出了零梯度？</span></a></li><li><a class="post-index-row" href="/2026/12/26/2026-12-26-pytorch-optimizer-state-order/"><time class="post-index-label" datetime="2026-12-26T01:15:00.000Z">2026-12-26</time><span class="post-index-title">权重和梯度都对，为什么 PyTorch 续训第一步就走偏了？</span></a></li><li><a class="post-index-row" href="/2026/08/14/2026-08-14-%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83%E6%A0%B8%E5%BF%83%E6%8A%80%E6%9C%AF%E4%BB%8EFSDP%E5%88%B0AllReduce/"><time class="post-index-label" datetime="2026-08-13T16:00:00.000Z">2026-08-14</time><span class="post-index-title">分布式训练核心技术:从 FSDP 到 All-Reduce 算法全景解析</span></a></li><li><a class="post-index-row" href="/2026/12/01/2026-12-01-nccl-work-ring-simple-ll-protocol/"><time class="post-index-label" datetime="2026-12-01T09:22:00.000Z">2026-12-01</time><span class="post-index-title">深入 NCCL 源码：从异步通信、Ring AllReduce 到 GPU 端 Simple / LL Protocol</span></a></li><li><a class="post-index-row" href="/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/"><time class="post-index-label" datetime="2026-12-01T08:09:00.000Z">2026-12-01</time><span class="post-index-title">Megatron-LM 分布式训练源码：从 Rank 13 的通信组追到 ncclAllReduce</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%80%E3%80%81%E5%85%88%E7%9C%8B%E4%B8%80%E6%AC%A1%E5%8F%8D%E5%90%91%E4%BC%A0%E6%92%AD"><span class="toc-text">一、先看一次反向传播</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BA%8C%E3%80%81%E5%89%8D%E4%B8%89%E8%BD%AE%E5%90%84%E7%AE%97%E5%90%84%E7%9A%84%EF%BC%8C%E6%9C%80%E5%90%8E%E8%BF%98%E8%83%BD%E5%BE%97%E5%88%B0-8-%E5%90%97%EF%BC%9F"><span class="toc-text">二、前三轮各算各的，最后还能得到 8 吗？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%89%E3%80%81no-sync-%E5%BA%94%E8%AF%A5%E6%94%BE%E5%9C%A8%E5%93%AA%E4%B8%80%E8%A1%8C%EF%BC%9F"><span class="toc-text">三、no_sync 应该放在哪一行？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%9B%9B%E3%80%81%E4%B8%A4%E4%B8%AA%E8%BF%9B%E7%A8%8B%E5%90%84%E8%87%AA%E8%AE%B0%E5%BD%95%E5%88%B0%E4%BA%86%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">四、两个进程各自记录到了什么？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BA%94%E3%80%81%E4%B8%BA%E4%BB%80%E4%B9%88%E6%94%B9%E5%AF%B9%E4%BB%A5%E5%90%8E%EF%BC%8C%E8%B7%9F%E8%B8%AA%E9%87%8C%E5%8F%8D%E8%80%8C%E6%9C%89%E4%BA%94%E6%AC%A1%E9%80%9A%E4%BF%A1%EF%BC%9F"><span class="toc-text">五、为什么改对以后，跟踪里反而有五次通信？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%85%AD%E3%80%81%E6%9C%80%E5%90%8E%E5%8F%AA%E5%89%A9%E4%B8%A4%E4%B8%AA%E5%BE%AE%E6%89%B9%E6%80%8E%E4%B9%88%E5%8A%9E%EF%BC%9F"><span class="toc-text">六、最后只剩两个微批怎么办？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%83%E3%80%81%E5%9C%A8%E8%87%AA%E5%B7%B1%E7%9A%84%E8%AE%AD%E7%BB%83%E5%BE%AA%E7%8E%AF%E9%87%8C%E6%80%8E%E4%B9%88%E6%9F%A5%EF%BC%9F"><span class="toc-text">七、在自己的训练循环里怎么查？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%85%AB%E3%80%81%E7%90%86%E8%A7%A3%E6%A3%80%E6%9F%A5"><span class="toc-text">八、理解检查</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
