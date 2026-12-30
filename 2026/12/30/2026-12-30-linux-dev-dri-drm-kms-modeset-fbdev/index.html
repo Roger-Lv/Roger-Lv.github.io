@@ -1,0 +1,527 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>nvidia-smi 正常，为什么没有 /dev/dri？从设备节点读懂 DRM、KMS 和 fbdev | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="nvidia-smi 能列出显卡，为什么 &#x2F;dev&#x2F;dri 却不存在？从 nvidia_drm 的加载状态查起，沿一帧图像的显示路径理解 KMS 和 fbdev，再从源码追踪设备节点的创建过程。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="nvidia-smi 正常，为什么没有 &#x2F;dev&#x2F;dri？从设备节点读懂 DRM、KMS 和 fbdev">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/30/2026-12-30-linux-dev-dri-drm-kms-modeset-fbdev/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="nvidia-smi 能列出显卡，为什么 &#x2F;dev&#x2F;dri 却不存在？从 nvidia_drm 的加载状态查起，沿一帧图像的显示路径理解 KMS 和 fbdev，再从源码追踪设备节点的创建过程。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-30T09:49:35.000Z">
+<meta property="article:modified_time" content="2026-12-30T09:51:25.847Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="Linux">
+<meta property="article:tag" content="GPU">
+<meta property="article:tag" content="NVIDIA">
+<meta property="article:tag" content="DRM">
+<meta property="article:tag" content="KMS">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "nvidia-smi 正常，为什么没有 /dev/dri？从设备节点读懂 DRM、KMS 和 fbdev",
+  "url": "https://roger-lv.github.io/2026/12/30/2026-12-30-linux-dev-dri-drm-kms-modeset-fbdev/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-30T09:49:35.000Z",
+  "dateModified": "2026-12-30T09:51:25.847Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/30/2026-12-30-linux-dev-dri-drm-kms-modeset-fbdev/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'nvidia-smi 正常，为什么没有 /dev/dri？从设备节点读懂 DRM、KMS 和 fbdev',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/posts/stack-table.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">437</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">560</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">nvidia-smi 正常，为什么没有 /dev/dri？从设备节点读懂 DRM、KMS 和 fbdev</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-phrase">nvidia-smi 正常，为什么没有 /dev/dri？</span><span class="title-phrase">从设备节点读懂 DRM、KMS 和 fbdev</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-30T09:49:35.000Z" title="Published 2026-12-30 17:49:35">2026-12-30</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/Linux/">Linux</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>在一台 Linux 宿主机上排查 GPU 环境时，我碰到了一个看似矛盾的现象。<code>nvidia-smi</code> 能列出显卡，<code>ls /dev/dri</code> 却提示目录不存在。显卡明明查得到，图形设备文件去哪儿了？</p>
+<p><strong>同一张 GPU 可以有多个访问入口。能查询 GPU 的状态，只能说明管理接口可用，无法据此判断图形接口是否已就绪。</strong></p>
+<p>为了看清区别，我们先复盘现场，再沿着一张图像从显存到显示器的路径，理解 DRM、KMS、<code>modeset</code> 和 <code>fbdev</code>。最后回到内核源码，看看 <code>/dev/dri</code> 到底在哪一步出现。</p>
+<blockquote>
+<p>案例已脱敏。现场记录仅保留影响判断的模块名和检查结果。下文的设备编号、示例输出和公开源码版本用于讲解，不代表原机配置。</p>
+</blockquote>
+<h2 id="1-从三条证据定位问题">1. 从三条证据定位问题</h2>
+<h3 id="第一条，磁盘上能找到模块">第一条，磁盘上能找到模块</h3>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">modinfo -F name nvidia_drm</span><br></pre></td></tr></table></figure>
+<p>输出是 <code>nvidia_drm</code>。这说明 <code>modinfo</code> 能在模块目录里找到它。至于运行中的内核有没有加载它，还得看 <code>lsmod</code>。</p>
+<h3 id="第二条，内核里少了一个名字">第二条，内核里少了一个名字</h3>
+<p>把 <code>lsmod</code> 的输出缩减到第一列，并只保留这次关心的模块。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">lsmod | awk <span class="string">&#x27;$1 ~ /^(nvidia|nvidia_uvm|nvidia_modeset|nvidia_drm|drm)$/ &#123;print $1&#125;&#x27;</span></span><br></pre></td></tr></table></figure>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">nvidia_modeset</span><br><span class="line">nvidia_uvm</span><br><span class="line">nvidia</span><br><span class="line">drm</span><br></pre></td></tr></table></figure>
+<p>其中有两个很像答案的名字。<code>drm</code> 说明 Linux 的通用图形框架已经加载，<code>nvidia_modeset</code> 说明 NVIDIA 自己的显示管理模块也在。可负责把 NVIDIA GPU 注册到 Linux DRM 框架里的 <strong><code>nvidia_drm</code> 没有出现在列表中</strong>。</p>
+<h3 id="第三条，内核也没列出-DRM-设备">第三条，内核也没列出 DRM 设备</h3>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">ls</span> -1 /sys/class/drm/</span><br><span class="line"><span class="built_in">sudo</span> <span class="built_in">cat</span> /sys/module/nvidia_drm/parameters/modeset</span><br></pre></td></tr></table></figure>
+<p>第一条命令只列出 <code>version</code>，第二条提示文件不存在。这里的 <code>version</code> 是 DRM 类的版本信息，不能算作一张显卡。参数文件缺失也不能读成 <code>modeset=0</code>，因为对应模块还没有加载。</p>
+<p><strong>现场能确认的结论是，<code>nvidia_drm</code> 已安装但未加载，当前看不到已注册的 DRM 显卡节点。</strong> 这解释了 NVIDIA 对应节点为什么缺席。至于模块为何没有自动加载、加载后能否成功注册设备，现场记录到这里为止。后文给出继续验证的方法。</p>
+<h2 id="2-同一张-GPU，为什么有好几个入口？">2. 同一张 GPU，为什么有好几个入口？</h2>
+<p><code>/dev/dri/</code> 是目录。DRI 是 Direct Rendering Infrastructure（直接渲染基础设施）的缩写，目录名沿用了这个称呼。目录里的 <code>card0</code>、<code>renderD128</code> 才是我们说的<strong>设备节点</strong>。它们在文件系统树里各占一个位置，程序可以通过路径打开它们，进而使用内核提供的设备接口。</p>
+<p>DRM 全称 Direct Rendering Manager（直接渲染管理器），是 Linux 内核的图形子系统。它为图形驱动提供设备注册、缓冲区共享、同步和显示管理等机制。应用通常通过图形库或用户态驱动和它打交道。</p>
+<p>下面按程序发出的请求划分入口。每一条箭头都表示调用方向。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;nvidia-smi&quot;] --&gt; B[&quot;NVML 管理库&quot;]
+    B --&gt; C[&quot;&#x2F;dev&#x2F;nvidiactl 等&quot;]
+    C --&gt; D[&quot;NVIDIA 驱动栈&quot;]
+    E[&quot;使用 DRM 的渲染程序&quot;] --&gt; F[&quot;&#x2F;dev&#x2F;dri&#x2F;renderD128&quot;]
+    G[&quot;桌面合成器&quot;] --&gt; H[&quot;&#x2F;dev&#x2F;dri&#x2F;card0&quot;]
+    F --&gt; I[&quot;Linux DRM 核心&quot;]
+    H --&gt; I
+    I --&gt; J[&quot;nvidia_drm&quot;]
+    J --&gt; D
+    D --&gt; L[&quot;同一张 GPU&quot;]</pre></div>
+<p>NVML 是 NVIDIA 的管理库，<code>nvidia-smi</code> 借助它查询设备状态。图中省略了部分库调用和驱动内部的细节。NVIDIA 的 Vulkan、OpenGL 实现也可能使用 <code>/dev/nvidia*</code> 接口。实际打开哪些设备，要看驱动和应用选择的后端。单凭 <code>/dev/dri</code> 缺失，无法断定所有离屏渲染都会失败。</p>
+<h3 id="如何读懂-card0-和-renderD128？">如何读懂 <code>card0</code> 和 <code>renderD128</code>？</h3>
+<p>在一台正常注册了 DRM 设备的机器上，<code>ls -l /dev/dri/</code> 可能包含以下两行。这里省略了时间等无关字段。</p>
+<figure class="highlight plaintext"><table><tr><td class="code"><pre><span class="line">crw-rw----  1 root video   226,   0  card0</span><br><span class="line">crw-rw----  1 root render  226, 128  renderD128</span><br></pre></td></tr></table></figure>
+<table class="stack-table"><thead>
+<tr>
+<th>看哪里</th>
+<th>它告诉我们什么</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="看哪里">行首的 <code>c</code></td>
+<td data-label="它告诉我们什么">这是字符设备文件。内核把针对它的操作交给相应的驱动处理。</td>
+</tr>
+<tr>
+<td data-label="看哪里"><code>226</code></td>
+<td data-label="它告诉我们什么">DRM 字符设备的主设备号。</td>
+</tr>
+<tr>
+<td data-label="看哪里"><code>0</code> 和 <code>128</code></td>
+<td data-label="它告诉我们什么">次设备号，用于区分 DRM 注册的不同接口。</td>
+</tr>
+<tr>
+<td data-label="看哪里"><code>card0</code></td>
+<td data-label="它告诉我们什么">主节点（Primary Node）。保留传统接口，驱动支持 KMS 时，具备相应权限的程序可通过它管理显示输出。</td>
+</tr>
+<tr>
+<td data-label="看哪里"><code>renderD128</code></td>
+<td data-label="它告诉我们什么">渲染节点（Render Node）。允许驱动开放的非特权操作，禁止设置显示模式。</td>
+</tr>
+</tbody></table>
+<p><strong>为什么从 128 开始？</strong> 以 Linux 6.6 为例，DRM 按节点类型划分次设备号区间，每段 64 个。主节点的类型编号为 0，渲染节点为 2，因此第一个渲染节点从 <code>2 × 64 = 128</code> 开始。<code>128</code> 是编号区间的起点，与机器装了多少张卡无关。</p>
+<p>在多卡机器上，别仅凭数字后缀关联 <code>card0</code>、<code>renderD128</code> 和 <code>nvidia0</code>。设备注册顺序可能不同，有些设备还只提供主节点。要确认前两个节点是否指向同一设备，可以比较以下两条命令解析出的路径。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">readlink</span> -f /sys/class/drm/card0/device</span><br><span class="line"><span class="built_in">readlink</span> -f /sys/class/drm/renderD128/device</span><br></pre></td></tr></table></figure>
+<p>把示例名换成实际存在的节点。对于 PCI 显卡，还可以在本机对照 <code>nvidia-smi --query-gpu=index,pci.bus_id --format=csv</code>，按 PCI 地址确认对应关系。</p>
+<h3 id="进程打开一个设备节点时，发生了什么？">进程打开一个设备节点时，发生了什么？</h3>
+<p>文件名帮助内核查找文件，inode 记录文件类型等元数据。对字符设备来说，inode 还记录了一个设备号 <code>i_rdev</code>。<strong>inode 编号标识文件系统里的对象，设备号帮助内核找到应当处理请求的驱动接口。</strong></p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;程序调用 open&quot;] --&gt; B[&quot;VFS 解析路径并取得 inode&quot;]
+    B --&gt; C{&quot;文件类型&quot;}
+    C --&gt;|普通文件| D[&quot;由文件系统处理文件内容&quot;]
+    C --&gt;|打开 renderD128| E[&quot;按设备号查找字符设备&quot;]
+    E --&gt; F[&quot;DRM 按次设备号找到驱动&quot;]
+    F --&gt; G[&quot;驱动执行 open&quot;]
+    G --&gt; H[&quot;成功后返回文件描述符&quot;]
+    H --&gt; I[&quot;程序按需调用 ioctl 或 mmap&quot;]</pre></div>
+<p>假设调用 <code>open(&quot;/dev/dri/renderD128&quot;, O_RDWR)</code>。VFS（虚拟文件系统）沿着路径查到对应的 inode，识别出这是一个字符设备。接着，<code>chrdev_open()</code> 找到字符设备的操作函数，DRM 的 <code>drm_stub_open()</code> 再按次设备号取得对应驱动的文件操作表。打开成功后，程序拿到一个文件描述符，可以用 <code>ioctl()</code> 发出驱动支持的请求，或用 <code>mmap()</code> 映射允许访问的缓冲区。</p>
+<p>这也解释了为什么 <code>mkdir /dev/dri</code> 解决不了问题。哪怕用 <code>mknod</code> 创建同名字符设备文件，内核里仍然需要有处理这个设备号的驱动。</p>
+<blockquote>
+<p>源码路标 · Linux 6.6 的 <a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/fs/char_dev.c#L373">字符设备打开逻辑</a>、<a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/drm_drv.c#L1027">DRM 打开逻辑</a>、<a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/include/drm/drm_file.h#L60">节点类型定义</a>和<a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/drm_drv.c#L120">次设备号分配</a>。</p>
+</blockquote>
+<h2 id="3-用一帧图像理解-KMS、modeset-和-fbdev">3. 用一帧图像理解 KMS、modeset 和 fbdev</h2>
+<p>假设我们在服务器上渲染一个三维场景，让虚拟相机输出一张图片。渲染完成后，显存里已经有了像素数据。这时可以把图像交给算法、保存到文件，也可以把它送上显示器。</p>
+<p><strong>画出一帧图像和把这一帧显示出来，是两件可以分开完成的事。</strong></p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;GPU 渲染一帧图像&quot;] --&gt; B[&quot;图像缓冲区&quot;]
+    B --&gt; C[&quot;离屏处理&quot;]
+    C --&gt; D[&quot;算法读取或保存图片&quot;]
+    B --&gt; E[&quot;作为显示用的帧缓冲区&quot;]
+    E --&gt; F[&quot;Plane 选择图层&quot;]
+    F --&gt; G[&quot;CRTC 合成图层并控制时序&quot;]
+    G --&gt; H[&quot;Encoder 编码输出信号&quot;]
+    H --&gt; I[&quot;Connector 对应显示接口&quot;]
+    I --&gt; J[&quot;显示器&quot;]
+    K[&quot;KMS 配置显示链路&quot;] -.-&gt; F
+    K -.-&gt; G
+    K -.-&gt; I</pre></div>
+<p>图中实线表示图像的去向，虚线表示配置关系。为了看清显示链路，省略了格式转换、桌面合成及同步等步骤。</p>
+<h3 id="KMS-管哪些事？">KMS 管哪些事？</h3>
+<p>KMS（Kernel Mode Setting，内核模式设置）是 DRM 中负责配置显示硬件的部分。这里的 Mode 指显示模式，比如 <code>1920 × 1080、60 Hz</code>。桌面合成器可以通过 KMS 指定使用哪个接口、输出什么分辨率、让哪个缓冲区出现在屏幕上。</p>
+<p>把图中的对象串起来看，<code>Framebuffer</code> 描述用于显示的图像及其像素格式、行跨度等信息。<code>Plane</code> 决定取图像中的哪一块、放到屏幕什么位置。<code>CRTC</code> 负责合成图层并产生显示时序。最后，输出信号经 <code>Encoder</code> 和 <code>Connector</code> 送往显示器。</p>
+<p>假设把外接显示器从 1080p 切到 4K，分辨率、画面尺寸和图层位置可能需要一起改变。**Atomic Modesetting（原子模式设置）**允许程序把相关变更打包提交，内核先检查整个组合是否有效，再统一应用，避免只改了一半就发现剩下的设置无法实现。</p>
+<h3 id="modeset-是谁的开关？"><code>modeset</code> 是谁的开关？</h3>
+<p><code>modeset</code> 是 NVIDIA 的 <code>nvidia_drm</code> 模块参数。它决定这份驱动是否向 Linux DRM 开放 KMS 能力。不要把它和前面 <code>lsmod</code> 里的 <code>nvidia_modeset</code> 混在一起。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>名称</th>
+<th>类型</th>
+<th>作用</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="名称"><code>drm</code></td>
+<td data-label="类型">Linux 内核子系统</td>
+<td data-label="作用">提供通用的图形设备框架</td>
+</tr>
+<tr>
+<td data-label="名称"><code>nvidia_modeset</code></td>
+<td data-label="类型">NVIDIA 内核模块</td>
+<td data-label="作用">实现 NVIDIA 自身的显示管理功能</td>
+</tr>
+<tr>
+<td data-label="名称"><code>nvidia_drm</code></td>
+<td data-label="类型">NVIDIA 内核模块</td>
+<td data-label="作用">将 NVIDIA GPU 接入 Linux DRM</td>
+</tr>
+<tr>
+<td data-label="名称"><code>nvidia_drm.modeset</code></td>
+<td data-label="类型">模块参数</td>
+<td data-label="作用">控制这份 DRM 驱动是否启用 KMS</td>
+</tr>
+<tr>
+<td data-label="名称"><code>nvidia_drm.fbdev</code></td>
+<td data-label="类型">模块参数</td>
+<td data-label="作用">控制是否尝试在 KMS 上提供传统帧缓冲设备接口</td>
+</tr>
+</tbody></table>
+<p>在下文分析的驱动版本中，<code>modeset=0</code> 时仍可注册 DRM 渲染节点。<code>modeset=1</code> 则额外开放显示设置能力。无论这个参数如何设置，<code>renderD*</code> 本身都不能用来修改显示模式。</p>
+<h3 id="为什么还要有-fbdev？">为什么还要有 <code>fbdev</code>？</h3>
+<p>先分清两个相近的词。<strong>Framebuffer</strong> 是帧缓冲区，最直观的理解是为一帧图像准备的像素存储。比如每像素 4 字节、不考虑对齐和压缩时，一帧 1080p 图像约占 <code>1920 × 1080 × 4 ≈ 7.91 MiB</code>。DRM 中的 framebuffer 对象描述如何解释相关的像素存储。</p>
+<p><strong>fbdev（Framebuffer Device）</strong> 是 Linux 传统的帧缓冲设备接口。老程序可以打开 <code>/dev/fb0</code>，通过 <code>ioctl()</code> 查询屏幕参数，再用 <code>mmap()</code> 映射驱动提供的缓冲区来绘制像素。Linux 本地文本控制台也可以借助 <code>fbcon</code> 将字符画到帧缓冲区上。</p>
+<p>现代 DRM 驱动可通过兼容层继续提供这种接口。对本文的 NVIDIA 示例而言，关系如下。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;传统绘图程序&quot;] --&gt; B[&quot;&#x2F;dev&#x2F;fb0&quot;]
+    B --&gt; C[&quot;fbdev 兼容层&quot;]
+    D[&quot;本地文本控制台 fbcon&quot;] --&gt; C
+    C --&gt; E[&quot;DRM KMS&quot;]
+    F[&quot;桌面合成器&quot;] --&gt; G[&quot;&#x2F;dev&#x2F;dri&#x2F;cardN&quot;]
+    G --&gt; E
+    E --&gt; H[&quot;显示硬件&quot;]</pre></div>
+<p>关掉 <code>fbdev</code>，不会让 Vulkan 或 OpenGL 失去创建渲染目标的能力。反过来，系统中即便有 <code>/dev/fb0</code>，也可能由固件帧缓冲驱动或另一张显卡提供。可用 <code>cat /proc/fb</code> 查看已注册的帧缓冲设备及其名称。</p>
+<h2 id="4-读源码，找出-dev-dri-出现的那一步">4. 读源码，找出 <code>/dev/dri</code> 出现的那一步</h2>
+<p>这里选用 NVIDIA Open GPU Kernel Modules <strong>570.124.04</strong> 和 Linux <strong>6.6</strong> 两个公开版本作阅读样本。不同发行版的模块默认值、补丁及内核辅助函数可能不同，下面的伪代码只保留影响判断的条件。</p>
+<h3 id="第一步，驱动声明它能做什么">第一步，驱动声明它能做什么</h3>
+<p>查看 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/570.124.04/kernel-open/nvidia-drm/nvidia-drm-drv.c#L1831"><code>nv_drm_driver</code> 的初始能力</a>和 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/570.124.04/kernel-open/nvidia-drm/nvidia-drm-drv.c#L1944"><code>nv_drm_update_drm_driver_features()</code></a>。</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 逻辑示意，省略其他能力和编译条件</span></span><br><span class="line">features = DRIVER_GEM | DRIVER_RENDER;</span><br><span class="line"></span><br><span class="line"><span class="keyword">if</span> (modeset) &#123;</span><br><span class="line">    features |= DRIVER_MODESET | DRIVER_ATOMIC;</span><br><span class="line">&#125;</span><br></pre></td></tr></table></figure>
+<p><code>DRIVER_GEM</code> 涉及图形缓冲对象管理，<code>DRIVER_RENDER</code> 让 DRM 核心为设备分配渲染节点。后面的条件只添加 <code>DRIVER_MODESET</code> 和 <code>DRIVER_ATOMIC</code>。因此碰到 <code>renderD*</code> 缺失，第一步应当检查设备有没有注册，直接调整 <code>modeset</code> 很可能查错了方向。</p>
+<h3 id="第二步，枚举-GPU，逐个注册-DRM-设备">第二步，枚举 GPU，逐个注册 DRM 设备</h3>
+<p><a target="_blank" rel="noopener" href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/570.124.04/kernel-open/nvidia-drm/nvidia-drm-drv.c#L2079"><code>nv_drm_probe_devices()</code></a> 更新能力、枚举 GPU，然后为每个设备调用 <code>nv_drm_register_drm_device()</code>。后者通过 <code>drm_dev_register()</code> 把设备发布给 Linux DRM 核心。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;加载 nvidia_drm&quot;] --&gt; B[&quot;设置驱动能力并枚举 GPU&quot;]
+    B --&gt; C{&quot;枚举到 GPU 吗？&quot;}
+    C --&gt;|否| D[&quot;模块可能在，但没有该设备节点&quot;]
+    C --&gt;|是| E[&quot;为每张卡分配 DRM 设备&quot;]
+    E --&gt; F[&quot;drm_dev_register&quot;]
+    F --&gt; G[&quot;drm_minor_register&quot;]
+    G --&gt; H[&quot;device_add 发布设备&quot;]
+    H --&gt; I[&quot;sysfs 显示设备信息&quot;]
+    H --&gt; J[&quot;devtmpfs 创建字符设备文件&quot;]
+    H --&gt; K[&quot;udev 接收事件并应用规则&quot;]</pre></div>
+<p>图中展示的是常见 Linux 宿主机上的成功注册路径。要追到目录名的来源，可以沿着内核代码再走三步。</p>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/drm_drv.c#L669"><code>drm_drv.c</code> 分配节点</a>时检查 <code>DRIVER_RENDER</code>。随后 <a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/drm_drv.c#L906"><code>drm_dev_register()</code></a> 发布已分配的节点。</li>
+<li><a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/drm_sysfs.c#L540"><code>drm_sysfs.c</code> 选择名称</a>，例如 <code>card0</code> 或 <code>renderD128</code>。<a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/drivers/gpu/drm/drm_sysfs.c#L96"><code>drm_devnode()</code></a> 为名称加上 <code>dri/</code> 前缀。<strong>这就是路径里 <code>dri</code> 这一段的由来。</strong></li>
+<li>Linux 设备核心的 <a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/drivers/base/core.c#L3598"><code>device_add()</code></a> 调用 <a target="_blank" rel="noopener" href="https://github.com/torvalds/linux/blob/v6.6/drivers/base/devtmpfs.c#L114"><code>devtmpfs_create_node()</code></a>。典型系统将 devtmpfs 挂载在 <code>/dev</code>，于是 <code>dri/renderD128</code> 就表现为 <code>/dev/dri/renderD128</code>。用户态的 udev 再按规则设置权限、属组和软链接等。</li>
+</ol>
+<p>这一步给排障提供了一个实用的分界。<code>/sys/class/drm</code> 帮我们观察内核注册了什么，<code>/dev/dri</code> 帮我们观察当前环境能看到哪些设备文件。两个地方都查，才能区分注册问题和设备文件可见性问题。</p>
+<h3 id="第三步，注册成功后再判断是否提供-fbdev">第三步，注册成功后再判断是否提供 fbdev</h3>
+<p>继续看 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/570.124.04/kernel-open/nvidia-drm/nvidia-drm-drv.c#L2024"><code>drm_dev_register()</code> 之后的分支</a>。</p>
+<figure class="highlight c"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment">// 逻辑示意。实际驱动按内核版本选择相应的辅助函数</span></span><br><span class="line"><span class="keyword">if</span> (drm_dev_register(dev, <span class="number">0</span>) != <span class="number">0</span>)</span><br><span class="line">    <span class="keyword">return</span>;  <span class="comment">// 实际源码还会回收资源</span></span><br><span class="line"></span><br><span class="line"><span class="keyword">if</span> (fbdev &amp;&amp; drm_core_check_feature(dev, DRIVER_MODESET))</span><br><span class="line">    setup_fbdev_compatibility(dev);</span><br></pre></td></tr></table></figure>
+<p>这里的 <code>setup_fbdev_compatibility</code> 是便于阅读的伪函数。只有驱动支持相应功能、<code>fbdev</code> 参数开启，并且设备已启用 KMS，才会尝试初始化兼容层。</p>
+<table class="stack-table"><thead>
+<tr>
+<th><code>modeset</code></th>
+<th><code>fbdev</code></th>
+<th>可注册 DRM 渲染节点</th>
+<th>通过 DRM 管理显示</th>
+<th>尝试提供 NVIDIA fbdev</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="modeset">0</td>
+<td data-label="fbdev">0</td>
+<td data-label="可注册 DRM 渲染节点">可以</td>
+<td data-label="通过 DRM 管理显示">关闭</td>
+<td data-label="尝试提供 NVIDIA fbdev">否</td>
+</tr>
+<tr>
+<td data-label="modeset">0</td>
+<td data-label="fbdev">1</td>
+<td data-label="可注册 DRM 渲染节点">可以</td>
+<td data-label="通过 DRM 管理显示">关闭</td>
+<td data-label="尝试提供 NVIDIA fbdev">否，缺少 KMS</td>
+</tr>
+<tr>
+<td data-label="modeset">1</td>
+<td data-label="fbdev">0</td>
+<td data-label="可注册 DRM 渲染节点">可以</td>
+<td data-label="通过 DRM 管理显示">开启</td>
+<td data-label="尝试提供 NVIDIA fbdev">否</td>
+</tr>
+<tr>
+<td data-label="modeset">1</td>
+<td data-label="fbdev">1</td>
+<td data-label="可注册 DRM 渲染节点">可以</td>
+<td data-label="通过 DRM 管理显示">开启</td>
+<td data-label="尝试提供 NVIDIA fbdev">是，能否出现 <code>/dev/fbN</code> 还取决于初始化结果</td>
+</tr>
+</tbody></table>
+<p>表格假定该版本的模块已加载、相关功能已编译且 GPU 能成功注册。<strong>模块未加载时，四行都不适用。</strong> 这正是本次排查的起点。</p>
+<h2 id="5-回到现场，下一步怎么查？">5. 回到现场，下一步怎么查？</h2>
+<p>先确定目标。如果任务只需要查询 GPU 或跑 CUDA，就用实际计算任务验证需求。若目的是运行离屏渲染，先看目标程序能否选中硬件 GPU 并产出图像。只有当程序确实依赖 DRM 节点，或需要排查节点为什么缺失时，才需要顺着下面的流程继续。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A{&quot;内核已加载 nvidia_drm 吗？&quot;}
+    A --&gt;|否| B{&quot;modinfo 能找到模块吗？&quot;}
+    B --&gt;|否| C[&quot;核对运行内核与驱动安装方式&quot;]
+    B --&gt;|是| D[&quot;核对策略，择机加载并复查&quot;]
+    A --&gt;|是| E{&quot;sysfs 有目标 GPU 的节点吗？&quot;}
+    D --&gt;|加载成功| E
+    D --&gt;|失败| F[&quot;查看模块与内核日志&quot;]
+    E --&gt;|否| F
+    E --&gt;|是| G{&quot;当前环境看得到设备文件吗？&quot;}
+    G --&gt;|否| H[&quot;查 devtmpfs 和挂载命名空间&quot;]
+    G --&gt;|是| I[&quot;查权限，验证应用实际用到的 GPU&quot;]</pre></div>
+<h3 id="先做只读检查">先做只读检查</h3>
+<p>下面的命令在宿主机上运行。不要把容器内看到的 <code>/dev</code> 直接当成宿主机的设备清单。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br><span class="line">8</span><br><span class="line">9</span><br><span class="line">10</span><br><span class="line">11</span><br></pre></td><td class="code"><pre><span class="line"><span class="comment"># 模块文件是否存在，运行中的内核是否已加载它</span></span><br><span class="line">modinfo -F filename nvidia_drm</span><br><span class="line">lsmod | grep -E <span class="string">&#x27;^(nvidia(_drm|_modeset|_uvm)?|drm)[[:space:]]&#x27;</span></span><br><span class="line"></span><br><span class="line"><span class="comment"># 内核是否注册设备，当前环境是否能看到设备文件</span></span><br><span class="line"><span class="built_in">ls</span> -l /sys/class/drm/</span><br><span class="line"><span class="built_in">ls</span> -l /dev/dri/</span><br><span class="line"></span><br><span class="line"><span class="comment"># 查看相关模块配置，预演加载动作，不执行加载</span></span><br><span class="line">modprobe -c | grep -E <span class="string">&#x27;^(blacklist|install|options|softdep) nvidia[-_]drm([[:space:]]|$)&#x27;</span></span><br><span class="line">modprobe -n -v nvidia_drm</span><br></pre></td></tr></table></figure>
+<p><code>modprobe -c</code> 展示合并后的配置。遇到 <code>blacklist</code> 要注意，它通常影响基于模块别名的自动加载，不能单凭这一行判定手动加载也会失败。<code>install</code> 规则还可能改写加载动作。预演只能看到计划执行的步骤，验证不了内核最终是否接受模块。</p>
+<h3 id="模块已安装但未加载，怎么继续验证？">模块已安装但未加载，怎么继续验证？</h3>
+<p>若确认需要 DRM、节点配置允许加载，并已选好空闲测试机或维护窗口，可以尝试下面的命令。它会改变运行中内核的状态，且会采用现有模块配置。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">sudo</span> modprobe -v nvidia_drm</span><br></pre></td></tr></table></figure>
+<p>这里没有额外指定 <code>modeset=1</code>。当前要验证的是基本的 DRM 设备注册，保持已有显示配置更容易判断结果。无需先卸载正在使用的驱动，也无需为了这个测试改动开机配置。如果模块已经加载，重复运行 <code>modprobe</code> 通常不会改变现有参数。</p>
+<p>加载后分层检查。即使 <code>modprobe</code> 没有报错，下面的检查仍然有价值。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line">lsmod | grep <span class="string">&#x27;^nvidia_drm[[:space:]]&#x27;</span></span><br><span class="line"><span class="built_in">ls</span> -l /sys/class/drm/</span><br><span class="line"><span class="built_in">ls</span> -l /dev/dri/</span><br><span class="line"><span class="built_in">sudo</span> <span class="built_in">cat</span> /sys/module/nvidia_drm/parameters/modeset</span><br><span class="line"><span class="built_in">sudo</span> <span class="built_in">cat</span> /sys/module/nvidia_drm/parameters/fbdev</span><br></pre></td></tr></table></figure>
+<p>布尔参数一般显示为 <code>Y</code> 或 <code>N</code>。<code>modinfo -p nvidia_drm</code> 展示的是参数说明，<code>/sys/module/</code> 下才是本次加载的实际值。若模块已经加载但没有某个参数文件，还需检查该驱动版本和编译配置是否提供此参数。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>复查结果</th>
+<th>下一步</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="复查结果">找不到模块文件</td>
+<td data-label="下一步">用 <code>uname -r</code> 核对当前内核，检查对应驱动包、DKMS 构建状态，或确认是否由驱动容器管理。</td>
+</tr>
+<tr>
+<td data-label="复查结果">加载命令报错</td>
+<td data-label="下一步">保留原始报错，结合内核日志区分依赖、版本、签名或其他加载问题。</td>
+</tr>
+<tr>
+<td data-label="复查结果">模块已加载，<code>/sys/class/drm</code> 仍只有 <code>version</code></td>
+<td data-label="下一步">重点查 GPU 枚举和 DRM 设备注册。继续手工创建文件没有帮助。</td>
+</tr>
+<tr>
+<td data-label="复查结果">sysfs 有目标节点，<code>/dev/dri</code> 没有</td>
+<td data-label="下一步">用 <code>findmnt -T /dev</code> 检查挂载来源，核对是否处于受限的挂载命名空间。</td>
+</tr>
+<tr>
+<td data-label="复查结果">只有 <code>cardN</code>，缺少 <code>renderD*</code></td>
+<td data-label="下一步">先核对该节点属于哪张卡、哪个驱动，再检查其渲染节点支持和注册日志。</td>
+</tr>
+<tr>
+<td data-label="复查结果">节点存在，程序打开失败</td>
+<td data-label="下一步">看具体错误。若是 <code>Permission denied</code>，先用 <code>id</code>、<code>ls -l</code> 检查用户组和权限，再看容器设备访问策略。</td>
+</tr>
+</tbody></table>
+<p>在使用 systemd 的宿主机上，可以这样筛选本次启动的内核日志。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="built_in">sudo</span> journalctl -k -b --no-pager | grep -Ei <span class="string">&#x27;nvidia|nvrm|drm|module verification&#x27;</span> | <span class="built_in">tail</span> -n 80</span><br></pre></td></tr></table></figure>
+<p>分享日志前，删去主机名、账号、时间戳、设备唯一标识、内部路径和签名信息。保留模块名、出错函数、错误码和必要的上下文，通常就能继续讨论。</p>
+<h3 id="怎样才算验证完毕？">怎样才算验证完毕？</h3>
+<p>假设这台服务器要生成一张离屏图片。装有 Vulkan 工具时，可以先在<strong>实际运行程序的环境和用户身份下</strong>执行以下命令。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">vulkaninfo --summary</span><br></pre></td></tr></table></figure>
+<p>看 <code>deviceName</code> 和 <code>deviceType</code>。如果只列出 <code>llvmpipe</code> 一类的软件实现，就算命令成功退出，也没有验证目标 GPU。无桌面环境中关于 <code>DISPLAY</code> 或窗口表面的提示，需要结合设备枚举结果解读。</p>
+<p>最后让实际应用渲染一个已知场景，确认它选中了目标硬件，并检查输出图像是否符合预期。这样就能分别回答三个问题。</p>
+<ul>
+<li><strong>设备是否注册？</strong> 在 sysfs 中能找到目标 GPU 对应的 DRM 节点。</li>
+<li><strong>应用是否能访问？</strong> 进程在自己的运行环境里可以打开所需设备，且图形 API 能识别目标显卡。</li>
+<li><strong>任务是否跑通？</strong> 目标应用确实使用这张 GPU 产出预期的图像。</li>
+</ul>
+<p>如果硬件渲染已经成功，应用使用的后端又不依赖 DRM 节点，就没有必要为了补齐目录而开启整套显示功能。本例尚未取得加载后的设备列表和实际渲染结果，修复效果仍待验证。</p>
+<h2 id="6-下次看到这几个名字时">6. 下次看到这几个名字时</h2>
+<p>读到 <code>/dev/dri/renderD128</code>，先想到“程序通过哪个入口访问驱动”。读到 KMS 和 <code>modeset</code>，再问“谁来配置屏幕输出”。读到 <code>fbdev</code>，则想想“有没有传统程序或本地控制台需要帧缓冲接口”。</p>
+<p>这次最有用的线索恰好是两个看起来正常的结果。<code>modinfo</code> 找到了模块文件，<code>nvidia-smi</code> 也能查到 GPU。把它们分别和 <code>lsmod</code>、<code>/sys/class/drm</code> 放在一起看，才发现中间缺了把 GPU 接入 DRM 的那一步。</p>
+<h2 id="参考资料">参考资料</h2>
+<ul>
+<li><a target="_blank" rel="noopener" href="https://docs.kernel.org/gpu/drm-uapi.html">Linux 内核文档 · DRM 用户态接口与渲染节点</a> · 主节点、权限和渲染节点的边界。</li>
+<li><a target="_blank" rel="noopener" href="https://docs.kernel.org/gpu/drm-kms.html">Linux 内核文档 · KMS</a> · 显示对象、帧缓冲区和原子提交。</li>
+<li><a target="_blank" rel="noopener" href="https://docs.kernel.org/fb/framebuffer.html">Framebuffer 设备</a>、<a target="_blank" rel="noopener" href="https://docs.kernel.org/fb/fbcon.html">fbcon</a> 和 <a target="_blank" rel="noopener" href="https://docs.kernel.org/gpu/drm-kms-helpers.html">DRM KMS 辅助函数</a> · 传统接口和兼容层。</li>
+<li><a target="_blank" rel="noopener" href="https://download.nvidia.com/XFree86/Linux-x86_64/570.124.04/README/kms.html">NVIDIA 驱动说明 · DRM KMS</a> 和 <a target="_blank" rel="noopener" href="https://github.com/NVIDIA/open-gpu-kernel-modules/blob/570.124.04/kernel-open/nvidia-drm/nvidia-drm-linux.c#L32">模块参数声明</a> · 对照公开示例版本的参数语义。</li>
+<li><a target="_blank" rel="noopener" href="https://docs.nvidia.com/deploy/nvml-api/latest/index.html">NVIDIA NVML 文档</a> 和 <a target="_blank" rel="noopener" href="https://docs.omniverse.nvidia.com/dev-guide/latest/linux-troubleshooting.html">Omniverse Linux 排障指南</a> · 区分管理接口、Vulkan 枚举和实际渲染。</li>
+<li><a target="_blank" rel="noopener" href="https://docs.kernel.org/filesystems/vfs.html">VFS 与设备文件</a>、<a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man7/inode.7.html">inode(7)</a> 和 <a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man2/mknod.2.html">mknod(2)</a> · 设备节点与驱动的连接方式。</li>
+<li><a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man8/modprobe.8.html">modprobe(8)</a>、<a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man5/modprobe.d.5.html">modprobe.d(5)</a> 和 <a target="_blank" rel="noopener" href="https://man7.org/linux/man-pages/man7/udev.7.html">udev(7)</a> · 加载预演、模块配置与设备权限。</li>
+</ul>
+</article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/30/2026-12-30-linux-dev-dri-drm-kms-modeset-fbdev/">https://roger-lv.github.io/2026/12/30/2026-12-30-linux-dev-dri-drm-kms-modeset-fbdev/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/Linux/">Linux</a><a class="post-meta__tags" href="/tags/GPU/">GPU</a><a class="post-meta__tags" href="/tags/NVIDIA/">NVIDIA</a><a class="post-meta__tags" href="/tags/DRM/">DRM</a><a class="post-meta__tags" href="/tags/KMS/">KMS</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/30/2026-12-30-gpu-faults-ecc-xid-and-troubleshooting/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">八张 GPU，为什么只剩七张能调度？从 ECC、掉卡、驱动异常讲到 Xid</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/24/2026-12-24-gvisor-systrap-nvproxy/"><time class="post-index-label" datetime="2026-12-24T11:26:11.000Z">2026-12-24</time><span class="post-index-title">从 getpid() 到 GPU ioctl，读懂 gVisor 与 nvproxy</span></a></li><li><a class="post-index-row" href="/2026/12/23/2026-12-23-gpu-container-driver-mounts-and-debugging/"><time class="post-index-label" datetime="2026-12-23T07:20:02.000Z">2026-12-23</time><span class="post-index-title">为什么 PyTorch 能用 GPU，Isaac Sim 却启动失败？</span></a></li><li><a class="post-index-row" href="/2026/12/23/2026-12-23-linux-kubernetes-cluster-ops/"><time class="post-index-label" datetime="2026-12-23T02:49:30.000Z">2026-12-23</time><span class="post-index-title">Linux 与 Kubernetes 集群运维入门</span></a></li><li><a class="post-index-row" href="/2026/12/23/2026-12-23-nvidia-driver-capabilities-from-oci-to-mount/"><time class="post-index-label" datetime="2026-12-23T07:20:03.000Z">2026-12-23</time><span class="post-index-title">从 NVIDIA_DRIVER_CAPABILITIES 到 mount(2)：一个环境变量如何把驱动库带进容器</span></a></li><li><a class="post-index-row" href="/2024/09/28/2024-09-28-NVIDIA-device-plugin-for-Kubernetes%E5%8E%9F%E7%90%86%E5%88%86%E6%9E%90/"><time class="post-index-label" datetime="2024-09-27T16:00:00.000Z">2024-09-28</time><span class="post-index-title">NVIDIA device plugin for Kubernetes原理分析</span></a></li><li><a class="post-index-row" href="/2025/02/16/2025-02-16-k8s%E4%B8%AD%E9%80%9A%E8%BF%87pod%E8%8E%B7%E5%8F%96gpu%E4%BD%BF%E7%94%A8%E8%BF%9B%E7%A8%8B%E5%88%B0pod%E7%9A%84%E6%98%A0%E5%B0%84%E5%85%B3%E7%B3%BB%20-%20%E5%89%AF%E6%9C%AC/"><time class="post-index-label" datetime="2025-02-15T16:00:00.000Z">2025-02-16</time><span class="post-index-title">k8s中通过pod获取gpu使用进程到pod的映射关系</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%BB%8E%E4%B8%89%E6%9D%A1%E8%AF%81%E6%8D%AE%E5%AE%9A%E4%BD%8D%E9%97%AE%E9%A2%98"><span class="toc-text">1. 从三条证据定位问题</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%AC%AC%E4%B8%80%E6%9D%A1%EF%BC%8C%E7%A3%81%E7%9B%98%E4%B8%8A%E8%83%BD%E6%89%BE%E5%88%B0%E6%A8%A1%E5%9D%97"><span class="toc-text">第一条，磁盘上能找到模块</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%AC%AC%E4%BA%8C%E6%9D%A1%EF%BC%8C%E5%86%85%E6%A0%B8%E9%87%8C%E5%B0%91%E4%BA%86%E4%B8%80%E4%B8%AA%E5%90%8D%E5%AD%97"><span class="toc-text">第二条，内核里少了一个名字</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%AC%AC%E4%B8%89%E6%9D%A1%EF%BC%8C%E5%86%85%E6%A0%B8%E4%B9%9F%E6%B2%A1%E5%88%97%E5%87%BA-DRM-%E8%AE%BE%E5%A4%87"><span class="toc-text">第三条，内核也没列出 DRM 设备</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E5%90%8C%E4%B8%80%E5%BC%A0-GPU%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E6%9C%89%E5%A5%BD%E5%87%A0%E4%B8%AA%E5%85%A5%E5%8F%A3%EF%BC%9F"><span class="toc-text">2. 同一张 GPU，为什么有好几个入口？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%A6%82%E4%BD%95%E8%AF%BB%E6%87%82-card0-%E5%92%8C-renderD128%EF%BC%9F"><span class="toc-text">如何读懂 card0 和 renderD128？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E8%BF%9B%E7%A8%8B%E6%89%93%E5%BC%80%E4%B8%80%E4%B8%AA%E8%AE%BE%E5%A4%87%E8%8A%82%E7%82%B9%E6%97%B6%EF%BC%8C%E5%8F%91%E7%94%9F%E4%BA%86%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">进程打开一个设备节点时，发生了什么？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E7%94%A8%E4%B8%80%E5%B8%A7%E5%9B%BE%E5%83%8F%E7%90%86%E8%A7%A3-KMS%E3%80%81modeset-%E5%92%8C-fbdev"><span class="toc-text">3. 用一帧图像理解 KMS、modeset 和 fbdev</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#KMS-%E7%AE%A1%E5%93%AA%E4%BA%9B%E4%BA%8B%EF%BC%9F"><span class="toc-text">KMS 管哪些事？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#modeset-%E6%98%AF%E8%B0%81%E7%9A%84%E5%BC%80%E5%85%B3%EF%BC%9F"><span class="toc-text">modeset 是谁的开关？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E4%B8%BA%E4%BB%80%E4%B9%88%E8%BF%98%E8%A6%81%E6%9C%89-fbdev%EF%BC%9F"><span class="toc-text">为什么还要有 fbdev？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E8%AF%BB%E6%BA%90%E7%A0%81%EF%BC%8C%E6%89%BE%E5%87%BA-dev-dri-%E5%87%BA%E7%8E%B0%E7%9A%84%E9%82%A3%E4%B8%80%E6%AD%A5"><span class="toc-text">4. 读源码，找出 &#x2F;dev&#x2F;dri 出现的那一步</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%AC%AC%E4%B8%80%E6%AD%A5%EF%BC%8C%E9%A9%B1%E5%8A%A8%E5%A3%B0%E6%98%8E%E5%AE%83%E8%83%BD%E5%81%9A%E4%BB%80%E4%B9%88"><span class="toc-text">第一步，驱动声明它能做什么</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%AC%AC%E4%BA%8C%E6%AD%A5%EF%BC%8C%E6%9E%9A%E4%B8%BE-GPU%EF%BC%8C%E9%80%90%E4%B8%AA%E6%B3%A8%E5%86%8C-DRM-%E8%AE%BE%E5%A4%87"><span class="toc-text">第二步，枚举 GPU，逐个注册 DRM 设备</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E7%AC%AC%E4%B8%89%E6%AD%A5%EF%BC%8C%E6%B3%A8%E5%86%8C%E6%88%90%E5%8A%9F%E5%90%8E%E5%86%8D%E5%88%A4%E6%96%AD%E6%98%AF%E5%90%A6%E6%8F%90%E4%BE%9B-fbdev"><span class="toc-text">第三步，注册成功后再判断是否提供 fbdev</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E5%9B%9E%E5%88%B0%E7%8E%B0%E5%9C%BA%EF%BC%8C%E4%B8%8B%E4%B8%80%E6%AD%A5%E6%80%8E%E4%B9%88%E6%9F%A5%EF%BC%9F"><span class="toc-text">5. 回到现场，下一步怎么查？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#%E5%85%88%E5%81%9A%E5%8F%AA%E8%AF%BB%E6%A3%80%E6%9F%A5"><span class="toc-text">先做只读检查</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E6%A8%A1%E5%9D%97%E5%B7%B2%E5%AE%89%E8%A3%85%E4%BD%86%E6%9C%AA%E5%8A%A0%E8%BD%BD%EF%BC%8C%E6%80%8E%E4%B9%88%E7%BB%A7%E7%BB%AD%E9%AA%8C%E8%AF%81%EF%BC%9F"><span class="toc-text">模块已安装但未加载，怎么继续验证？</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#%E6%80%8E%E6%A0%B7%E6%89%8D%E7%AE%97%E9%AA%8C%E8%AF%81%E5%AE%8C%E6%AF%95%EF%BC%9F"><span class="toc-text">怎样才算验证完毕？</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E4%B8%8B%E6%AC%A1%E7%9C%8B%E5%88%B0%E8%BF%99%E5%87%A0%E4%B8%AA%E5%90%8D%E5%AD%97%E6%97%B6"><span class="toc-text">6. 下次看到这几个名字时</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8F%82%E8%80%83%E8%B5%84%E6%96%99"><span class="toc-text">参考资料</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
