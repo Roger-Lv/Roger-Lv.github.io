@@ -1,0 +1,446 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>PostgreSQL 唯一索引创建失败，谁拦住了重复领券？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="同一次领券，直接插入报重复，写上 ON CONFLICT 却找不到唯一索引。用 PostgreSQL 18.3 的六组实验，分析并发建索引的提交过程、INVALID 状态和失败后的恢复方式。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PostgreSQL 唯一索引创建失败，谁拦住了重复领券？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/31/2026-12-31-postgresql-invalid-unique-index/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="同一次领券，直接插入报重复，写上 ON CONFLICT 却找不到唯一索引。用 PostgreSQL 18.3 的六组实验，分析并发建索引的提交过程、INVALID 状态和失败后的恢复方式。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-31T06:09:57.000Z">
+<meta property="article:modified_time" content="2026-12-31T06:13:59.671Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="SQL">
+<meta property="article:tag" content="数据库">
+<meta property="article:tag" content="故障排查">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "PostgreSQL 唯一索引创建失败，谁拦住了重复领券？",
+  "url": "https://roger-lv.github.io/2026/12/31/2026-12-31-postgresql-invalid-unique-index/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-31T06:09:57.000Z",
+  "dateModified": "2026-12-31T06:13:59.671Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/31/2026-12-31-postgresql-invalid-unique-index/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'PostgreSQL 唯一索引创建失败，谁拦住了重复领券？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/posts/stack-table.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">439</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">560</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">PostgreSQL 唯一索引创建失败，谁拦住了重复领券？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-phrase">PostgreSQL 唯一索引创建失败，</span><span class="title-phrase">谁拦住了重复领券？</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-31T06:09:57.000Z" title="Published 2026-12-31 14:09:57">2026-12-31</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/%E5%90%8E%E7%AB%AF/">Backend Engineering</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><blockquote>
+<p>从一次重复领券出发，用六组实验解释 PostgreSQL 并发创建唯一索引的过程，以及构建中断后如何判断索引是否生效。</p>
+</blockquote>
+<h2 id="1-一次重复领券">1. 一次重复领券</h2>
+<p>一个活动允许每位用户领取一张优惠券。</p>
+<p>用户 42 已经在网页上领过活动 7 的优惠券。稍后，他又在 App 里点击了领取按钮。</p>
+<p>领券表里已经有一条记录。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">CREATE TABLE</span> public.coupon_issue (</span><br><span class="line">    campaign_id <span class="type">int</span> <span class="keyword">NOT NULL</span>,</span><br><span class="line">    user_id <span class="type">bigint</span> <span class="keyword">NOT NULL</span>,</span><br><span class="line">    channel text <span class="keyword">NOT NULL</span></span><br><span class="line">);</span><br><span class="line"></span><br><span class="line"><span class="keyword">INSERT INTO</span> public.coupon_issue <span class="keyword">VALUES</span> (<span class="number">7</span>, <span class="number">42</span>, <span class="string">&#x27;web&#x27;</span>);</span><br></pre></td></tr></table></figure>
+<p>最直观的实现是先按活动和用户查询。如果查到了，就返回“已经领取”。如果没查到，就插入一条记录。</p>
+<p>这能处理先后到达的请求。但如果第一次领券时，网页和 App 同时发起请求，两个请求可能都查不到记录，随后各自插入一行。</p>
+<p>因此，我们准备给 <code>(campaign_id, user_id)</code> 增加一个唯一索引。无论用户从哪个渠道进入，同一个活动下只能保留一条该用户的领券记录。</p>
+<p>线上一直有人领券。为了允许其他请求在建索引期间继续写入，迁移脚本使用了 <code>CONCURRENTLY</code>。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">CREATE</span> <span class="keyword">UNIQUE</span> INDEX CONCURRENTLY uq_coupon_once</span><br><span class="line"><span class="keyword">ON</span> public.coupon_issue (campaign_id, user_id);</span><br></pre></td></tr></table></figure>
+<p>现在假设迁移执行到一半，被取消了。发布工具记录了失败，业务服务还在运行。</p>
+<p>这时用户 42 又来领券。服务直接执行下面的语句。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">INSERT INTO</span> public.coupon_issue <span class="keyword">VALUES</span> (<span class="number">7</span>, <span class="number">42</span>, <span class="string">&#x27;app&#x27;</span>);</span><br></pre></td></tr></table></figure>
+<p>数据库返回 <code>23505</code>，表示违反唯一性要求。错误中指出的索引正是 <code>uq_coupon_once</code>。</p>
+<p>既然已经能检测到冲突，我们把重复领券改成直接跳过。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">INSERT INTO</span> public.coupon_issue <span class="keyword">VALUES</span> (<span class="number">7</span>, <span class="number">42</span>, <span class="string">&#x27;app&#x27;</span>)</span><br><span class="line"><span class="keyword">ON</span> CONFLICT (campaign_id, user_id) DO NOTHING;</span><br></pre></td></tr></table></figure>
+<p>这一次，数据库却返回了另一个错误。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line">42P10</span><br><span class="line">there is no unique or exclusion constraint matching the ON CONFLICT specification</span><br></pre></td></tr></table></figure>
+<p>同一张表、同一对列、同一条记录。前一条 SQL 说记录重复，后一条 SQL 却找不到可以处理这次冲突的唯一索引。</p>
+<p><strong>在 PostgreSQL 中，并发创建的唯一索引可以先参与新数据的写入，稍后才对查询和指定列的冲突处理生效。如果创建过程在这两步之间中断，前一步的结果可能已经提交。</strong></p>
+<span id="more"></span>
+<h2 id="2-创建一个索引，为什么要分几次提交？">2. 创建一个索引，为什么要分几次提交？</h2>
+<p>普通的 <code>CREATE INDEX</code> 在构建期间会阻挡表上的写入。并发创建索引允许业务继续修改数据，同时也带来了一个问题。</p>
+<p>假设数据库已经扫描过领券表的某个位置，随后有一笔新的领券记录写了进去。第一次扫描得到的索引里，可能没有这条记录。</p>
+<p>PostgreSQL 需要处理两类数据。</p>
+<ol>
+<li>扫描过程中，已经写入表、但可能遗漏在新索引之外的记录。</li>
+<li>从某个时间点开始，后续业务请求不断插入或更新的记录。</li>
+</ol>
+<p>解决第二个问题，可以先要求新的写入维护索引。再回过头来检查第一个问题，补齐构建期间可能遗漏的记录。</p>
+<h3 id="2-1-索引的两个状态">2.1 索引的两个状态</h3>
+<p>PostgreSQL 在系统目录 <code>pg_index</code> 中记录索引状态。这里先看两个字段。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>字段</th>
+<th>作用</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="字段"><code>indisready</code></td>
+<td data-label="作用">执行插入和更新时，是否需要维护这个索引</td>
+</tr>
+<tr>
+<td data-label="字段"><code>indisvalid</code></td>
+<td data-label="作用">这个索引是否已经通过验证，可以供查询规划器使用</td>
+</tr>
+</tbody></table>
+<p>下文将它们分别简称为 <code>ready</code> 和 <code>valid</code>。查询规划器负责决定一条查询应该怎样执行，例如直接扫描整张表，或者从某个索引定位记录。</p>
+<h3 id="2-2-从登记到可用">2.2 从登记到可用</h3>
+<p>沿着一次成功的并发构建，观察其他连接在不同阶段能看到什么。图中的 1 表示真，0 表示假。特别留意第二步和第三步。</p><div class="article-path"><path-figure src="/figures/pg-invalid-unique.json"><details><summary>唯一索引什么时候开始拦截重复领券？ · 分步图解</summary><ol><li><strong>索引名已经可见</strong>。定义已提交，首次扫描还没开始。这时取消，重复领取仍可能写入两行。</li><li><strong>新写入开始维护索引</strong>。第一轮构建已提交。用户 42 的旧记录已经在索引里，再插入同一个键会触发唯一性检查。</li><li><strong>校验之后还要等旧快照</strong>。第二轮检查已经补齐遗漏的索引项。若在等待期间取消，已经生效的写入检查会保留下来。</li><li><strong>规划器可以选择索引</strong>。旧快照释放，有效标记提交。查询可以使用索引，指定活动和用户两列的 ON CONFLICT 也能找到它。</li></ol></details></path-figure></div>
+<p><strong>第一步，登记索引。</strong> 数据库先把索引定义写入系统目录并提交。用索引名已经能查到它，此时两个字段都是 <code>false</code>。</p>
+<p><strong>第二步，构建索引。</strong> 等待可能影响第一次扫描的写事务结束，扫描领券表并建立索引。这个阶段提交后，<code>ready</code> 变成 <code>true</code>。后续新写入开始维护它，<code>valid</code> 仍然是 <code>false</code>。</p>
+<p><strong>第三步，校验历史数据。</strong> 数据库等待可能遗漏索引维护的旧写事务结束，再次检查表和索引，补上缺失的索引项。</p>
+<p>即便校验完成，还有一个问题。较早开始的查询可能仍然看到旧版本的行，而新索引不一定包含这些旧版本。因此，构建进程还要等待可能受影响的旧快照释放。快照可以理解为一次查询所能看到的那一版数据。</p>
+<p><strong>第四步，标记有效。</strong> 满足上述条件后，数据库将 <code>valid</code> 设为 <code>true</code> 并提交。新查询可以考虑使用这个索引。</p>
+<p>这里最容易忽略的是第二步结束时的那次提交。后面的校验或等待被取消，已经提交的 <code>ready</code> 不会跟着撤销。</p>
+<p>这也是为什么 <code>CREATE INDEX CONCURRENTLY</code> 需要在显式事务块之外单独执行。使用迁移工具时，要确认它是否默认给整份脚本包了一层事务。</p>
+<p><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/sql-createindex.html">PostgreSQL 18 的并发建索引说明</a> · <a target="_blank" rel="noopener" href="https://github.com/postgres/postgres/blob/REL_18_3/src/backend/commands/indexcmds.c#L1704-L1734">18.3 源码中的阶段提交</a> · <a target="_blank" rel="noopener" href="https://github.com/postgres/postgres/blob/REL_18_3/src/backend/commands/indexcmds.c#L1755-L1808">等待旧快照并标记有效</a></p>
+<h2 id="3-同样是取消，结果一样吗？">3. 同样是取消，结果一样吗？</h2>
+<p>我们把正常完成的构建记作 A 组。再做两次实验，只改变取消构建的时机。B 组在第一次扫描前取消，C 组在校验后的等待阶段取消。</p>
+<p>两次实验都从同一条领券记录开始。我们让两个连接分别保留一个未结束的事务。</p>
+<ul>
+<li><strong>写入连接</strong>替用户 99 领取一张券，暂不提交。</li>
+<li><strong>查询连接</strong>在可重复读隔离级别下查一次用户 42 的领券记录，保持事务打开。这样它会一直保留这次读取使用的快照。</li>
+</ul>
+<p>第三个连接开始创建唯一索引。第四个连接只负责观察进度，在指定阶段取消本次实验的构建命令。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant W as 写入连接
+    participant I as 建索引
+    participant R as 查询连接
+    R-&gt;&gt;R: 读取 42，保留快照
+    W-&gt;&gt;W: 插入 99，暂不提交
+    I-&gt;&gt;W: 等待旧写事务
+    Note over W,I: B 组在此取消
+    W--&gt;&gt;I: C 组回滚 99
+    I-&gt;&gt;I: 完成初建并提交，随后校验
+    I-&gt;&gt;R: 等待旧快照
+    Note over I,R: C 组在此取消</pre></div>
+<p>图中的跨连接箭头表示等待关系和等待解除。整个实验没有让用户 99 的领券记录提交。</p>
+<h3 id="3-1-第一次扫描前取消">3.1 第一次扫描前取消</h3>
+<p>B 组等到构建进度显示 <code>waiting for writers before build</code>，也就是在等用户 99 所在的写事务结束。此时取消命令。</p>
+<p>索引名称已经存在，<code>ready=false</code>，<code>valid=false</code>。</p>
+<p>等实验连接释放事务后，重复插入用户 42 的记录，数据库返回 <code>INSERT 0 1</code>。最后一个数字表示插入了一行。如果业务提交这次写入，用户 42 就会有两条领券记录。</p>
+<h3 id="3-2-等待旧快照时取消">3.2 等待旧快照时取消</h3>
+<p>C 组的初始条件完全相同。区别在于这次先让写入连接回滚，允许构建继续。</p>
+<p>等到进度显示 <code>waiting for old snapshots</code>，并确认它在等待前面的查询连接，再取消命令。</p>
+<p>此时 <code>ready=true</code>，<code>valid=false</code>。同样插入用户 42 的记录，结果变成了 <code>23505</code>。换成还没有领过券的用户 43，仍然可以正常插入。</p>
+<p><strong>两次取消的错误码都是 <code>57014</code>，查看索引也都能看到 <code>INVALID</code>。仅凭这两个信息，无法判断重复领券会不会被拦住。</strong></p>
+<p>另一个需要注意的边界是，C 组证明了这次重复写入会被拒绝。只要索引还没有通过验证，就不能据此推断全表的历史数据已经满足唯一性要求。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/catalog-pg-index.html"><code>pg_index</code> 字段定义</a></p>
+<h2 id="4-为什么-ON-CONFLICT-反而报错？">4. 为什么 ON CONFLICT 反而报错？</h2>
+<p>再看 C 组。保留同一个无效索引，只改变插入语句的写法。</p>
+<p><img src="/figures/pg-invalid-unique-probes.svg" alt="同一份 ready 为真、valid 为假的唯一索引。普通插入报 23505，指定冲突列报 42P10，省略冲突目标则跳过了本次重复写入。" loading="lazy"></p>
+<h3 id="4-1-普通-INSERT">4.1 普通 INSERT</h3>
+<p>执行器把一行记录写入表时，还要为需要维护的索引写入索引项。</p>
+<p>C 组的唯一索引已经进入这个过程。插入 <code>(7, 42)</code> 时，索引里存在相同的键，唯一性检查失败，整条插入语句失败。</p>
+<h3 id="4-2-指定冲突列">4.2 指定冲突列</h3>
+<p><code>ON CONFLICT (campaign_id, user_id)</code> 多了一步。</p>
+<p>数据库在生成执行计划时，需要根据这两列找出能够判断冲突的唯一索引。PostgreSQL 将选出来负责判断冲突的索引称为 <strong>Arbiter Index</strong>。</p>
+<p>在 PostgreSQL 18.3 的<a target="_blank" rel="noopener" href="https://github.com/postgres/postgres/blob/REL_18_3/src/backend/optimizer/util/plancat.c#L810-L837">索引推断代码</a>中，<code>indisvalid=false</code> 的候选索引会被跳过。</p>
+<p>实验表上没有第二个满足要求的索引。因此，数据库在生成计划时就报了 <code>42P10</code>，还没有执行到写入记录的那一步。</p>
+<p><a href="/2026/12/21/2026-12-21-postgresql-on-conflict-returning/">之前的标签创建案例</a>中，数据库已经找到了有效的唯一索引，问题发生在跳过插入后，当前查询能否读到标签 ID。这里连负责判断冲突的索引都没有选出来。</p>
+<h3 id="4-3-省略冲突列">4.3 省略冲突列</h3>
+<p>还有一种写法。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">INSERT INTO</span> public.coupon_issue <span class="keyword">VALUES</span> (<span class="number">7</span>, <span class="number">42</span>, <span class="string">&#x27;app&#x27;</span>)</span><br><span class="line"><span class="keyword">ON</span> CONFLICT DO NOTHING;</span><br></pre></td></tr></table></figure>
+<p>这条语句没有指定要匹配的列。在这张表上，执行器会直接检查已经参与写入的唯一索引，无需先按列名选出一个索引。C 组的索引已经参与写入检查，实验结果是 <code>INSERT 0 0</code>，没有新增记录。</p>
+<p>把同一条语句放到 B 组，结果却是 <code>INSERT 0 1</code>。此时唯一索引还没有参与新写入。</p>
+<p>这两次请求都没有报错。一次阻止了重复领券，另一次却允许插入。</p>
+<p>生产环境中，如果表上还有其他唯一索引，省略冲突目标还可能跳过其他类型的冲突。因此，不建议为了消除 <code>42P10</code> 就直接删掉列名。</p>
+<p><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/sql-insert.html">PostgreSQL 18 的冲突目标说明</a> · <a target="_blank" rel="noopener" href="https://github.com/postgres/postgres/blob/REL_18_3/src/backend/executor/execIndexing.c#L580-L609">执行器如何选择需要检查的索引</a></p>
+<h2 id="5-迁移重试成功，索引修好了吗？">5. 迁移重试成功，索引修好了吗？</h2>
+<p>实际的迁移脚本经常会加上 <code>IF NOT EXISTS</code>，方便重复执行。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">CREATE</span> <span class="keyword">UNIQUE</span> INDEX CONCURRENTLY IF <span class="keyword">NOT</span> <span class="keyword">EXISTS</span> uq_coupon_once</span><br><span class="line"><span class="keyword">ON</span> public.coupon_issue (campaign_id, user_id);</span><br></pre></td></tr></table></figure>
+<p>D 组直接在 C 组留下的数据库上执行这条语句。</p>
+<p>客户端收到 <code>CREATE INDEX</code> 完成标记，同时收到一条 <code>NOTICE</code>，提示同名对象已经存在，本次创建被跳过。</p>
+<p>再次检查，索引的对象编号没有变化。<code>ready</code> 仍然为真，<code>valid</code> 仍然为假。指定冲突列的插入依旧报 <code>42P10</code>。</p>
+<p><strong><code>IF NOT EXISTS</code> 检查同名对象是否存在。它不会替迁移工具验证索引定义，也不会接着上一次中断的位置继续构建。</strong></p>
+<p>因此，一次索引迁移至少需要分别确认三件事。</p>
+<ol>
+<li>目标表上是否有预期的索引。</li>
+<li>索引定义是否符合业务要求，包括唯一性、列和过滤条件。</li>
+<li>索引是否已经构建完成，业务依赖的 SQL 能否正常执行。</li>
+</ol>
+<h2 id="6-生产环境如何排查和恢复？">6. 生产环境如何排查和恢复？</h2>
+<h3 id="6-1-先看构建是否仍在进行">6.1 先看构建是否仍在进行</h3>
+<p>发现 <code>INVALID</code> 时，先查 <a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/progress-reporting.html"><code>pg_stat_progress_create_index</code></a>。正常构建期间也会经过无效状态。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> pid, command, phase, current_locker_pid,</span><br><span class="line">       index_relid::regclass <span class="keyword">AS</span> index_name</span><br><span class="line"><span class="keyword">FROM</span> pg_stat_progress_create_index</span><br><span class="line"><span class="keyword">WHERE</span> relid <span class="operator">=</span> <span class="string">&#x27;public.coupon_issue&#x27;</span>::regclass;</span><br></pre></td></tr></table></figure>
+<p>如果还在等待，结合 <code>phase</code> 和 <code>current_locker_pid</code> 确认正在等谁。必要时按<a href="/2026/12/15/2026-12-15-postgresql-ddl-lock-queue/">锁等待排查方法</a>查看相关会话和事务的持续时间。</p>
+<p>查询进度时，还要结合当前连接的监控权限和迁移任务日志。一次没有查到进度，不能单独作为清理依据。</p>
+<h3 id="6-2-核对索引和业务数据">6.2 核对索引和业务数据</h3>
+<p>确认构建已经结束后，按目标表查询索引。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> indexrelid::regclass <span class="keyword">AS</span> index_name,</span><br><span class="line">       indisunique, indisready, indisvalid,</span><br><span class="line">       pg_get_indexdef(indexrelid) <span class="keyword">AS</span> definition</span><br><span class="line"><span class="keyword">FROM</span> pg_index</span><br><span class="line"><span class="keyword">WHERE</span> indrelid <span class="operator">=</span> <span class="string">&#x27;public.coupon_issue&#x27;</span>::regclass;</span><br></pre></td></tr></table></figure>
+<p>再按业务规则检查重复记录。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">SELECT</span> campaign_id, user_id, <span class="built_in">count</span>(<span class="operator">*</span>) <span class="keyword">AS</span> copies</span><br><span class="line"><span class="keyword">FROM</span> public.coupon_issue</span><br><span class="line"><span class="keyword">GROUP</span> <span class="keyword">BY</span> campaign_id, user_id</span><br><span class="line"><span class="keyword">HAVING</span> <span class="built_in">count</span>(<span class="operator">*</span>) <span class="operator">&gt;</span> <span class="number">1</span>;</span><br></pre></td></tr></table></figure>
+<p>这条查询适用于本文的两个非空列和无过滤条件的唯一索引。大表执行前要评估扫描成本。并发写入仍在继续时，这次查询也只能反映当前快照里的数据。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    A[&quot;发现无效索引&quot;] --&gt; B{&quot;构建仍在运行？&quot;}
+    B --&gt;|是| C[&quot;核对阶段和等待会话&quot;]
+    B --&gt;|已确认结束| D{&quot;定义正确且数据无重复？&quot;}
+    D --&gt;|否| E[&quot;核对流水，修正数据或定义&quot;]
+    D --&gt;|是| F[&quot;重建并验证索引&quot;]
+    E --&gt; G[&quot;按修正后的方案重新迁移&quot;]
+    G --&gt; H[&quot;复查领券请求和记录数&quot;]
+    F --&gt; H</pre></div>
+<h3 id="6-3-定义正确，数据没有重复">6.3 定义正确，数据没有重复</h3>
+<p>E 组保留前面的索引定义，单独执行了并发重建。</p>
+<figure class="highlight sql"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">REINDEX INDEX CONCURRENTLY public.uq_coupon_once;</span><br></pre></td></tr></table></figure>
+<p>在 PostgreSQL 18.3 的这次实验中，重建后索引名称相同，对象编号发生变化。<code>ready</code> 和 <code>valid</code> 都变成了 <code>true</code>。这时，指定两列的 <code>ON CONFLICT</code> 可以正常跳过重复领取。</p>
+<p>如果要并发重建一个无效索引，PostgreSQL 18 支持使用这里的 <code>REINDEX INDEX</code> 形式。它也需要在显式事务块之外执行。重建需要额外的存储空间，也可能再次等待旧事务或失败。<a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/sql-reindex.html">REINDEX 的限制和失败处理</a></p>
+<h3 id="6-4-定义错误，或者历史数据已经重复">6.4 定义错误，或者历史数据已经重复</h3>
+<p>如果索引建错了列，按原定义重建也得不到想要的规则。需要设计正确的索引，并安排新旧规则切换的顺序。</p>
+<p>如果同一用户已经有两笔发券记录，需要先核对发券流水、券码和核销情况。数据库里删除一行，并不会自动收回已经发出去的券。</p>
+<p>在确认业务处理方式之前，领券服务可以暂时关闭受影响活动的发放入口。对于可能仍在阻止重复写入的无效索引，先评估移除它会留下多长的保护空档，再决定如何替换。数据核对和迁移完成后，再恢复发放。</p>
+<h2 id="7-六组-PostgreSQL-实验">7. 六组 PostgreSQL 实验</h2>
+<p><a href="/examples/pg-invalid-unique.py">下载完整实验脚本</a>。本次实测使用 PostgreSQL 18.3、Python 3.12 和 psycopg 3.3.11。</p>
+<p>脚本会创建临时数据库实例，只监听独立目录中的 Unix 套接字。请使用普通用户运行，确保 <code>initdb</code> 和 <code>pg_ctl</code> 来自同一套 PostgreSQL 18 安装。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">python3.12 -m venv .venv</span><br><span class="line">.venv/bin/python -m pip install <span class="string">&#x27;psycopg[binary]==3.3.11&#x27;</span></span><br><span class="line">.venv/bin/python pg-invalid-unique.py</span><br></pre></td></tr></table></figure>
+<p>下面是三次独立运行都得到的结果。表中的两个状态依次为 <code>ready</code> 和 <code>valid</code>，1 表示真，0 表示假。每条测试写入单独执行，观察结果后回滚，避免上一条测试改变下一条测试的条件。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>实验条件</th>
+<th>状态</th>
+<th>普通重复插入</th>
+<th>指定两列跳过冲突</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="实验条件">A · 正常完成</td>
+<td data-label="状态">1 / 1</td>
+<td data-label="普通重复插入">23505</td>
+<td data-label="指定两列跳过冲突">跳过</td>
+</tr>
+<tr>
+<td data-label="实验条件">B · 第一次扫描前取消</td>
+<td data-label="状态">0 / 0</td>
+<td data-label="普通重复插入">插入一行</td>
+<td data-label="指定两列跳过冲突">42P10</td>
+</tr>
+<tr>
+<td data-label="实验条件">C · 等待旧快照时取消</td>
+<td data-label="状态">1 / 0</td>
+<td data-label="普通重复插入">23505</td>
+<td data-label="指定两列跳过冲突">42P10</td>
+</tr>
+<tr>
+<td data-label="实验条件">D · 在 C 上按同名重试</td>
+<td data-label="状态">1 / 0</td>
+<td data-label="普通重复插入">23505</td>
+<td data-label="指定两列跳过冲突">42P10</td>
+</tr>
+<tr>
+<td data-label="实验条件">E · 在 D 上并发重建</td>
+<td data-label="状态">1 / 1</td>
+<td data-label="普通重复插入">23505</td>
+<td data-label="指定两列跳过冲突">跳过</td>
+</tr>
+<tr>
+<td data-label="实验条件">F · 建索引前已有两张券</td>
+<td data-label="状态">0 / 0</td>
+<td data-label="普通重复插入">插入一行</td>
+<td data-label="指定两列跳过冲突">42P10</td>
+</tr>
+</tbody></table>
+<p>F 组没有主动取消。创建前，表里已经有两条 <code>(7, 42)</code> 记录。建索引本身报了 <code>23505</code>，残留索引的 <code>ready</code> 为假。它与 C 组的区别在于，失败发生在第一次扫描建立唯一索引的过程中。</p>
+<p>脚本还做了一次查询对照。按活动和用户读取 <code>channel</code> 时，A、E 使用了 <code>Index Scan</code>，其余四组都使用了 <code>Seq Scan</code>，也就是顺序扫描。</p>
+<p>由于实验表只有一两行，为了观察索引能否参与查询，我在测试事务里临时设置了 <a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/runtime-config-query.html"><code>enable_seqscan=off</code></a>。这个设置降低规划器选择顺序扫描的倾向。上述结果用于验证索引可用性，不能拿来比较性能。线上看到一次顺序扫描，也不能反推出索引失效。</p>
+<h2 id="8-上线后应该观察什么？">8. 上线后应该观察什么？</h2>
+<p>对于领券服务，我会把迁移和业务指标放在一起看。</p>
+<ul>
+<li><strong>迁移任务</strong>记录目标表、索引定义、执行结果和数据库通知。命令结束后回查状态，避免把同名跳过当成构建成功。</li>
+<li><strong>数据库监控</strong>关注长期处于等待阶段的构建任务，以及任务结束后仍然无效的索引。</li>
+<li><strong>领券接口</strong>按操作和索引名称区分 <code>23505</code>，单独统计 <code>42P10</code>。同时记录新增行数和跳过次数。</li>
+<li><strong>业务核对</strong>按活动和用户检查发券流水。一次重复请求应当保留原来的券，再给一位新用户发券应当只增加一条记录。</li>
+</ul>
+<p>回到活动 7。用户 42 再次领取时，接口能返回原来的领取结果，表里仍然只有一条记录。用户 43 第一次领取时，能正常得到一张券。再结合索引定义和状态，才能确认这次迁移达到了业务目的。</p>
+<h2 id="9-理解检查">9. 理解检查</h2>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>发布工具重试后显示成功。索引名称正确，ready 为真、valid 为假，构建进度里还有一行 waiting for old snapshots。现在应该怎么做？</legend><div class="quiz-option"><input type="radio" id="quiz-diagnose-0" name="quiz-diagnose"><label for="quiz-diagnose-0">立即删除索引，因为它已经失效</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>这也是正常构建会经过的状态。还有活动的构建进程，先查它在等待哪个事务。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-diagnose-1" name="quiz-diagnose"><label for="quiz-diagnose-1">查清持有旧快照的事务，再确认构建的最终状态</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>等待期间新写入已经可能触发唯一性检查，但带列名的 ON CONFLICT 还不能依赖这个索引。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-diagnose-2" name="quiz-diagnose"><label for="quiz-diagnose-2">直接上线依赖新索引的写法</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>IF NOT EXISTS 可以因为同名对象存在而跳过创建。它没有验证索引是否已经可用。</p></div></div></fieldset>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>将带列名的冲突处理改成 ON CONFLICT DO NOTHING，接口不再报错。能否据此判定用户没有重复领券？</legend><div class="quiz-option"><input type="radio" id="quiz-retry-0" name="quiz-retry"><label for="quiz-retry-0">能，语句成功就代表 PostgreSQL 检查了活动和用户</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>在 B 组中，同名索引没有参与新写入。这条语句成功插入了第二条记录。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-retry-1" name="quiz-retry"><label for="quiz-retry-1">能，只要日志里没有 23505</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>真正跳过冲突和直接插入新行都可以不报错。两种结果对业务的含义完全不同。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-retry-2" name="quiz-retry"><label for="quiz-retry-2">不能，要确认唯一规则、受影响行数和实际领券记录</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>B 组插入一行，C 组插入零行。即便是零行，表上还有其他唯一规则时也要确认冲突来自哪里。</p></div></div></fieldset>
+<h2 id="参考资料">参考资料</h2>
+<ol>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/sql-createindex.html#SQL-CREATEINDEX-CONCURRENTLY">PostgreSQL 18 · 并发创建索引</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/sql-insert.html#SQL-ON-CONFLICT">PostgreSQL 18 · INSERT 与冲突处理</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/catalog-pg-index.html">PostgreSQL 18 · 系统目录 pg_index</a></li>
+<li><a target="_blank" rel="noopener" href="https://www.postgresql.org/docs/18/errcodes-appendix.html">PostgreSQL 18 · SQLSTATE 错误码</a></li>
+<li><a target="_blank" rel="noopener" href="https://github.com/postgres/postgres/blob/REL_18_3/src/backend/optimizer/util/plancat.c#L257-L270">PostgreSQL 18.3 · 查询规划器对无效索引的处理</a></li>
+</ol>
+<script defer src="/js/path-figure.js"></script></article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/31/2026-12-31-postgresql-invalid-unique-index/">https://roger-lv.github.io/2026/12/31/2026-12-31-postgresql-invalid-unique-index/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/SQL/">SQL</a><a class="post-meta__tags" href="/tags/%E6%95%B0%E6%8D%AE%E5%BA%93/">数据库</a><a class="post-meta__tags" href="/tags/%E6%95%85%E9%9A%9C%E6%8E%92%E6%9F%A5/">故障排查</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/31/2026-12-31-pytorch-dcp-rng-state/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">PyTorch 续训后，谁的随机数状态丢了？</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/07/17/2026-07-17-SQL%E8%AF%AD%E5%8F%A5%E5%AD%A6%E4%B9%A0%E6%89%8B%E5%86%8C/"><time class="post-index-label" datetime="2026-07-16T16:00:00.000Z">2026-07-17</time><span class="post-index-title">SQL 语句学习手册——从入门到面试通关</span></a></li><li><a class="post-index-row" href="/2026/12/05/2026-12-05-postgresql-keyset-pagination/"><time class="post-index-label" datetime="2026-12-05T06:30:00.000Z">2026-12-05</time><span class="post-index-title">订单 104 为什么出现了两次？PostgreSQL 游标分页的边界</span></a></li><li><a class="post-index-row" href="/2026/12/06/2026-12-06-http-if-match-postgres-conditional-write/"><time class="post-index-label" datetime="2026-12-06T06:03:00.000Z">2026-12-06</time><span class="post-index-title">两个人同时改价，谁的保存该成功？从 HTTP If-Match 到数据库条件更新</span></a></li><li><a class="post-index-row" href="/2026/12/08/2026-12-08-postgresql-exclusion-booking/"><time class="post-index-label" datetime="2026-12-08T06:02:00.000Z">2026-12-08</time><span class="post-index-title">同一间会议室，为什么能订两次？用 PostgreSQL 排斥约束处理时段冲突</span></a></li><li><a class="post-index-row" href="/2026/12/12/2026-12-12-postgresql-job-lease-generation/"><time class="post-index-label" datetime="2026-12-12T12:02:00.000Z">2026-12-12</time><span class="post-index-title">任务租约过期后，怎样挡住旧 Worker 的迟到回写？</span></a></li><li><a class="post-index-row" href="/2026/12/21/2026-12-21-postgresql-on-conflict-returning/"><time class="post-index-label" datetime="2026-12-21T02:52:00.000Z">2026-12-21</time><span class="post-index-title">PostgreSQL 的 ON CONFLICT 跳过插入后，为什么查不到 ID？</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#1-%E4%B8%80%E6%AC%A1%E9%87%8D%E5%A4%8D%E9%A2%86%E5%88%B8"><span class="toc-text">1. 一次重复领券</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#2-%E5%88%9B%E5%BB%BA%E4%B8%80%E4%B8%AA%E7%B4%A2%E5%BC%95%EF%BC%8C%E4%B8%BA%E4%BB%80%E4%B9%88%E8%A6%81%E5%88%86%E5%87%A0%E6%AC%A1%E6%8F%90%E4%BA%A4%EF%BC%9F"><span class="toc-text">2. 创建一个索引，为什么要分几次提交？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#2-1-%E7%B4%A2%E5%BC%95%E7%9A%84%E4%B8%A4%E4%B8%AA%E7%8A%B6%E6%80%81"><span class="toc-text">2.1 索引的两个状态</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#2-2-%E4%BB%8E%E7%99%BB%E8%AE%B0%E5%88%B0%E5%8F%AF%E7%94%A8"><span class="toc-text">2.2 从登记到可用</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#3-%E5%90%8C%E6%A0%B7%E6%98%AF%E5%8F%96%E6%B6%88%EF%BC%8C%E7%BB%93%E6%9E%9C%E4%B8%80%E6%A0%B7%E5%90%97%EF%BC%9F"><span class="toc-text">3. 同样是取消，结果一样吗？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#3-1-%E7%AC%AC%E4%B8%80%E6%AC%A1%E6%89%AB%E6%8F%8F%E5%89%8D%E5%8F%96%E6%B6%88"><span class="toc-text">3.1 第一次扫描前取消</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#3-2-%E7%AD%89%E5%BE%85%E6%97%A7%E5%BF%AB%E7%85%A7%E6%97%B6%E5%8F%96%E6%B6%88"><span class="toc-text">3.2 等待旧快照时取消</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#4-%E4%B8%BA%E4%BB%80%E4%B9%88-ON-CONFLICT-%E5%8F%8D%E8%80%8C%E6%8A%A5%E9%94%99%EF%BC%9F"><span class="toc-text">4. 为什么 ON CONFLICT 反而报错？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#4-1-%E6%99%AE%E9%80%9A-INSERT"><span class="toc-text">4.1 普通 INSERT</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-2-%E6%8C%87%E5%AE%9A%E5%86%B2%E7%AA%81%E5%88%97"><span class="toc-text">4.2 指定冲突列</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#4-3-%E7%9C%81%E7%95%A5%E5%86%B2%E7%AA%81%E5%88%97"><span class="toc-text">4.3 省略冲突列</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#5-%E8%BF%81%E7%A7%BB%E9%87%8D%E8%AF%95%E6%88%90%E5%8A%9F%EF%BC%8C%E7%B4%A2%E5%BC%95%E4%BF%AE%E5%A5%BD%E4%BA%86%E5%90%97%EF%BC%9F"><span class="toc-text">5. 迁移重试成功，索引修好了吗？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#6-%E7%94%9F%E4%BA%A7%E7%8E%AF%E5%A2%83%E5%A6%82%E4%BD%95%E6%8E%92%E6%9F%A5%E5%92%8C%E6%81%A2%E5%A4%8D%EF%BC%9F"><span class="toc-text">6. 生产环境如何排查和恢复？</span></a><ol class="toc-child"><li class="toc-item toc-level-3"><a class="toc-link" href="#6-1-%E5%85%88%E7%9C%8B%E6%9E%84%E5%BB%BA%E6%98%AF%E5%90%A6%E4%BB%8D%E5%9C%A8%E8%BF%9B%E8%A1%8C"><span class="toc-text">6.1 先看构建是否仍在进行</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-2-%E6%A0%B8%E5%AF%B9%E7%B4%A2%E5%BC%95%E5%92%8C%E4%B8%9A%E5%8A%A1%E6%95%B0%E6%8D%AE"><span class="toc-text">6.2 核对索引和业务数据</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-3-%E5%AE%9A%E4%B9%89%E6%AD%A3%E7%A1%AE%EF%BC%8C%E6%95%B0%E6%8D%AE%E6%B2%A1%E6%9C%89%E9%87%8D%E5%A4%8D"><span class="toc-text">6.3 定义正确，数据没有重复</span></a></li><li class="toc-item toc-level-3"><a class="toc-link" href="#6-4-%E5%AE%9A%E4%B9%89%E9%94%99%E8%AF%AF%EF%BC%8C%E6%88%96%E8%80%85%E5%8E%86%E5%8F%B2%E6%95%B0%E6%8D%AE%E5%B7%B2%E7%BB%8F%E9%87%8D%E5%A4%8D"><span class="toc-text">6.4 定义错误，或者历史数据已经重复</span></a></li></ol></li><li class="toc-item toc-level-2"><a class="toc-link" href="#7-%E5%85%AD%E7%BB%84-PostgreSQL-%E5%AE%9E%E9%AA%8C"><span class="toc-text">7. 六组 PostgreSQL 实验</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#8-%E4%B8%8A%E7%BA%BF%E5%90%8E%E5%BA%94%E8%AF%A5%E8%A7%82%E5%AF%9F%E4%BB%80%E4%B9%88%EF%BC%9F"><span class="toc-text">8. 上线后应该观察什么？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#9-%E7%90%86%E8%A7%A3%E6%A3%80%E6%9F%A5"><span class="toc-text">9. 理解检查</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%8F%82%E8%80%83%E8%B5%84%E6%96%99"><span class="toc-text">参考资料</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
