@@ -1,0 +1,360 @@
+<!DOCTYPE html><html lang="zh-CN" data-theme="light"><head><meta charset="UTF-8"><meta http-equiv="X-UA-Compatible" content="IE=edge"><meta name="viewport" content="width=device-width, initial-scale=1.0,viewport-fit=cover"><title>PyTorch 续训后，谁的随机数状态丢了？ | Roger-Lv's space</title><style>@media(prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style><meta name="author" content="Roger-Lv"><meta name="copyright" content="Roger-Lv"><meta name="format-detection" content="telephone=no"><meta name="theme-color" content="#f3f2ed"><meta name="description" content="两个进程各自保存了随机数状态，重启后却从同一列像素开始裁图。用六组 CPU 实验追踪 PyTorch DCP 的写入计划，看看调换字典顺序为什么会让两个 21 变成两个 47。">
+<meta property="og:type" content="article">
+<meta property="og:title" content="PyTorch 续训后，谁的随机数状态丢了？">
+<meta property="og:url" content="https://roger-lv.github.io/2026/12/31/2026-12-31-pytorch-dcp-rng-state/index.html">
+<meta property="og:site_name" content="Roger-Lv&#39;s space">
+<meta property="og:description" content="两个进程各自保存了随机数状态，重启后却从同一列像素开始裁图。用六组 CPU 实验追踪 PyTorch DCP 的写入计划，看看调换字典顺序为什么会让两个 21 变成两个 47。">
+<meta property="og:locale" content="zh_CN">
+<meta property="og:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png">
+<meta property="article:published_time" content="2026-12-31T01:10:20.000Z">
+<meta property="article:modified_time" content="2026-12-31T01:10:22.430Z">
+<meta property="article:author" content="Roger-Lv">
+<meta property="article:tag" content="分布式训练">
+<meta property="article:tag" content="Checkpoint">
+<meta property="article:tag" content="PyTorch">
+<meta name="twitter:card" content="summary">
+<meta name="twitter:image" content="https://roger-lv.github.io/img/modal-nodes-avatar.png"><script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "BlogPosting",
+  "headline": "PyTorch 续训后，谁的随机数状态丢了？",
+  "url": "https://roger-lv.github.io/2026/12/31/2026-12-31-pytorch-dcp-rng-state/",
+  "image": "https://roger-lv.github.io/img/modal-nodes-avatar.png",
+  "datePublished": "2026-12-31T01:10:20.000Z",
+  "dateModified": "2026-12-31T01:10:22.430Z",
+  "author": [
+    {
+      "@type": "Person",
+      "name": "Roger-Lv",
+      "url": "https://Roger-Lv.github.io"
+    }
+  ]
+}</script><link rel="shortcut icon" href="/img/modal-nodes-icon.png"><link rel="canonical" href="https://roger-lv.github.io/2026/12/31/2026-12-31-pytorch-dcp-rng-state/index.html"><link rel="preconnect" href="//cdn.jsdelivr.net"/><link rel="stylesheet" href="/css/index.css?v=5.4.2"><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fortawesome/fontawesome-free@6.7.2/css/all.min.css"><script>
+    (() => {
+      
+    const saveToLocal = {
+      set: (key, value, ttl) => {
+        if (!ttl) return
+        const expiry = Date.now() + ttl * 86400000
+        localStorage.setItem(key, JSON.stringify({ value, expiry }))
+      },
+      get: key => {
+        const itemStr = localStorage.getItem(key)
+        if (!itemStr) return undefined
+        const { value, expiry } = JSON.parse(itemStr)
+        if (Date.now() > expiry) {
+          localStorage.removeItem(key)
+          return undefined
+        }
+        return value
+      }
+    }
+
+    window.btf = {
+      saveToLocal,
+      getScript: (url, attr = {}) => new Promise((resolve, reject) => {
+        const script = document.createElement('script')
+        script.src = url
+        script.async = true
+        Object.entries(attr).forEach(([key, val]) => script.setAttribute(key, val))
+        script.onload = script.onreadystatechange = () => {
+          if (!script.readyState || /loaded|complete/.test(script.readyState)) resolve()
+        }
+        script.onerror = reject
+        document.head.appendChild(script)
+      }),
+      getCSS: (url, id) => new Promise((resolve, reject) => {
+        const link = document.createElement('link')
+        link.rel = 'stylesheet'
+        link.href = url
+        if (id) link.id = id
+        link.onload = link.onreadystatechange = () => {
+          if (!link.readyState || /loaded|complete/.test(link.readyState)) resolve()
+        }
+        link.onerror = reject
+        document.head.appendChild(link)
+      }),
+      addGlobalFn: (key, fn, name = false, parent = window) => {
+        if (!false && key.startsWith('pjax')) return
+        const globalFn = parent.globalFn || {}
+        globalFn[key] = globalFn[key] || {}
+        globalFn[key][name || Object.keys(globalFn[key]).length] = fn
+        parent.globalFn = globalFn
+      }
+    }
+  
+      
+      const activateDarkMode = () => {
+        document.documentElement.setAttribute('data-theme', 'dark')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#171816')
+        }
+      }
+      const activateLightMode = () => {
+        document.documentElement.setAttribute('data-theme', 'light')
+        if (document.querySelector('meta[name="theme-color"]') !== null) {
+          document.querySelector('meta[name="theme-color"]').setAttribute('content', '#f3f2ed')
+        }
+      }
+
+      btf.activateDarkMode = activateDarkMode
+      btf.activateLightMode = activateLightMode
+
+      const theme = saveToLocal.get('theme')
+    
+          theme === 'dark' ? activateDarkMode() : theme === 'light' ? activateLightMode() : null
+        
+      
+      const asideStatus = saveToLocal.get('aside-status')
+      if (asideStatus !== undefined) {
+        document.documentElement.classList.toggle('hide-aside', asideStatus === 'hide')
+      }
+    
+      
+    const detectApple = () => {
+      if (/iPad|iPhone|iPod|Macintosh/.test(navigator.userAgent)) {
+        document.documentElement.classList.add('apple')
+      }
+    }
+    detectApple()
+  
+    })()
+  </script><script>const GLOBAL_CONFIG = {
+  root: '/',
+  algolia: undefined,
+  localSearch: {"path":"/search.xml?v=20261127-excerpt","topicNames":{"AI Infra":"AI Infrastructure","云原生":"Cloud Native","Agent":"AI Agents","大模型":"Language Models","强化学习":"Reinforcement Learning","分布式系统":"Distributed Systems","博客":"Site Notes","后端":"Backend Engineering","大模型系统":"Language Model Systems","Kubernetes":"Kubernetes","Linux":"Linux","深度学习":"Deep Learning","计算机网络":"Computer Networks","具身智能":"Embodied AI","Rust":"Rust","操作系统":"Operating Systems","Agent 安全":"Agent Security","Agent 系统":"Agent Systems","Agent基础设施":"Agent Infrastructure","Go":"Go","RAG":"RAG","langgraph":"LangGraph","人工智能":"Artificial Intelligence","分布式训练":"Distributed Training","大模型推理":"Language Model Inference","实习":"Internships","容器与虚拟化":"Containers & Virtualization","推理加速":"Inference Acceleration","算法":"Algorithms","经验贴":"Graduate Admissions","网络与安全":"Network Security","网络与系统":"Networks & Systems","虚拟化":"Virtualization","Agent工程":"Agent Engineering","CUDA":"CUDA","Docker":"Docker","Flowise":"Flowise","GPU":"GPU","GraphRAG":"GraphRAG","Infrastructure":"Infrastructure","Longformer":"Longformer","MLSys":"ML Systems","NCCL":"NCCL","RDMA":"RDMA","Redis":"Redis","SDN":"Software-Defined Networking","SFT":"Supervised Fine-Tuning","WSL":"WSL","deepresearch":"Deep Research","memgraph":"Memgraph","moe":"Mixture of Experts","上下文压缩":"Context Compression","体系结构":"Computer Architecture","分布式中间件":"Distributed Middleware","命理":"BaZi","大模型训练":"Language Model Training","容器":"Containers","控制面":"Control Plane","数据库":"Databases","机器学习":"Machine Learning","概率论":"Probability","硬件与算力":"Compute Hardware","神经网络":"Neural Networks","系统编程":"Systems Programming","组网":"Cluster Networking","自然辩证法":"Dialectics of Nature","调度器":"Schedulers","调研":"Field Notes"},"preload":false,"unescape":false,"languages":{"hits_empty":"No results found for: ${query}","hits_stats":"${hits} articles found"}},
+  translate: undefined,
+  highlight: {"plugin":"highlight.js","highlightCopy":true,"highlightLang":true,"highlightHeightLimit":false,"highlightFullpage":false,"highlightMacStyle":false},
+  copy: {
+    success: 'Copy Successful',
+    error: 'Copy Failed',
+    noSupport: 'Browser Not Supported'
+  },
+  relativeDate: {
+    homepage: false,
+    post: false
+  },
+  runtime: '',
+  dateSuffix: {
+    just: 'Just now',
+    min: 'minutes ago',
+    hour: 'hours ago',
+    day: 'days ago',
+    month: 'months ago'
+  },
+  copyright: undefined,
+  lightbox: 'null',
+  Snackbar: undefined,
+  infinitegrid: {
+    js: 'https://cdn.jsdelivr.net/npm/@egjs/infinitegrid@4.12.0/dist/infinitegrid.min.js',
+    buttonText: 'Load More'
+  },
+  isPhotoFigcaption: false,
+  islazyloadPlugin: false,
+  isAnchor: false,
+  percent: {
+    toc: true,
+    rightside: false,
+  },
+  autoDarkmode: false
+}</script><script id="config-diff">var GLOBAL_CONFIG_SITE = {
+  title: 'PyTorch 续训后，谁的随机数状态丢了？',
+  isHighlightShrink: false,
+  isToc: true,
+  pageType: 'post'
+}</script><link rel="stylesheet" href="/css/custom.css?v=70cd478e4672"><link rel="preconnect" href="https://events.vercount.one" crossorigin><meta name="generator" content="Hexo 7.3.0"><link rel="stylesheet" href="/css/posts/stack-table.css"><link rel="stylesheet" href="/css/post-quiz.css"><link rel="stylesheet" href="/css/article-diagrams.css?v=d80c2074803a"><link rel="stylesheet" href="/css/folio.css?v=5cf1593e49bd"></head><body><noscript><nav class="plain-nav" aria-label="Navigation"><a href="/">Home</a>
+    <a href="/articles/">Articles</a><a href="/archives/">Archives</a><a href="/categories/">Categories</a>
+    <a href="/tags/">Tags</a><a href="/atlas/">Atlas</a><a href="/lab/">Lab</a><a href="/link/">Links</a>
+    </nav></noscript><a class="skip-content" href="#content-inner">Skip to main content</a><div id="sidebar"><div id="menu-mask"></div><div id="sidebar-menus" inert="inert" tabindex="-1" aria-label="Mobile navigation" role="dialog" aria-modal="true"><button class="sidebar-close" type="button" aria-label="Close navigation menu">×</button><div class="avatar-img text-center"><img src="/img/modal-nodes-icon.png" onerror="this.onerror=null;this.src='/img/friend_404.gif'" alt="avatar" loading="lazy"></div><div class="site-data text-center"><a href="/archives/"><div class="headline">Articles</div><div class="length-num">438</div></a><a href="/tags/"><div class="headline">Tags</div><div class="length-num">560</div></a><a href="/categories/"><div class="headline">Categories</div><div class="length-num">68</div></a></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div></div></div><div class="post" id="body-wrap"><header class="post-bg" id="page-header"><nav id="nav"><span id="blog-info"><a class="nav-site-title" href="/"><img loading="eager" class="site-icon" src="/img/modal-nodes-icon.png" alt=""><span class="site-name">Roger-Lv's space</span></a><a class="nav-page-title" href="/"><span class="site-name">PyTorch 续训后，谁的随机数状态丢了？</span><span class="site-name"><i class="fa-solid fa-circle-arrow-left"></i><span>  Back to Home</span></span></a></span><div id="menus"><div id="search-button"><button class="site-page social-icon search" type="button" aria-label="Search articles" aria-haspopup="dialog"><i class="fas fa-search fa-fw"></i><span> Search</span></button></div><div class="menus_items"><div class="menus_item"><a class="site-page" href="/"><i class="fa-fw fas fa-home"></i><span> Home</span></a></div><div class="menus_item"><button class="site-page group" type="button"><i class="fa-fw fas fa-book-open"></i><span> Articles</span><i class="fas fa-chevron-down"></i></button><ul class="menus_item_child"><li><a class="site-page child" href="/articles/"><i class="fa-fw fas fa-book-open"></i><span> Latest articles</span></a></li><li><a class="site-page child" href="/archives/"><i class="fa-fw fas fa-folder-open"></i><span> Archives</span></a></li><li><a class="site-page child" href="/categories/"><i class="fa-fw fas fa-archive"></i><span> Categories</span></a></li><li><a class="site-page child" href="/tags/"><i class="fa-fw fas fa-tags"></i><span> Tags</span></a></li></ul></div><div class="menus_item"><a class="site-page" href="/link/"><i class="fa-fw fas fa-link"></i><span> Links</span></a></div><div class="menus_item"><a class="site-page" href="/atlas/"><i class="fa-fw fas fa-project-diagram"></i><span> Atlas</span></a></div><div class="menus_item"><a class="site-page" href="/lab/"><i class="fa-fw fas fa-flask"></i><span> Lab</span></a></div></div><button id="toggle-menu" type="button" aria-label="Open navigation menu" aria-controls="sidebar-menus" aria-expanded="false"><span class="site-page"><i class="fas fa-bars fa-fw"></i></span></button></div></nav><div id="post-info"><h1 class="post-title"><span class="title-phrase">PyTorch 续训后，</span><span class="title-phrase">谁的随机数状态丢了？</span></h1><div id="post-meta"><div class="meta-firstline"><span class="post-meta-date"><span class="edition-date"><i class="far fa-calendar-alt fa-fw post-meta-icon"></i><span class="post-meta-label">Published</span><time class="post-meta-date-created" datetime="2026-12-31T01:10:20.000Z" title="Published 2026-12-31 09:10:20">2026-12-31</time></span></span><span class="post-meta-categories"><span class="post-meta-separator">|</span><i class="fas fa-inbox fa-fw post-meta-icon"></i><a class="post-meta-categories" href="/categories/AI-Infra/">AI Infrastructure</a></span></div><div class="meta-secondline"></div></div></div></header><main class="layout reading-spread" id="content-inner" tabindex="-1"><div id="post"><article class="container post-content" id="article-container"><p>在一次双进程的续训实验里，我把训练步数设为 410，让两个进程各自提交随机数状态。不停机时，0 号进程从第 21 列开始裁图，1 号从第 47 列开始裁。退出进程，读回刚才的检查点，两边却都从第 21 列开始裁。保存和加载全程没有报错。</p>
+<p><strong>两个进程都把自己的状态放在了同一个 <code>rng</code> 键下。PyTorch 2.8 分布式检查点的默认规划器把这两个普通张量当作同一份数据的副本，只安排了一个进程写入。</strong> 这次留下的是 0 号的状态，1 号的那份没有写进文件。</p>
+<p>我只调换了字典里两个键的顺序，又跑了一遍。两个 21 变成了两个 47。</p>
+<span id="more"></span>
+<h2 id="一、种子相同，进度不同">一、种子相同，进度不同</h2>
+<p>先把一张图简化成一行像素。整行宽 199，列号从 0 到 198。每次连续截取 100 列，起点最小是 0，最大是 99。我们用一次抽数决定从哪里开始裁。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">import</span> torch</span><br><span class="line"></span><br><span class="line">pixels = torch.arange(<span class="number">199</span>)</span><br><span class="line">x = torch.randint(<span class="number">0</span>, <span class="number">100</span>, (<span class="number">1</span>,)).item()</span><br><span class="line">crop = pixels[x:x + <span class="number">100</span>]</span><br></pre></td></tr></table></figure>
+<p>训练进程在通信组里的编号叫 <strong>rank</strong>。实验里只有 0 号和 1 号。每个进程都有自己的随机数生成器（Random Number Generator，简称 RNG），负责按照一定的规则依次产生数字。把起始设置称为<strong>种子</strong>，把生成器运行到此刻、足以让它接着产生数字的内部信息称为<strong>状态</strong>。</p>
+<p>为了让读者能直接数出两个进程走到了哪里，我让它们都从种子 7 开始。到保存时，0 号已经调用了两次上面的抽数操作，1 号调用了五次。可以想象有些图片已经裁好，只有剩下的图片需要临时决定起点。两次和五次是实验设定，下面的数字是实际运行结果。</p>
+<p><img src="/figures/dcp-rng-state-crops.svg" alt="两个进程从种子 7 出发，0 号已用两个数，接下来裁取第 21 到 120 列。1 号已用五个数，接下来裁取第 47 到 146 列。" loading="lazy"></p>
+<p>现在有三种不同的要求。</p>
+<ul>
+<li><strong>从头重来。</strong> 两边重新设置种子 7，下一次都得到 15。</li>
+<li><strong>接着 0 号跑。</strong> 跳过已经用过的 15 和 92，下一次得到 21。</li>
+<li><strong>接着 1 号跑。</strong> 前五个数都用过了，下一次应该得到 47。</li>
+</ul>
+<p>这里让两个进程用相同的种子，方便对照。实际训练如果需要彼此独立的随机序列，应当分别初始化。</p>
+<p>程序不必从头重抽。调用 <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/generated/torch.get_rng_state.html"><code>torch.get_rng_state()</code></a> 就能取出当前进程默认的 CPU 随机数生成器状态。这台机器上，每份是一维的字节张量，长度都是 5,056，内容却不同。它也不等同于一个简单的调用计数。这里每次都用同一个函数抽一个整数，才方便用次数说明位置。</p>
+<h2 id="二、哪一份状态进了文件？">二、哪一份状态进了文件？</h2>
+<p>PyTorch 的 Distributed Checkpoint（DCP，分布式检查点）允许多个进程一起保存一份训练快照。先只交给它两样东西。<code>step</code> 记录共同完成的步数 410，<code>rng</code> 记录各自的随机数状态。下图可以逐步切换两次保存和读回的过程。</p><div class="article-path"><path-figure src="/figures/dcp-rng-state.json"><details><summary>谁写入了 rng？ · 分步图解</summary><ol><li><strong>A 组先放 rng，0 号写入</strong>。两边都想保存 rng。本次运行中，0 号分到 rng，1 号分到步数。图里只画随机数状态。</li><li><strong>两边都从 21 开始</strong>。新进程读到了同一份状态。0 号接着原来的位置抽，1 号又抽到了自己用过的 21。</li><li><strong>B 组先放步数，1 号写入 rng</strong>。只交换字典里两个键的顺序。这次 0 号先分到步数，1 号分到 rng。</li><li><strong>这次两边都从 47 开始</strong>。这一次 1 号接对了。0 号跳过了本该使用的 21、86 和 83。</li></ol></details></path-figure></div>
+<p>A 组里，两个进程都执行下面这段代码。<code>path</code> 是它们共同访问的新目录。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">import</span> torch.distributed.checkpoint <span class="keyword">as</span> dcp</span><br><span class="line"></span><br><span class="line">state = torch.get_rng_state()</span><br><span class="line">step = torch.tensor([<span class="number">410</span>], dtype=torch.int64)</span><br><span class="line">dcp.save(&#123;<span class="string">&quot;rng&quot;</span>: state, <span class="string">&quot;step&quot;</span>: step&#125;, checkpoint_id=path)</span><br></pre></td></tr></table></figure>
+<p>保存进程退出后，启动两个新进程。先准备好接收数据的空间，再把读到的字节交给 <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/generated/torch.set_rng_state.html"><code>torch.set_rng_state()</code></a>。只把状态读进字典，生成器还不会自行切换。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line">target = &#123;</span><br><span class="line">    <span class="string">&quot;step&quot;</span>: torch.empty(<span class="number">1</span>, dtype=torch.int64),</span><br><span class="line">    <span class="string">&quot;rng&quot;</span>: torch.empty_like(torch.get_rng_state()),</span><br><span class="line">&#125;</span><br><span class="line">dcp.load(target, checkpoint_id=path)</span><br><span class="line">torch.set_rng_state(target[<span class="string">&quot;rng&quot;</span>])</span><br></pre></td></tr></table></figure>
+<p>B 组只改保存时的字典顺序，写入另一个新目录。读回代码完全相同。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br></pre></td><td class="code"><pre><span class="line">dcp.save(&#123;<span class="string">&quot;step&quot;</span>: step, <span class="string">&quot;rng&quot;</span>: state&#125;, checkpoint_id=other_path)</span><br></pre></td></tr></table></figure>
+<p>写入之前，DCP 会做一次分工，负责分工的组件叫规划器。我从默认规划器里取出了 <code>global_plan</code>。它是所有进程最终分到的写入任务清单。下表每个结果中的两个数字都按 0 号、1 号排列。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>保存方式</th>
+<th>0 号写入</th>
+<th>1 号写入</th>
+<th>重启后各自抽到</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="保存方式">A · 先放 <code>rng</code></td>
+<td data-label="0 号写入"><code>rng</code></td>
+<td data-label="1 号写入"><code>step</code></td>
+<td data-label="重启后各自抽到">21、21</td>
+</tr>
+<tr>
+<td data-label="保存方式">B · 先放 <code>step</code></td>
+<td data-label="0 号写入"><code>step</code></td>
+<td data-label="1 号写入"><code>rng</code></td>
+<td data-label="重启后各自抽到">47、47</td>
+</tr>
+<tr>
+<td data-label="保存方式">C · 沿用 B，重复项交给最小编号</td>
+<td data-label="0 号写入"><code>step</code> 和 <code>rng</code></td>
+<td data-label="1 号写入">无</td>
+<td data-label="重启后各自抽到">21、21</td>
+</tr>
+</tbody></table>
+<p>三组都读回了第 410 步。两边的 <code>step</code> 本来就相同，选谁写都行。<strong>两边的 <code>rng</code> 各有用途，少写哪一份都会让一个进程接错位置。</strong></p>
+<h2 id="三、字节不同，DCP-为什么会去重？">三、字节不同，DCP 为什么会去重？</h2>
+<p>想象两个人一起保存一张大表。一个人负责从第 0 行开始的上半张，另一个人负责从第 100 行开始的下半张。即便两人都把表叫作 <code>weight</code>，光看起点就知道这两段都得保留。</p>
+<p>回到实验。两个进程都交出一个完整的一维普通张量，都叫 <code>rng</code>，也都从它的第 0 个元素开始写。写入计划里出现了两张一样的任务单。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>flowchart TD
+    W[&quot;同一张表的两段&quot;] --&gt; P[&quot;weight · 起点 0&quot;]
+    W --&gt; Q[&quot;weight · 起点 100&quot;]
+    P --&gt; U[&quot;起点不同，保留两项&quot;]
+    Q --&gt; U
+    U ~~~ R
+    R[&quot;两份本地状态&quot;] --&gt; I[&quot;rng · 起点 0&quot;]
+    R --&gt; J[&quot;rng · 起点 0&quot;]
+    I --&gt; S[&quot;索引相同，只留一项&quot;]
+    J --&gt; S</pre></div>
+<p>这个判断在读写文件之前就发生了。沿着 PyTorch 2.8.0 的源码，可以看到三个决定。</p>
+<ol>
+<li><strong>写什么位置。</strong> <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/planner_helpers.py#L205-L216">普通张量的写入任务</a>把每一维的起点都填成 0。用来区分任务的 <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/metadata.py#L152-L172"><code>MetadataIndex</code></a>比较完整名称和起点。进程编号没有出现在里面。</li>
+<li><strong>保留几份。</strong> <a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/default_planner.py#L129-L144">默认规划器</a>汇总本地任务后调用<a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/_dedup_save_plans.py#L24-L54">去重函数</a>。它按这个索引分组，没去逐字节比较两个进程的内容。</li>
+<li><strong>交给谁写。</strong> 默认按<a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/default_planner.py#L518-L532">任务出现的顺序</a>分工，优先选择目前分到的写入字节数更少的候选进程。B 组先分配 <code>step</code>，本次平局由 0 号先拿到这 8 字节。轮到 <code>rng</code> 时，1 号手里还是空的，于是它拿到了 5,056 字节的任务。A 组先分配 <code>rng</code>，结果正好反过来。</li>
+</ol>
+<p>平局时谁先拿到任务，只是这次运行观察到的结果。C 组显式设置了 <code>DefaultSavePlanner(dedup_save_to_lowest_rank=True)</code>，它能指定重复项由最小编号的候选进程写，留下的仍然只有一份。另一个容易误用的参数 <code>dedup_replicated_tensors=False</code> 在这个版本里<a target="_blank" rel="noopener" href="https://github.com/pytorch/pytorch/blob/v2.8.0/torch/distributed/checkpoint/default_planner.py#L76-L90">已经不起作用</a>。</p>
+<p><a href="/2026/12/11/2026-12-11-pytorch-dcp-load-resharding/">《恢复 12 个权重，为什么 PyTorch 解出了 24 个数？》</a>讨论过两个读进程需要同一个分片时，加载器怎样重复解码。这里丢失的那份状态根本没写进快照。即使把磁盘上所有分片再读一遍，也找不回它。</p>
+<h2 id="四、怎样让两个进程都接着跑？">四、怎样让两个进程都接着跑？</h2>
+<p>D 组保留 B 组的写入顺序，只改变 <code>rng</code> 代表的内容。让两个进程先交换各自的状态，按编号排成一张两行的表。第 0 行对应 0 号，第 1 行对应 1 号。现在双方交给 DCP 的表就真的相同了。</p>
+<div class="mermaid-wrap"><pre class="mermaid-src" hidden>sequenceDiagram
+    participant A as 0 号
+    participant B as 1 号
+    participant S as 检查点
+    A-&gt;&gt;B: 送出第 0 行
+    B-&gt;&gt;A: 送出第 1 行
+    Note over A,B: 双方各有一张完整的表
+    B-&gt;&gt;S: 写一次，保留两行
+    Note over A,B: 退出，启动两个新进程
+    S-&gt;&gt;A: 读全表，取第 0 行
+    S-&gt;&gt;B: 读全表，取第 1 行</pre></div>
+<p>图中把一次集体通信拆成两条箭头，表示数据的去向。实际代码里，所有进程共同调用一次 <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/distributed.html#torch.distributed.all_gather"><code>all_gather</code></a>，每个进程都收到全组的结果。实验用 Gloo 这个通信后端传递 CPU 张量，两个进程的状态长度相同。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br></pre></td><td class="code"><pre><span class="line"><span class="keyword">import</span> torch.distributed <span class="keyword">as</span> dist</span><br><span class="line"></span><br><span class="line">state = torch.get_rng_state()</span><br><span class="line">rows = [torch.empty_like(state) <span class="keyword">for</span> _ <span class="keyword">in</span> <span class="built_in">range</span>(dist.get_world_size())]</span><br><span class="line">dist.all_gather(rows, state)</span><br><span class="line">dcp.save(&#123;<span class="string">&quot;step&quot;</span>: step, <span class="string">&quot;rng&quot;</span>: torch.stack(rows)&#125;, checkpoint_id=path_d)</span><br></pre></td></tr></table></figure>
+<p>恢复时，每个进程都按同样的形状准备接收空间。在这个固定分工的实验里，进程编号也就是它要接手的行号。</p>
+<figure class="highlight python"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br><span class="line">4</span><br><span class="line">5</span><br><span class="line">6</span><br><span class="line">7</span><br></pre></td><td class="code"><pre><span class="line">n = torch.get_rng_state().numel()</span><br><span class="line">target = &#123;</span><br><span class="line">    <span class="string">&quot;step&quot;</span>: torch.empty(<span class="number">1</span>, dtype=torch.int64),</span><br><span class="line">    <span class="string">&quot;rng&quot;</span>: torch.empty((dist.get_world_size(), n), dtype=torch.uint8),</span><br><span class="line">&#125;</span><br><span class="line">dcp.load(target, checkpoint_id=path_d)</span><br><span class="line">torch.set_rng_state(target[<span class="string">&quot;rng&quot;</span>][dist.get_rank()].clone())</span><br></pre></td></tr></table></figure>
+<p>我又查看了快照的索引。B 和 D 都是 1 号写 <code>rng</code>，索引里也都只有一个数据块。区别在于 B 的形状是 <code>[5056]</code>，D 是 <code>[2, 5056]</code>。<strong>同样只写一次，这次保住了两行。</strong> 0 号恢复后截取第 21 到 120 列，1 号截取第 47 到 146 列，与不停机的结果分别一致。</p>
+<p>直接让 0 号只读 <code>rng_0</code>、1 号只读 <code>rng_1</code> 有个隐患。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/distributed.checkpoint.html#torch.distributed.checkpoint.state_dict_loader.load">DCP 的加载接口</a>要求各进程提供相同的键集合。两行表让两个进程都加载 <code>step</code> 和 <code>rng</code>，取哪一行留给应用决定。</p>
+<h2 id="五、状态正确，裁图还会错吗？">五、状态正确，裁图还会错吗？</h2>
+<p>会。假设在恢复状态后、真正裁图前，调试代码先调用了一次随机函数。即使把那次结果丢掉，生成器也已经往前走了。</p>
+<p>我用同一份 D 组检查点又做了两个对照。E 组改用种子 7 重新开始，F 组先设回正确的状态，再额外抽一次。表里记录的是随后准备拿来裁图的四个起点，单位为像素列号。</p>
+<table class="stack-table"><thead>
+<tr>
+<th>做法</th>
+<th>0 号连续四次</th>
+<th>1 号连续四次</th>
+</tr>
+</thead><tbody>
+<tr>
+<td data-label="做法">不停机</td>
+<td data-label="0 号连续四次">21、86、83、47</td>
+<td data-label="1 号连续四次">47、87、79、88</td>
+</tr>
+<tr>
+<td data-label="做法">D · 按行恢复</td>
+<td data-label="0 号连续四次">21、86、83、47</td>
+<td data-label="1 号连续四次">47、87、79、88</td>
+</tr>
+<tr>
+<td data-label="做法">E · 重新播种</td>
+<td data-label="0 号连续四次">15、92、21、86</td>
+<td data-label="1 号连续四次">15、92、21、86</td>
+</tr>
+<tr>
+<td data-label="做法">F · 恢复后多抽一次</td>
+<td data-label="0 号连续四次">86、83、47、87</td>
+<td data-label="1 号连续四次">87、79、88、61</td>
+</tr>
+</tbody></table>
+<p>对照不停机的结果，F 组有个很显眼的规律。原来 1 号的第二个数是 87，现在它成了第一个，后面的 79 和 88 也一起提前了。此时我会在两个地方取状态，一处紧跟 <code>set_rng_state</code>，另一处贴着裁图操作。前者正确、后者变化，就把中间的调用逐个查过去。</p>
+<p>实际排查时，有一个地方容易漏掉。创建多进程 DataLoader 的迭代器时，PyTorch 要为工作进程生成基础种子。如果没有另给一个生成器，这一步会<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/data.html#randomness-in-multi-process-data-loading">消耗主进程的随机数</a>。因此要对照两条执行路径，看恢复时是否额外创建了一次迭代器。F 组用一次显式抽数演示错位，具体偏移量不能直接套给 DataLoader。</p>
+<p><a href="/2026/12/16/2026-12-16-pytorch-dataloader-prefetch-resume/">《恢复训练后，第 9 条样本怎么变成了第 25 条？》</a>追的是数据读取位置。即使这次成功找回了第 9 张图片，还得确认送进模型的是它的哪一块。</p>
+<h2 id="六、把这项检查放进训练平台">六、把这项检查放进训练平台</h2>
+<p><a href="/examples/dcp-rng-state.py">下载六组实验脚本</a>。我在 macOS arm64、Python 3.12.11、PyTorch 2.8.0 上运行，用 Gloo 连接本机两个 CPU 进程。脚本会创建临时目录，让第一对进程保存后退出，再启动第二对进程加载。抽数、写盘、重启、切取模拟像素和比对都实际执行了。第 410 步是人为设定的标记，没有训练图像模型。</p>
+<figure class="highlight bash"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">python3.12 -m venv .venv</span><br><span class="line">.venv/bin/python -m pip install torch==2.8.0</span><br><span class="line">.venv/bin/python dcp-rng-state.py</span><br></pre></td></tr></table></figure>
+<p>脚本单独留了一份供测试对照的状态，恢复进程不会用它初始化生成器。最后按进程编号比较裁图前的全部状态字节，再核对后面四次抽数和第一幅裁剪结果。两个进程偶尔抽到同一个数很正常，单看两个 21 不能判定恢复失败。下面摘出 A、B、D 三组的前两项输出。<code>same</code> 表示该进程的状态字节是否与不停机时完全一致，<code>next</code> 是接下来的第一个数。</p>
+<figure class="highlight text"><table><tr><td class="gutter"><pre><span class="line">1</span><br><span class="line">2</span><br><span class="line">3</span><br></pre></td><td class="code"><pre><span class="line">A same=[True, False] next=[21, 21]</span><br><span class="line">B same=[False, True] next=[47, 47]</span><br><span class="line">D same=[True, True] next=[21, 47]</span><br></pre></td></tr></table></figure>
+<p>把实验搬进实际作业，我会先确认三个条件。</p>
+<p><strong>谁在抽数？</strong> 本文用的是训练主进程的 CPU 生成器。如果裁图在 DataLoader 的工作进程里执行，主进程的状态覆盖不到它。GPU 上的随机操作还要看对应设备的 <a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/generated/torch.cuda.get_rng_state.html">CUDA 状态读取</a>和<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/generated/torch.cuda.set_rng_state.html">恢复接口</a>。独立的生成器、Python 和 NumPy 也要按实际调用分别检查。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/notes/randomness.html">PyTorch 可复现性说明</a></p>
+<p><strong>重启后谁接手原来的工作？</strong> 本例进程总数和数据分工都没变。<a target="_blank" rel="noopener" href="https://docs.pytorch.org/docs/2.8/elastic/run.html#important-notices">弹性启动器可能重新分配 rank</a>。如果原来 1 号的数据流改由新 0 号处理，应先按数据流身份找到旧行。若工作已重新切分，要求每个样本仍裁到同一处，可以考虑从训练轮次、稳定的样本编号和本轮出现次数生成该次变换的种子。</p>
+<p><strong>这张表要有多大？</strong> 按本机的 5,056 字节推算，8,192 个进程拼起来，一张表约 39.5 MiB。每个进程都收齐，<code>stack</code> 还会再分配一张表。这是内存量推算，没有在这个规模跑通信。若要保存的是大块数据缓存，可以按稳定的分片编号分别写入，把各片位置和版本汇总到同一份清单，再<a href="/2026/12/04/2026-12-04-pytorch-dcp-checkpoint-commit/">验证整份快照能否恢复</a>。</p>
+<p>最后，我会用下一次裁图来验收。固定输入和运行环境，让每条数据流从保存点继续跑一次，再从检查点重跑一次。对 1 号来说，两次都读到第 410 步只是开头，两次都取到第 47 到 146 列，才验证了这一步。</p>
+<h2 id="七、理解检查">七、理解检查</h2>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 1 &#x2F; 2</span>两个进程的随机数状态不同。保存时让编号最小的进程负责写入同名的普通张量，能让两边都接着原来的位置抽数吗？</legend><div class="quiz-option"><input type="radio" id="quiz-owner-0" name="quiz-owner"><label for="quiz-owner-0">能，写入进程会自动把两份状态拼起来</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>选择谁来写不会改变张量的内容。拼出两行是 D 组在保存之前做的事。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-owner-1" name="quiz-owner"><label for="quiz-owner-1">不能，仍然只写入了一份本地状态</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>C 组由 0 号写入。1 号再读同一个键，也只能拿到 0 号的那份状态。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-owner-2" name="quiz-owner"><label for="quiz-owner-2">能，加载器会按当前进程编号跳到相应位置</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>普通一维张量没有进程这一维，加载器不知道还应该有第二行。</p></div></div></fieldset>
+<fieldset class="post-quiz"><legend><span class="quiz-type">理解检查 · 2 &#x2F; 2</span>两边取出的状态逐字节正确。续训后 1 号却从 87、79、88 开始抽，原本应该是 47、87、79、88。先查哪里？</legend><div class="quiz-option"><input type="radio" id="quiz-extra-0" name="quiz-extra"><label for="quiz-extra-0">调换 step 和 rng 在字典里的顺序</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>状态已经正确读回，写入任务的分配顺序解释不了后续的错位。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-extra-1" name="quiz-extra"><label for="quiz-extra-1">把两个进程都重新设成种子 7</label><div class="quiz-feedback" aria-live="polite"><p><strong>再想一想。</strong>从种子 7 重新开始，本次实验里两边抽到的第一个数都会是 15。</p></div></div><div class="quiz-option"><input type="radio" id="quiz-extra-2" name="quiz-extra"><label for="quiz-extra-2">查设回状态之后、裁图之前是否有人先抽了一次</label><div class="quiz-feedback" aria-live="polite"><p><strong>答对了。</strong>后三个数依次提前了一位。F 组只在裁图前多抽一次，便复现了这个现象。可以在两处分别比较生成器状态。</p></div></div></fieldset>
+<script defer src="/js/path-figure.js"></script></article><div class="post-copyright"><div class="post-copyright__author"><span class="post-copyright-meta"><i class="fas fa-circle-user fa-fw"></i>Author: </span><span class="post-copyright-info"><a href="https://Roger-Lv.github.io">Roger-Lv</a></span></div><div class="post-copyright__type"><span class="post-copyright-meta"><i class="fas fa-square-arrow-up-right fa-fw"></i>Link: </span><span class="post-copyright-info"><a href="https://roger-lv.github.io/2026/12/31/2026-12-31-pytorch-dcp-rng-state/">https://roger-lv.github.io/2026/12/31/2026-12-31-pytorch-dcp-rng-state/</a></span></div><div class="post-copyright__notice"><span class="post-copyright-meta"><i class="fas fa-circle-exclamation fa-fw"></i>Copyright Notice: </span><span class="post-copyright-info">All articles on this blog are licensed under <a target="_blank" rel="noopener" href="https://creativecommons.org/licenses/by-nc-sa/4.0/">CC BY-NC-SA 4.0</a> unless otherwise stated.</span></div></div><div class="post-tools"><div class="post-meta__tag-list"><a class="post-meta__tags" href="/tags/%E5%88%86%E5%B8%83%E5%BC%8F%E8%AE%AD%E7%BB%83/">分布式训练</a><a class="post-meta__tags" href="/tags/Checkpoint/">Checkpoint</a><a class="post-meta__tags" href="/tags/pytorch-mixed/">PyTorch</a></div><details class="post-share"><summary>Share article</summary><div class="social-share" data-image="/img/modal-nodes-avatar.png" data-sites="facebook,twitter,wechat,weibo,qq"></div><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/css/share.min.css" media="print" onload="this.media='all'"><script src="https://cdn.jsdelivr.net/npm/butterfly-extsrc@1.1.4/sharejs/dist/js/social-share.min.js" defer></script></details></div><nav class="post-neighbors" id="pagination" aria-label="Adjacent articles"><a class="post-index-row" href="/2026/12/30/2026-12-30-linux-dev-dri-drm-kms-modeset-fbdev/" rel="next"><span class="post-index-label">Next</span><span class="post-index-title">nvidia-smi 正常，为什么没有 /dev/dri？从设备节点读懂 DRM、KMS 和 fbdev</span></a></nav><section class="post-recommendations" aria-labelledby="related-posts-title"><h2 id="related-posts-title">Related Articles</h2><ul><li><a class="post-index-row" href="/2026/12/26/2026-12-26-pytorch-optimizer-state-order/"><time class="post-index-label" datetime="2026-12-26T01:15:00.000Z">2026-12-26</time><span class="post-index-title">权重和梯度都对，为什么 PyTorch 续训第一步就走偏了？</span></a></li><li><a class="post-index-row" href="/2026/12/01/2026-12-01-nccl-work-ring-simple-ll-protocol/"><time class="post-index-label" datetime="2026-12-01T09:22:00.000Z">2026-12-01</time><span class="post-index-title">深入 NCCL 源码：从异步通信、Ring AllReduce 到 GPU 端 Simple / LL Protocol</span></a></li><li><a class="post-index-row" href="/2026/12/01/2026-12-01-megatron-rank-groups-pytorch-nccl-allreduce/"><time class="post-index-label" datetime="2026-12-01T08:09:00.000Z">2026-12-01</time><span class="post-index-title">Megatron-LM 分布式训练源码：从 Rank 13 的通信组追到 ncclAllReduce</span></a></li><li><a class="post-index-row" href="/2026/12/05/2026-12-05-pytorch-ddp-uneven-inputs/"><time class="post-index-label" datetime="2026-12-05T01:11:00.000Z">2026-12-05</time><span class="post-index-title">最后一批数据，DDP 在等谁？</span></a></li><li><a class="post-index-row" href="/2026/12/07/2026-12-07-dlrover-elastic-training-recovery/"><time class="post-index-label" datetime="2026-12-07T06:47:00.000Z">2026-12-07</time><span class="post-index-title">训练进程在第 108 步退出，DLRover 从哪一步恢复？</span></a></li><li><a class="post-index-row" href="/2026/12/07/2026-12-07-pytorch-gloo-store-and-peers/"><time class="post-index-label" datetime="2026-12-07T02:19:00.000Z">2026-12-07</time><span class="post-index-title">MASTER_PORT 明明能连，为什么两个训练进程还是加不出 1 + 2？</span></a></li></ul></section><hr class="custom-hr"/><div id="post-comment"><div class="comment-head"><div class="comment-headline"><i class="fas fa-comments fa-fw"></i><span> Comments</span></div></div><div class="comment-wrap"><div><div class="vcomment" id="vcomment"></div></div></div></div></div><div class="aside-content" id="aside-content"><div class="sticky_layout"><div class="card-widget" id="card-toc"><div class="item-headline"><i class="fas fa-stream"></i><span>Contents</span><span class="toc-percentage"></span></div><nav class="toc-content" aria-label="Contents"><ol class="toc"><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%80%E3%80%81%E7%A7%8D%E5%AD%90%E7%9B%B8%E5%90%8C%EF%BC%8C%E8%BF%9B%E5%BA%A6%E4%B8%8D%E5%90%8C"><span class="toc-text">一、种子相同，进度不同</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BA%8C%E3%80%81%E5%93%AA%E4%B8%80%E4%BB%BD%E7%8A%B6%E6%80%81%E8%BF%9B%E4%BA%86%E6%96%87%E4%BB%B6%EF%BC%9F"><span class="toc-text">二、哪一份状态进了文件？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%89%E3%80%81%E5%AD%97%E8%8A%82%E4%B8%8D%E5%90%8C%EF%BC%8CDCP-%E4%B8%BA%E4%BB%80%E4%B9%88%E4%BC%9A%E5%8E%BB%E9%87%8D%EF%BC%9F"><span class="toc-text">三、字节不同，DCP 为什么会去重？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%9B%9B%E3%80%81%E6%80%8E%E6%A0%B7%E8%AE%A9%E4%B8%A4%E4%B8%AA%E8%BF%9B%E7%A8%8B%E9%83%BD%E6%8E%A5%E7%9D%80%E8%B7%91%EF%BC%9F"><span class="toc-text">四、怎样让两个进程都接着跑？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%BA%94%E3%80%81%E7%8A%B6%E6%80%81%E6%AD%A3%E7%A1%AE%EF%BC%8C%E8%A3%81%E5%9B%BE%E8%BF%98%E4%BC%9A%E9%94%99%E5%90%97%EF%BC%9F"><span class="toc-text">五、状态正确，裁图还会错吗？</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E5%85%AD%E3%80%81%E6%8A%8A%E8%BF%99%E9%A1%B9%E6%A3%80%E6%9F%A5%E6%94%BE%E8%BF%9B%E8%AE%AD%E7%BB%83%E5%B9%B3%E5%8F%B0"><span class="toc-text">六、把这项检查放进训练平台</span></a></li><li class="toc-item toc-level-2"><a class="toc-link" href="#%E4%B8%83%E3%80%81%E7%90%86%E8%A7%A3%E6%A3%80%E6%9F%A5"><span class="toc-text">七、理解检查</span></a></li></ol></nav></div></div></div></main><footer id="footer"><nav class="colophon" aria-label="Site footer"><div class="colophon-owner"><a href="/">Roger-Lv's space</a><span>© 2024–2026</span></div><div class="colophon-links"><a target="_blank" rel="noopener" href="https://github.com/Roger-Lv">GitHub</a><a href="mailto:1150568956@qq.com">Email</a><a target="_blank" rel="noopener" href="https://www.linkedin.com/in/zhongrenjie-lyu-5588a928a/">LinkedIn</a><button id="footer-theme" type="button" aria-label="Switch color theme">Switch theme</button><a href="#body-wrap">Back to top ↑</a></div></nav></footer></div><div id="rightside"><div id="rightside-config-hide"><button id="readmode" type="button" title="Reading mode"><i class="fas fa-book-open"></i></button><button id="darkmode" type="button" title="Toggle Between Light and Dark Mode"><i class="fas fa-adjust"></i></button><button id="hide-aside-btn" type="button" title="Toggle Between Single-column and Double-column"><i class="fas fa-arrows-alt-h"></i></button></div><div id="rightside-config-show"><button id="rightside-config" type="button" title="Settings"><i class="fas fa-cog fa-spin"></i></button><button class="close" id="mobile-toc-button" type="button" aria-controls="card-toc" aria-expanded="false" title="Contents"><i class="fas fa-list-ul"></i></button><a id="to_comment" href="#post-comment" title="Scroll to Comments"><i class="fas fa-comments"></i></a><button id="go-up" type="button" title="Back to Top"><span class="scroll-percent"></span><i class="fas fa-arrow-up"></i></button></div></div><div><script src="/js/utils.js?v=5.4.2"></script><script src="/js/main.js?v=20261127-index"></script><script defer src="/js/editorial-motion.js?v=569609111e"></script><div class="js-pjax"><script>(() => {
+  const isShuoshuo = GLOBAL_CONFIG_SITE.pageType === 'shuoshuo'
+  const option = null
+
+  const initValine = (el, path) => {
+    if (isShuoshuo) {
+      window.shuoshuoComment.destroyValine = () => {
+        if (el.children.length) {
+          el.innerHTML = ''
+          el.classList.add('no-comment')
+        }
+      }
+    }
+
+    const valineConfig = {
+      el: '#vcomment',
+      appId: 'smA3tZdRGodG2VgnMubBQjLm-gzGzoHsz',
+      appKey: 'biCDxj0lSBtZTMie2kNIKErd',
+      avatar: 'monsterid',
+      serverURLs: '',
+      emojiMaps: "",
+      visitor: false,
+      ...option,
+      path: isShuoshuo ? path : (option && option.path) || window.location.pathname
+    }
+
+    new Valine(valineConfig)
+  }
+
+  const loadValine = async (el, path) => {
+    if (typeof Valine === 'function') {
+      initValine(el, path)
+    } else {
+      await btf.getScript('https://cdn.jsdelivr.net/npm/valine@1.5.3/dist/Valine.min.js')
+      initValine(el, path)
+    }
+  }
+
+  if (isShuoshuo) {
+    'Valine' === 'Valine'
+      ? window.shuoshuoComment = { loadComment: loadValine }
+      : window.loadOtherComment = loadValine
+    return
+  }
+
+  if ('Valine' === 'Valine' || !false) {
+    if (false) btf.loadComment(document.getElementById('vcomment'),loadValine)
+    else setTimeout(loadValine, 0)
+  } else {
+    window.loadOtherComment = loadValine
+  }
+})()</script></div><div class="aplayer no-destroy" data-id="8674547170" data-server="netease" data-type="playlist" data-fixed="true" data-autoplay="true" data-lrcType="-1"> </div><script async data-pjax src="https://events.vercount.one/js"></script><div id="local-search"><dialog class="search-dialog" aria-labelledby="local-search-heading"><div class="search-nav"><span class="search-dialog-title" id="local-search-heading">Search</span><button class="search-close-button" type="button" aria-label="Close search">×</button></div><div class="search-wrap"><div id="local-search-input"><div class="local-search-box"><input class="local-search-box--input" aria-label="Search articles" placeholder="Search articles" type="search" maxlength="80" autofocus="autofocus"/></div></div><div id="loading-database" role="status" hidden="hidden">Loading search index…</div><button class="search-retry" type="button" hidden="hidden">Try again</button><div id="local-search-stats-wrap" role="status" aria-live="polite"></div><div id="local-search-results"></div></div></dialog><script src="/js/search/local-search.js?v=20261127-excerpt" defer="defer"></script></div></div><script defer src="/js/reading-navigation.js?v=346800928efa"></script><script defer src="https://cdn.jsdelivr.net/npm/mermaid@11.8.0/dist/mermaid.min.js"></script><script defer src="/js/article-diagrams.js?v=8025bfdf11ae"></script><script type="module" src="/js/folio.js?v=5cf1593e49bd"></script></body></html>
